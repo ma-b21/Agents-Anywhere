@@ -1,0 +1,533 @@
+# OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
+
+状态：D1–D3已确认，用户已授权按阶段开发与子代理审阅；P0a离线基础测试、独立审阅及修正复核已通过。下一步P1；未部署/推送。D4真实测试授权仍单独确认。
+
+调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
+
+本地基线：94a86b2efd004159b7e3d9bf5e333a04db223b8a。后续实施开始时重新记录 HEAD 与工作区差异。
+
+## 1. 结论与实施原则
+
+核心开发在 Connector，但不是增加一个模型下拉选项就能完成。需要新增 OpenCode Provider、REST/SSE 客户端、原生会话同步和操作适配；Server 保留统一中转/持久化职责；Android、Windows、Web 补齐 Agent 选择与有类型问答表单。
+
+首版已确认采用“复用同机OpenCode 2.2.5后台服务”，每个Connector一个OpenCode来源，不引入第二套远控服务器，不由AA自动启动、升级或关闭服务。Codex仍是现有主力：不修改默认推荐顺序，不替换其SDK/二进制、登录、工作目录、会话身份或已有交互语义。
+
+本文区分三种信息：
+
+- **现状已核对**：来自当前工作树和固定版本官方源码。
+- **工程设计**：围绕已确认D1–D3制定的技术方案，仍须按阶段验证；用户确认产品边界不等于证明接口、兼容性或运行行为已成立。
+- **P0 待探针验证**：源码不足以证明运行行为，必须用隔离测试确认；不把假设写成支持承诺。
+
+当前进入按计划开发。每阶段先实现、测试、子代理审阅及修正，再更新进度并提交；未通过门禁不推进下一阶段。没有对主力服务操作、安装/启动OpenCode、模型费用或推送发布的额外授权。
+
+## 2. 首版范围与不做的事
+
+### 2.1 已确认的首版日用闭环
+
+1. 在现有 Connector 上发现、配置并连接本机 OpenCode 服务；与 Codex 并存。
+2. 列出并查看原生会话、历史和工作目录；同步连接到所选服务的原生 TUI 会话及操作。其他独立进程的边界见第5.3节。
+3. 从 AA 创建会话、发送、原生 steer、停止；断线和执行失败后能恢复继续使用。
+4. 动态模型/variant 选择、原生 Agent 选择（包括实际提供的 build/plan）；新会话第一条消息就使用所选 Agent。
+5. 实时文本、思考、工具调用和执行终态；后台会话的侧栏状态同步，不依赖点开或切换会话。
+6. 权限审批、问答选择菜单和通用有类型表单；与现有 Codex inputRequest v1 共存。
+7. 经验证可用的文件/图片附件及少量原生命令；明确“不支持”和错误，不把命令伪装成普通 prompt。
+8. Android、Windows、Web 共用同一服务端语义，并各自通过交互验收。
+
+第2.1节是已确认的**首个稳定版整体验收范围**。P2只读等属于内部开发里程碑，不等于已交付完整OpenCode支持；稳定版需P8通过。P0冻结附件MIME、原生命令及表单支持清单，至少覆盖图片/普通文本文件、compact与一个原生自定义命令（测试项目配置提供）；external/global等明确回原生处理。若2.2.5无法满足其中一项，先向用户说明并修订范围，不能把“经验证可用”解释成整项可以缺席。
+
+### 2.2 不纳入本期
+
+- 不合并、不移植上游 OpenCode PR #379；参考其他开源实现的设计，不搬它们的服务器/relay。
+- 不实现 Codex 原生 Plan/Goal 等既有能力清单；本计划新增的是 OpenCode 运行时，不能借此宣称补齐 Codex。
+- 不承诺 OpenCode 原生 Goal：2.2.5 核心 REST 未发现通用 goal 端点；插件 RPC、定时自动续跑与原生 Goal 不等价。
+- 不承诺“所有 / 命令”；先做动态可执行命令目录与明确支持的 compact，fork/revert、share 等有副作用能力另立范围。
+- 不做完整 @文件/@skill 自动补全、原生终端接管、完整子代理控制台；保留数据结构扩展点，不把文字路径等同于结构化附件/skill。
+- 不自动下载、升级、替换或停止用户的 OpenCode；不修改其全局配置、模型密钥或默认权限策略。
+- 不顺便重构全部历史状态、内存问题或 token 续期；只修新接入确实需要的通用缺口，并提供 Codex 回归证据。
+
+## 3. 参考资料与版本依据
+
+### 3.1 官方依据（固定到 2.2.5）
+
+官方仓库 anomalyco/opencode，v2.2.5 对应提交 9bbb8ce18c80f099e0e448775f59d965ead40a21。
+
+| 资料 | 用途与限制 |
+| --- | --- |
+| [新版 Client 文档](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/services/www/src/docs/content/build/client/index.mdx)、[Client README](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/client/README.md) | 网络客户端、后台服务、发现与 SSE 约定；本项目不需要进程内嵌 SDK |
+| [OpenAPI](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/protocol/openapi.json)、[Session 路由](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/protocol/src/groups/session.ts) | /api 路由、分页、prompt/inbox、agent/model、interrupt 和命令的协议依据 |
+| [Event 路由](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/protocol/src/groups/event.ts)、[事件清单](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/schema/src/event-manifest.ts)、[会话事件](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/schema/src/session-event.ts) | 执行/step、工具、inbox、表单、审批等事件的事实来源 |
+| [Form 定义](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/schema/src/form.ts) | 字段类型、条件、required、原值/标签及有类型提交 |
+| [Service 实现](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/client/src/promise/service.ts)、[Service 类型](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/client/src/service.ts)、[serve 实现](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/cli/src/commands/handlers/serve.ts) | 只读发现、注册记录、认证、生命周期；不能照抄可能替换现有服务的 ensure() |
+
+注意：该 tag 下 packages/web/src/content/docs/server.mdx 等旧文档仍描述 V1 /session、/global/health 等接口。实施以新版协议源码与真实 2.2.5 探针为准，不能按旧教程固定端口 4096 或混用 V1/V2 类型。
+
+### 3.2 开源实现参考
+
+| 项目及固定提交 | 借鉴内容 | 不能直接沿用的部分 |
+| --- | --- | --- |
+| [opencode-telegram-bot](https://github.com/grinev/opencode-telegram-bot/tree/ec6eb5c3c9fbe9c6e6a1d5ec967b8dda45d70d01)，自身版本 0.27.0 | src/opencode/v2/client.ts、events.ts、mappers.ts 及对应测试：发现、REST、事件投影、queue/steer、分页、失败清理 | Telegram 会话模型、插件 Goal、全套权限/连接策略；其 @opencode/client 为 ^2.0.16，不能仅凭依赖范围证明 2.2.5 兼容 |
+| [OpenChamber](https://github.com/openchamber/openchamber/tree/9cd77a61dcdc0bea6276cdf3cea950c8f9c1be77)，自身版本 2.7.0 | OpenCode 服务连接、跨端状态和交互展示思路；packages/docs/content/docs/opencode-server.mdx 等文档 | 其 Client/Schema 已固定 2.2.6；不引入 private relay、自动续跑或独立产品架构，也不把 Android Canary 当稳定性证明 |
+
+两者均为 MIT 项目。原则上自行实现薄适配层；若确实复制代码，先核对对应文件许可证并保留 attribution，不只是贴项目链接。
+
+## 4. 当前项目现状与缺口
+
+| 分层 | 已有能力 | 本次缺口 |
+| --- | --- | --- |
+| Connector Provider | providers.py 当前注册 Codex、Claude、Dsh；统一发现、配置、资源声明、runtimeId | 没有 OpenCode Provider/客户端/投影实现；已知 runtime 名称含 opencode 不代表已支持 |
+| Runtime 协议 | AgentRuntime 的创建、发送、steer、停止、selections、commands、interaction；RuntimeHost 的 ACK 发布、KV、命名空间 | 现有 SelectionScope 仅 model/permission；没有独立 Agent catalog；需要新增可选能力 |
+| 同步 | polling 扫描、events runtime 的 reconnect/resynchronize；完整 inventory 有扫描边界；部分同步消息支持ingest ACK | runtime_sync.py 对 events runtime 跳过常规扫描；notice.upsert目前走普通通知，不在RuntimeHost同步ACK白名单内；新运行时不能指望scanner或普通await兜底可靠投递 |
+| 交互 | SessionNotice、审批动作、inputRequest v1 | v1 主要支持必填单/多选与自定义字符串，不涵盖可选/number/bool/条件字段/external |
+| Server | runtimeId 路由、selections 字符串映射、capabilities、状态/通知投影、统一事件下发 | 新 Agent 目录与有类型表单需贯通；验证新字段不会被序列化白名单/缓存截断；管理统计部分仅枚举三种运行时 |
+| 三端 | 有 OpenCode 名称/身份与通用 Runtime 设置、Composer、notice | 有身份不等于能工作；缺 Agent 控件、typed form、能力/版本提示与完整交互回归 |
+
+当前已有未提交的 .gitignore、Windows Markdown 文件链接/文件面板与相关测试改动。本计划不覆盖这些文件；实施若遇同文件冲突，先比较差异，不回退、不整文件覆盖、不混入本次提交。
+
+## 5. 推荐架构与配置边界
+
+### 5.1 数据路径
+
+~~~text
+Android / Windows / Web
+         │ 现有 AA HTTP/WebSocket、登录和附件通道
+         ▼
+自托管 AA Server（路由、持久化、权限、客户端状态投影）
+         │ 现有 Connector RPC / ingest + ACK
+         ▼
+Connector / OpenCodeRuntime（Python，独立 Provider）
+         │ 同机 HTTP REST + SSE，读取本地服务发现记录
+         ▼
+用户现有 OpenCode 2.2.5 服务及会话存储
+         │ 用户自己配置的模型提供商 / 工具 / MCP
+~~~
+
+不新增 Node 桥接进程。Connector 已依赖 httpx，使用 Python 薄客户端适配 /api 接口与 SSE；不把官方进程内 @opencode/sdk 当网络 SDK。
+
+AA 新代码只连接用户的 AA Server 和明确选择的本机 OpenCode 服务；模型、插件、MCP 自身的外发由 OpenCode 配置决定。本计划不能据此保证第三方工具绝不联网，也不引入新遥测或第三方 relay。
+
+### 5.2 首版配置约束（产品边界已确认）
+
+- 连接模式：attach-only；每个 Connector 首版最多一个 OpenCode 实例，独立 runtimeId，不影响已有 Codex 实例。
+- 自动发现：按 2.2.5 官方 Service.discover 的注册记录契约读取；确切路径、XDG/Windows 默认值在 P0 核对，不猜端口。
+- 可选显式 endpoint：只接受同机回环 HTTP/HTTPS；跨机器通过部署另一个 AA Connector 实现。本期不允许任意远端 URL。
+- 认证：发现记录可能含 password，Endpoint 支持可选 Basic auth；不能假定所有 V2 必须有密码或 username 固定。首选本机记录；手动配置用 passwordEnv 等本地环境变量引用，Server 不保存/回传明文密码。
+- 公开配置仅存连接模式、非敏感 endpoint/用户名、环境变量名称和来源标识；日志/UI 不显示密码、Authorization、完整注册记录。
+- 回环 HTTP 客户端禁用环境代理（trust_env=False），不跟随重定向到其他主机；限制 URL、响应体与错误体大小；发现文件按用户权限读取，不扫描其他用户密钥目录。
+- 停止 runtime 只关闭其订阅/HTTP 客户端/任务，不关闭用户服务/TUI。服务更换 pid/端口/密码后可重发现，但数据源身份发生变化时拒绝静默重绑。
+- 不执行官方 Service.ensure：它可能启动或替换版本不匹配的服务；服务未运行时显示明确操作指引，不让 AA 擅自启动/升级。
+- 版本范围：以实测2.2.5为唯一首版支持版本；其他版本仅显示连接诊断，不运行未经验证的库存/状态投影或写操作。缺失/预发布/构建后缀的规范化规则在P0a固定，不能仅major=2就认定兼容。
+
+### 5.3 身份与所有权
+
+- source key不包含端口、pid、服务版本。P0a已查明注册id是每次启动的randomUUID，/api/info也没有持久数据库UUID；不得伪造dataRootFingerprint接口。采用规范化注册路径/显式逻辑source标识与Connector持久namespace，再用已绑定session锚点校准连续性。连接世代变化先隔离，只允许诊断和有界只读探测；连续性未确认前暂停所有来源ingest（meta/source/state/timeline/notice/完整库存ACK）、业务写与missing清理，不先把待确认后端导入旧namespace。锚点404不同于鉴权/超时失败；确认延续才恢复旧namespace，确认新来源先持久化新namespace再首次发布。细节见contracts/opencode/2.2.5/README.md；正常重启/换库实际行为仍由P0b验证。
+- AA session ID 与原生 sessionID 一一绑定在 runtimeId/session namespace 下；同一 endpoint 的别名不能注册成两份互相写入的来源。利用 Provider resource_claims 拦截可识别的重复来源。
+- 复用原生会话而不是复制历史或另开隔离数据目录；原生 session 创建/删除/归档/移动变化都走 source observation。
+- 首次导入原生会话默认只读，具备现有会话/Connector授权的用户显式接管后才能从AA写入。Server沿用现有会话所有权校验，持久化接管事实并同步Connector；同账号三端共享，不另造每客户端一把锁。AA新建会话默认归创建用户接管，创建失败不得留下虚假接管状态。
+- 取消接管只禁止后续AA写入，不自动停止执行、不取消已受理inbox、不影响TUI。停止须独立显式操作；若后续提供取消队列，也须独立确认，本期不因此新增队列管理UI。权限撤销后Connector也拒绝新写入，断线时不能只依赖前端缓存。
+- 接管是平台侧约束，不是OpenCode对TUI的协议级排他锁。原生interrupt没有expectedExecutionID/CAS，检查后仍有竞态；AA本地锁只能串行化AA操作。检测到外部活动先冻结AA的steer/interrupt/选择变更并重新校准，要求用户重新确认控制；不因外部活动自动停止/覆盖。用户确认后主动停止会影响该共享原生会话当前执行，必须提示，不能承诺绝不停止TUI执行。
+- /api/session/active仅说明所选OpenCode进程拥有的foreground drains。同一数据目录不等于同一执行事件源：首版实时控制只保证连接到所选服务的TUI；独立TUI进程共用存储的可见性在P0核验，未证实则只读导入/定期元数据校准，不承诺其active、实时流或停止。来源未知不得自动接管成可写。
+- 新建会话成功而首条 prompt 失败时，保留原生绑定与失败状态供重试，不重新创建另一份会话。
+
+## 6. API、事件与操作映射
+
+以下AA方法名为当前接口；Agent目录是明确拟新增项。表内/api路由与结构来自固定源码，但真实2.2.5的超时、幂等、并发、字段及版本行为仍须P0探针；路由存在不代表已验证实现可用。
+
+| AA 入口/事实 | OpenCode 2.2.5 对应 | 必须保留的语义 |
+| --- | --- | --- |
+| discovery / validate / start | 官方发现记录、GET /api/info | 只读探测版本/认证；start 是连接，不是开新服务 |
+| list_sessions / inventory | GET /api/session，游标分页 | 全部页成功才报告完整库存；循环 cursor/截断/超时不能标全量 |
+| snapshot / timeline | GET /api/session/{sessionID}/message，游标分页 | 稳定原生消息/part ID；分页历史不伪称完整快照 |
+| create_and_start_session | POST /api/session，再 POST .../prompt | 创建时选 cwd、agent、model；先绑定，再投递；区分创建/投递失败 |
+| start_turn | POST .../prompt，显式 delivery=queue | 返回 inbox admit 仅表示已接收，不等于已执行/已完成；运行中是否可普通排队按 UI 能力控制 |
+| steer_turn | POST .../prompt，显式 delivery=steer | 真正 steer；不支持/失败时不静默改成停止重发或普通队列 |
+| interrupt_session | POST .../interrupt | 默认 resume=false；响应 interrupted=false 需查真实状态，不能直接当成功停止 |
+| get_session_state | GET /api/session/active + Session.Info的outcome/time.updated/busy/idle + inbox/pending | active限本进程；空不等于执行完成，旧idle不能压过新busy，断线不等于failed |
+| update_session_selections | POST .../model、POST .../agent | 模型 providerID/id/variant 不丢失；Agent 不等于权限 |
+| commands | 动态命令目录、POST .../command、独立 .../compact | 区分本地 UI 命令/原生自定义命令/有副作用命令；不任意转 prompt |
+| respond_interaction | permission / form 的原生 reply/cancel | 按原生 ID 和 typed answer；已被其他端处理时返回“已处理”并刷新 |
+| resynchronize | 新订阅 + inventory/active/history/inbox/pending reconcile | SSE 无 replay，不把 reconnect 当自动补全历史 |
+
+### 6.1 执行与界面状态
+
+| 原生信号 | AA 投影及注意点 |
+| --- | --- |
+| inbox.enqueued | 本地消息从“发送中”转为“已接收/待处理”，保留 inbox ID；通常 pending，不立即 idle |
+| inbox.delivered | 合并原生用户消息与本地 pending，不在底部保留第二份；执行尚未开始时不凭空生成完成状态 |
+| session.execution.started | running；其data只有sessionID，没有executionID；用durable顺序、native busy stamp和已持久化关联校准AA turn，无法证明归属时不虚构原生ID；当前/后台会话均推送 |
+| step.started/streamed/ended/failed | 更新单步/工具条目，不能仅凭 step.ended 结束整个会话执行 |
+| text/reasoning 与 tool 生命周期 | 增量更新稳定条目；工具输入、进度、成功、失败分别投影，未知工具降级展示脱敏通用卡片 |
+| permission/form pending | waiting_approval 或现有可表达的等待输入状态，带 blocking notice；不把普通非阻塞通知变成禁发 |
+| execution.succeeded | 结束该执行；重新核对 inbox/pending/active，决定 idle/pending/waiting，不能抹掉已排队下一条 |
+| execution.failed | 明确 turn failed；清理 busy、streaming 和临时 pending，允许符合权限的下一条输入；不保留永久禁发 |
+| execution.interrupted | 区分 user/shutdown/superseded/inactivity；停止终态与错误不同；superseded 后可能已有新执行，不能覆盖成 idle |
+| SSE / AA 连接中断 | disconnected/reconnecting，保留最后已确认内容；标记状态未知、重新校准，不伪造 completed 或 failed |
+| archive/delete/move/model/agent 变化 | 更新来源/目录/选择事实，并使对应 catalog 缓存失效；删除与暂时 missing 分开 |
+
+投影器采用原生执行身份和事件顺序做防旧状态覆盖；事件并非可持久重放日志。确切事件 payload/终态字段由 P0 fixture 固定，不能套用 Codex 事件名。
+
+### 6.2 初次同步、实时流与恢复算法
+
+1. 打开 SSE 并进入“校准中”；用有界缓冲记录这段窗口的变更，不直接发布未经校准的完成判断。
+2. 获取完整会话元信息库存以及active、inbox、pending permissions/forms。对每会话比较上次已ACK的短stamp：原生ID、time.updated/busy/idle、outcome。后台历史按分页按需获取，stamp变化、运行中、发生事件的会话优先；即便断线期间失败且没输出assistant文本，也能从outcome+本次idle恢复终态。旧idle还在但busy更新时不能判已完成。
+3. 以原生 ID 合并窗口事件和快照；对窗口内变化的会话再次拉取必要事实，避免“先快照后订阅”漏事件。无法证明顺序时保持 dirty 并重校准，不靠本机时间戳猜。
+4. 通过RuntimeHost发布meta/source/state/timeline；为OpenCode的notice.upsert显式补充受验证的同步ingest/ACK支持，不把现有notice_upsert普通notifier的await当落库确认。分开保存来源扫描、会话stamp/状态、timeline revision与pending notice集合的已ACK记录；部分成功仅提交被确认的单位，HTTP200内rejected也算失败。ACK后才更新对应checkpoint；未确认的继续dirty。
+5. 稳态以事件驱动，合并高频 delta；增加低频元数据/active/pending 校准（建议 30 秒，可配置），不每几秒重读所有完整历史。
+6. SSE 断开时退避重连（建议 1–30 秒加抖动）；新连接重复 1–4；AA Server 断开时合并为 dirty 集合，恢复后调用 events runtime 的 resynchronize，不能无限积压离线事件。
+7. 清理会话只依据显式来源事件或成功完成的全量 inventory；一页结果、API 故障、认证失效都不得导致全会话 missing/删除。
+
+选用的/api/event SSE是live-only、无replay、无自动重连，慢消费者可能导致流失败。因此不使用“最后seq”当可恢复游标。2.2.5另有实验性durable session log，本期不依赖它，P0只记录其适用边界；不能把live流结论扩大成所有原生API都无持久事件。
+
+可靠发布要点：稳定batch/item/notice ID重送必须幂等；checkpoint分为待发送意图与已ACK事实，ACK后、KV提交前退出也可安全重送。重连先从原生pending/详情校准notice再重送，不能重开已settled表单；关闭/tombstone必须能胜过迟到open。P1冻结notice有序版本或tombstone规则及相应wire字段，P2以故障注入证明；不能把普通通知fallback队列当持久outbox。Server ACK与原生SSE两条链路分别处理。
+
+### 6.3 消息身份、投递未知与并发
+
+- 建立AA clientMessageId、原生请求id、inboxID、用户/assistant messageID与AA turn的映射。P0a已确认文本/思考part使用assistantMessageID+ordinal，工具使用assistantMessageID+id，不假定每个part都有partID；原生execution事件没有executionID。无法重建执行关联时turnId可为空，仍按稳定消息/部分ID同步，确切stamp/顺序映射由P0b/P3验证；不复制无限历史。
+- 流式/历史采用同一 ID 生成规则；同文重发、只有附件、steer、多端消息都不能按文本去重。
+- /prompt 的自定义 id 是否具备重复提交幂等性是 P0 必测项。没有证据前不得承诺 exactly-once。
+- 请求超时但可能已受理：标为投递结果未知，先查 inbox/messages；找不到也不能自动重发。提示用户明确重试，必要时保留关联 token 并说明重复风险。
+- 新建请求同样需要平台 request/clientMessageId 的恢复记录，避免 RPC 超时后重复创建原生 session；确认后再开放自动重试。
+- 每个会话串行化 AA 的“选择更新 + 投递”及中断/交互动作；每 runtime 的目录/发现有独立锁，不用全局锁卡住 Codex。
+- 两端同时选择不同模型/Agent：AA操作在Server授权后按会话串行、执行前重读，观察到冲突则返回可重试错误和实际选择；执行后回读实际生效值。原生没有条件写时仍存在检查后的TUI竞态，不能承诺CAS或绝不覆盖；检测到外部活动按第5.3节暂停控制并提示。
+- Agent/model 运行中切换先禁止并说明“停止或等待当前执行结束”；首版不假定能作用于当前 steer，也不把 UI 选择当作已生效。外部切换以原生事实回显。
+
+## 7. 通用契约与三端适配方案
+
+### 7.1 Agent 是独立选择，不复用权限
+
+拟新增可选 catalog.agent 能力、RuntimeAgentItem / RuntimeAgentCatalog、AgentRuntime.list_agent_catalog，以及 runtime.agentCatalog RPC；参数包含 runtimeId、可选 sessionId 或 cwd、query、limit。会话上下文优先，未创建会话时按所选 cwd 查询；不得为了拿目录提前创建会话或调用模型。
+
+Server新增与现有modelCatalog同层的受鉴权API转发及响应模型，不能在前端硬编码build/plan。已核对GET /api/agent支持location的deepObject directory查询，无需创建会话；P0验证编码、项目作用域、隐藏/可选择Agent规则。新建时选择的Agent必须在第一次POST /api/session中传入，再投递prompt，不能先build执行后切plan。
+
+目录首版按请求查询，使用Connector有界上下文缓存，不写入当前仅以connector/runtimeId/catalogType为键的全局catalog表。缓存键包含runtimeId、规范化cwd或会话context、配置generation；响应包含context和该context的内容revision。建议TTL30秒、显式刷新可绕过缓存；cwd/原生配置事件变化立即失效，配置文件无事件也由TTL兜底。UI为每次runtime/cwd/query/刷新请求递增本地requestGeneration，只接收最新generation且context相符的响应，再更新内容revision；内容revision不是请求顺序，不能因为最新响应带新revision而丢弃它。P0验证模型目录是否也受location影响；若是，同步给modelCatalog增加可选上下文参数，新旧无上下文请求保持原语义，不能把项目A目录覆盖项目B。若后续要持久化catalog，需独立扩展scope/schema，不隐式复用旧主键。
+
+selections 增加 agent 键（原生稳定 agent ID），状态回显实际 agent；创建时直接写 POST /api/session 的 agent，既有会话走 .../agent。权限继续是 permission，绝不拿“build=全权限、plan=只读”做硬编码安全承诺；具体工具权限由原生 Agent 配置决定。
+
+model 选择的 selection ID 必须无歧义包含 providerID、model id 和 variant（如提供）；variant 不自动等同于 Codex reasoning effort，只有语义可证实时才复用既有展示。
+
+### 7.2 独立 typedForm v1 与原审批
+
+保留现有 inputRequest v1 解析与 Codex 行为；新建独立 typedForm v1 UI 组件标识和受限 schema，不“升级覆盖”旧格式。不要把任意远端 JSON Schema 当可执行规则解释器。
+
+| 原生字段 | 首版处理 |
+| --- | --- |
+| string + options | 展示 label/description，提交 value；custom 仅在原定义允许时开放 |
+| string（普通/格式约束） | 文本输入；长度/pattern/格式进行受限验证，不执行远端代码；前后端再以原生校验为准 |
+| number / integer | 有类型数值提交，保留 0；min/max 约束与错误提示 |
+| boolean | 明确真/假，false 不当成缺失；required 与是否有值分开 |
+| multiselect | 提交 string[]；按 minItems/maxItems/custom/default，不能拼接为字符串 |
+| required / optional / when | 按官方条件求active：when引用前序字段、多个条件为AND，依赖未回答时eq/neq均不满足；inactive不必填且不提交，条件变化清理失效值 |
+| hidden / default | hidden是跳过交互认证提示并使用原生default，不等于inactive。隐藏默认值按敏感数据处理，不进入notice/schema投影、Server或客户端，只留在Connector本地；优先按原生规则省略，P0验证省略语义，必要时由Connector按原定义注入，不能由前端覆盖。若when依赖隐藏值而无法安全投影条件，整表回原生处理，不为完整UI泄密 |
+| external / 未知未来类型 | 不自动访问/抓取/打开 URL；卡片说明需在原生客户端处理，提供刷新/允许时取消；不提供伪可用的提交按钮 |
+
+interactionResponse继续携带原生表单ID、action ID与有类型answer；Connector做schema/大小/字段白名单验证后转发。参数键用key，不用展示标题；不强制所有题都必答。Form.Info.sessionID="global"是原生MCP elicitation的特殊哨兵：首版回原生处理，不绑定任意AA会话、不向全部会话广播其字段；runtime级安全交互另立方案。
+
+原生 form.created/replied/cancelled 以及 permission 事件应实时开关 notice，定期 GET pending 补偿漏事件。提交超时/原生 404/已被另一端处理时刷新事实，不能永远 loading 或重复提交。审批保留原生作用范围和 allow/deny 语义，禁止自动批准或改全局权限。
+
+### 7.3 兼容与发布门禁
+
+- 不把“Server 知道新能力”等同于“旧客户端会渲染”。首版 OpenCode 写功能要求三端升级到支持本适配的版本；不承诺旧客户端完整可用。
+- 新协议采取可选能力/独立目录/独立组件，不改变既有 model、permission、Codex v1 notice 的语义；两份现有 contracts 的扩展字段、枚举和 unknown-field 行为必须用旧 fixture/旧解析器验证。
+- 采用明确的按请求门禁，不依赖不存在的UI握手：拟新增非秘密HTTP头X-AA-Client-Features，已完整适配客户端声明opencode-ui-v1。Server先正常鉴权、解析真实会话/Connector/runtimeId绑定，再判断OpenCode写请求；缺标识返回409及稳定错误码client_upgrade_required，包含升级/原生处理提示。不能相信请求自报runtime字符串绕过检查，该声明也不是权限或认证凭据。
+- 门禁覆盖创建/创建即发送/分离创建后启动、send、steer、interrupt、takeover、selection、command、interaction respond全部入口。三端统一API客户端加头，Web CORS允许该头；不改token刷新或Codex旧入口逻辑。读取不要求声明，不以某个账号曾用过新版就放开该账号所有旧客户端。
+- 未识别typedForm时旧客户端可能仍显示通用action并发空input，因此不仅隐藏按钮：Server写门禁必须拦截。notice保留旧端已验证可显示的通用阻塞标题/正文“需升级或在原生处理”，原生pending事实不丢；不能把普通文本提示宣称为交互支持。P1用旧解析器/旧卡片实测，并冻结头格式/大小限制及错误契约，P2前完成。
+- 生成 TS 类型通过现有 generate/check 流程，不直接编辑 generated；Android DTO 同步。若必须数据库迁移，先补 migration/回滚和旧版本读取测试，不能默认为“肯定不需要”。
+
+### 7.4 三端用户操作与行为
+
+1. 设备页：可发现 OpenCode、显示未运行/认证/不支持版本原因；配置页面只接受非秘密参数或本地 secret 引用。原有普通 string 配置控件不能承担明文密码保密。
+2. 新建会话：先选择工作目录，再拉Agent/模型目录；按runtimeId/cwd的context与本地requestGeneration丢弃迟到响应，接受后更新内容revision。目录为空/失败给错误与重试，不能静默回到build。
+3. 会话页：Agent 与权限分开展示；模型/Agent 更新成功才确认。未接管、忙碌、断线、表单阻塞等禁用原因要可见。
+4. Composer：idle 普通发送；running 且能力允许时显示 steer；已受理 pending 显示准确状态；发送失败保留草稿和重试入口；失败终态恢复发送。停止按钮不靠切换会话刷新。
+5. 时间线/侧栏：当前会话与后台会话共用状态来源；steer 成功后本地 pending 被原生条目合并清除；重进/分页/重启无重复；富工具卡片未知类型可降级但不阻塞输入。
+6. 表单/审批：number、bool、optional、条件、多选值都可操作；多端同时作答能看到已处理；应用退后台再回来主动校准 pending。
+7. 附件：复用 AA 上传与授权下载；Connector 用官方 file 类型上传/编码，不把 Server URL交给 OpenCode 任意抓取。中文/空格路径、类型/大小上限、只有附件、临时文件清理都要测试。具体 2.2.5 file payload 和支持 MIME 由 P0 验证，不支持的类型先拒绝。
+
+## 8. 逐层文件修改清单
+
+下表列出预计修改点；“核验/必要时”不是预先授权全面重构。新增文件名是设计布局，可在实施时按仓库规范微调并记录原因。
+
+| 层 | 主要文件/目录 | 具体工作 |
+| --- | --- | --- |
+| 新 Provider | connector/connector/runtimes/opencode/（拟新增 provider.py、provider_config.py、discovery.py、identity.py、runtime.py） | 发现/验证/配置、runtime 生命周期、稳定来源标识、单实例资源声明、能力广告 |
+| REST/SSE | 新目录下 client.py、service.py、events.py、errors.py | 认证、回环限制、超时/响应上限、分页、断线重连、结构化错误；不引入 Node 依赖 |
+| 投影与同步 | 新目录下 sessions.py、timeline.py、state.py、sync.py、pending_messages.py | 原生/AA 身份映射、快照与事件统一投影、初始/补偿同步、ACK 提交、状态优先级、有界资源 |
+| 操作/交互 | 新目录下 actions.py、catalogs.py、commands.py、interactions.py、attachments.py | create/send/steer/interrupt、model/agent、审批/typed form、附件与受支持命令 |
+| Provider 注册 | connector/connector/runtimes/providers.py；server/capabilities.py（Connector 下） | 注册 OpenCode、能力发现；不调整 Codex 默认推荐/配置 |
+| Runtime 通用接口 | connector/connector/runtime_protocol/models.py、protocol.py、host.py、interactions.py | 可选Agent catalog、独立typed form模型/辅助校验、notice可靠发布；保留旧方法默认unsupported，旧Provider无需实现新功能 |
+| Connector RPC/同步 | connector/connector/server/runtime_rpc.py、runtime_rpc_params.py、runtime_rpc_payloads.py、runtime_host.py、runtime_sync.py、runtime_storage.py | Agent RPC/上下文、ID透传、notice ACK白名单与验证、events恢复、KV checkpoint；必要时核验共享ingest client调度，禁止绕过RuntimeHost直写Server |
+| 契约 | contracts/runtime-control/2.0/、contracts/protocol/1.0/ 及 manifest/fixture/validate；docs/runtime-protocol/ | 增加 Agent 和表单/兼容约定，明确旧消费者行为；若不是兼容扩展，先独立版本设计，不原地破坏旧契约 |
+| Server 接入 | server/agent_server/api/connector_runtimes.py、api/sessions.py；services/device_runtimes.py；core/models.py、core/protocol.py、core/interactions.py；infra/repositories/protocol_catalogs.py | Agent目录API/DTO/上下文、接管授权、typed form校验与转发、全部写入口请求特性门禁及CORS；目录按请求查询，不随意改旧catalog主键；不让Server连接本机OpenCode URL |
+| Server 状态核验 | services/session_run.py、effective_capabilities.py、connector_ingest.py、connector_notifications.py、session_runtime_state_cache.py、runtime_ingress.py（以上均在 server/agent_server 下） | 确认 accepted/pending/error/terminal、后台广播、runtimeId隔离和 source 完整性，按证据做最小修补 |
+| 管理统计 | server/agent_server/services/admin_dashboard.py | 补 OpenCode 枚举统计或改成通用运行时聚合，并测未知运行时；不影响用户端同步 |
+| Windows | desktop-workbench/renderer/src/features/dashboard/ 下 runtime-discovery、runtime-instances、new-session-runtime-inventory；components/runtime-add-dialog、runtime-config-dialog；components/session-detail、session-runtime-panels、session/session-composer、session/input-request；components/panels/runtime-icons | 发现/新建、独立 Agent 控件、typed form、新能力禁用说明、发送/steer/停止和后台状态；新增测试；不触碰无关 Markdown 路径改动 |
+| Web | web-next/src/ 对应 Windows 同层模块、generated/protocol | 同语义的 UI/类型/测试；动代码前遵守 web-next/AGENTS.md，读取本地 Next.js 对应版本文档 |
+| Android | android/app/src/main/java/com/agentsanywhere/app/ 下 api/ApiClient.kt、RuntimeCatalogDtos.kt、RuntimeIdentity.kt；model/RuntimeIdentity.kt；feature/devices、feature/sessions、feature/sessiondetail；ui/screens/devices/DeviceRuntimeConfigureSheet.kt、home/NewSession*、sessiondetail/SessionRuntime*、SessionDetailScreen.kt | DTO/Agent目录、Reducer/Controller状态、Compose typed form 与按钮、后台恢复；单测和安装测试，不手工把所有字段转字符串 |
+| 测试/发布文档 | 各层 test/tests；docs/upgrading.md 与本文件进度区 | fixture、断线/内存/回归、升级回滚说明和实际命令/产物；不发布未经测试的支持声明 |
+
+## 9. 资源、隐私与错误处理约束
+
+### 9.1 有界资源设计
+
+- 每 runtime 一个 SSE 连接；连接、读取、重连任务结构化管理，stop 可等待取消；不每会话开一个全量订阅。
+- 事件队列、待同步会话集合、partial tool/text缓冲、pending ID映射、HTTP响应、日志都有显式上限；P0/P2给出常量和负载依据。dirty集合建议最多1024个session，超限折叠为runtime级dirty并清空集合，恢复做元信息扫描，不无限保存session ID。
+- 建议起始参数：事件队列 2048 条且总字节不超过 16 MiB；活跃投影 LRU 32 个会话；单项聚合缓冲 2 MiB；超过阈值立即转 dirty+按页快照，而不是保留无限完整消息。上限不是原生内容删除，不截断持久历史。
+- delta 建议每 50–100ms 合并，终态/审批/表单立即刷新。队列满不得静默丢终态；无法保留时取消当前校准并重新读取 active/inbox/pending/history。
+- 单个工具结果/历史消息也可能大于上限，分页条数不能解决：HTTP流式计数达到响应上限则中止该历史页，记录oversized/partial缺口并显示“内容过大，请在原生查看”；已有事件可生成有标记的受限预览，不伪造完整内容。保留原生历史与已有AA条目，不把partial快照用于删除；该页停止自动重试直到显式刷新/冷却，不进入无限dirty→快照循环，active/pending状态仍独立校准。P0验证原生是否支持更细分块，只有证实后才采用分块替代明确降级。
+- 共享传输也需公平：OpenCode恢复批次建议最多100条且序列化不超过512KiB，单runtime恢复最多1批在途、分批让出调度；受限单项走上述预览/缺口路径。Connector共享ingest锁/fallback队列不能被它长期占满。先限流再测，只有联合负载不达标才做最小通用调度修改，不预设重写传输。
+- 冷会话清掉全文缓存，只留短 ID/revision；pending 映射终态 ACK 后清理，超时未决保留有界恢复记录/TTL并明确过期行为；退后台/重连不重复注册 handler。
+- 历史只按页读取；全量库存只指会话元数据，不在启动时加载所有全文。持久 KV 不存无限事件日志，schema 带版本与迁移/清理路径。
+
+### 9.2 错误分类与恢复
+
+区分：服务未运行、版本不支持、认证失效、目录失效、只读未接管、忙碌冲突、投递结果未知、模型/工具失败、表单已处理、Server 离线、SSE 断开。对应可恢复动作和按钮理由分别返回，不能统一一个 busy/error 导致永久禁发。
+
+认证失败先重新读取合法本机记录（支持轮换），有限次重试后停止写入并提示；不无限刷接口。错误只记录脱敏 endpoint、方法、状态码、耗时和请求关联 ID，不记录 prompt/附件正文、凭据或表单敏感值。诊断抓包/fixture 必须脱敏后入库。
+
+## 10. 测试策略与验收矩阵
+
+### 10.1 三层证据
+
+1. 离线单元/契约：自建脱敏 2.2.5 fixture + HTTP/SSE fake server，可重复故障注入，不用真实模型密钥。
+2. 隔离集成：由实施者准备专用OpenCode 2.2.5数据目录/工作目录、测试AA Server/数据库，验证与主力隔离；用户确认可使用的资源，而非先替实施者搭好环境。先做不调用模型的发现/目录探针。涉及启动/创建/写入须在相应授权后执行。
+3. 真实端到端：经用户授权的模型与预算、Android 真机/Windows 安装包/Web；结果附版本、操作、耗时、日志证据。不能用 fake 测试宣称原生 steer/模型可用。
+
+### 10.2 必测用例
+
+| 主题 | 用例与通过标准 |
+| --- | --- |
+| 发现/版本/凭据 | 服务不存在、陈旧pid、端口/密码轮换、缺文件、非法/远端endpoint、代理环境、重定向、未支持版本；不泄露凭据，不杀用户服务，Codex不受影响 |
+| 来源与库存 | 分页超过一页、重复/循环cursor、第二页超时、归档/删除/移动；不完整库存不标missing；同服务重启不生成第二份会话 |
+| 原生会话共用 | 连接所选服务的TUI新建/发送/结束/审批；独立进程不伪报全局active；AA后台侧栏自动更新；接管权属/取消只禁新写；TUI并发不被自动停止，主动停止需提示共享影响 |
+| 消息身份 | 连发同文、附件-only、连续steer、多端发、HTTP超时但已受理、重进/重启/历史分页；一条用户消息只投影一份，无底部幽灵pending |
+| 执行终态 | step结束仍running、失败/中断/被新执行替代、重试/compact、终态后已有新队列；状态准确，turn failed之后可继续发送 |
+| 断线/ACK | SSE丢终态、断线期间开始失败且无assistant输出、旧idle+新busy、服务重启；普通通知已发送未落库、HTTP200含rejected、ACK丢失、ACK后checkpoint前退出；可补偿且不重开settled表单、不伪completed |
+| Agent/模型 | provider同名模型、variant、A/B cwd并发/迟到响应、配置文件变更TTL/显式刷新、plan第一条输入、空目录/非法Agent、运行中/外部切换、跨端冲突；无目录串用/静默build降级/权限混用 |
+| 审批/表单 | allow/deny及原生scope、多题、optional、false、0、空数组、min/max、value≠label、when未回答/AND、hidden默认值、external/global、多端先处理/取消过期；typed answer正确，不开外链、不泄global字段 |
+| 附件 | 中文/空格路径、图片/普通文件、过大/不支持、只附件、下载失败、重复重试、临时文件；按现有鉴权，临时资源有上限 |
+| 兼容 | Codex v1与typedForm并存、旧客户端/新Server、旧Connector/新Server、生成类型；特性头有/无/非法、绑定runtime与请求不一致、全部写入口/分离创建、旧卡片空input；不能绕过鉴权或门禁 |
+| 资源 | 超单项/HTTP上限、dirty集合超限、200会话元数据+长历史、10活跃会话回放、慢Server/反复断线启停；OpenCode大量补偿时Codex同时流式/停止延迟仍达标，任务/连接可回收、不无限重试 |
+
+### 10.3 Codex 不回归清单（每个通用层提交必须跑）
+
+- 默认发现/推荐和已配置 runtimeId 不变，未安装 OpenCode 不影响 Connector 启动或 Codex。
+- Codex 新建、普通发送、原生 steer、停止、turn failed 后继续、pending 去重、审批与 inputRequest v1 正常。
+- 当前页/后台侧栏实时状态正常；断线恢复、token 自动续期路径未被绕过。
+- Agent 新字段不会把 Codex permission/effort 选择误解析或清空；无新目录时不出现空Agent控件。
+- 关闭 OpenCode runtime 不关闭 Codex，不清理其他 runtime KV/缓存，不改变工作目录或模型密钥。
+- Claude/Dsh 的 discovery/配置/既有测试继续通过；不要求没有 OpenCode 的旧 Provider 实现新方法。
+
+### 10.4 执行入口
+
+- Connector：使用项目受控 Python 环境运行 pytest/ruff；新增 tests/test_opencode_*，并跑 test_connector_runtime、runtime_host、runtime_control_v2、runtime_protocol_supervisor、runtime_storage 与既有 codex/claude 测试。执行时核对真实测试文件名；不使用 WindowsApps Python launcher。
+- Server：隔离 Postgres/Redis，跑 runtime_instance_routing、runtime_state_sharing、effective_capabilities、runtime_discovery_recovery、runtime_config、session_inventory、session_source_postgres、protocol_contracts/models、session_states 及新增表单/Agent用例；不得指向生产数据库。
+- 契约：运行 contracts/runtime-control/2.0/validate.py 对应校验，以及协议 fixture、生成类型检查；实现前查 README 的准确调用方式，不猜 CLI。
+- Windows renderer/Web：各自执行 package.json 的 test、typecheck、protocol:generate/check、build；重点覆盖 runtime-add-dialog、new-session-runtime-inventory、input-request、notice-blocking、session-event-state。Windows 另跑主进程 test:main/typecheck 和 renderer:typecheck。
+- Android：JDK17/SDK36 按仓库环境执行 gradlew.bat testDebugUnitTest assembleDebug；真机测输入/steer/表单/后台恢复。release签名沿用用户keystore，无密钥只交debug，不承诺可覆盖已有release。
+- Windows 安装包：所有门禁通过后再运行已验证的 dist:win 流程；检查是否捆绑了对应 Connector，记录 exe 绝对路径、版本、SHA256与安装后smoke结果，不仅报告构建成功。
+
+### 10.5 性能验收目标（不是已测结果）
+
+在同机服务、局域网AA Server、正常网络下，事件到当前页/后台侧栏可见的 P95 目标 ≤1秒；SSE恢复后新鲜状态目标 ≤10秒（不含服务不可用/网络重连退避和大量历史分页）。分别记录 Connector收到事件、Server ACK、客户端渲染时间，定位哪段超时。
+
+资源验收：先记录仅Codex基线，再用上述固定负载连续回放2小时、100次断线/10次runtime启停；观察 Python私有字节/RSS、任务/连接/队列/KV大小。静置10分钟后增量不应随循环次数线性上升；以预热后稳定基线为参照，建议增长不超过 max(20%, 64MiB)。RSS不下降本身不等于泄漏，必须结合对象/任务/队列持有证据。门槛根据P0基线修订并留记录，不靠“没崩”通过。
+
+## 11. 实施顺序、交付与提交门禁
+
+依赖顺序：P0a源码/离线事实 → P1契约/Server → P2只读Connector；P0b真实写入实验可在P2传输具备后进行，是P3/P4开放能力的前置。之后P3写操作 → P4交互/目录/附件 → P5 Android → P6 Windows → P7 Web → P8稳定版联合验收。无模型授权不阻挡P0a/P1/P2，未验证写能力不对正式客户端广告。
+
+每步固定流程：更新本文件任务状态 → 最小实现 → 离线/相关回归 → 必要集成 → 审阅 → 单独提交。未测/阻塞要记录，不能为了凑一个端一个commit把无关变更混入；以下为建议拆分，不是已提交记录。
+
+### 11.1 边界确认后的执行安排
+
+不重做架构，也不增加首版范围；将已经确认的产品选择从前置问答中移除。按依赖完成基础链路，再做交互和三端；下面每个交付单元均需附测试结果与文档进度，不先堆完全部改动再统一验收。
+
+| 顺序 | 对应阶段 | 本步交付 | 测试与进入下一步的门禁 | 提交边界 |
+| --- | --- | --- | --- | --- |
+| 1 | P0a | 固定2.2.5路由/事件/身份契约，脱敏fixture、fake服务和隔离方案 | 无模型离线校验；把待原生运行证明的项目列给P0b，不操作主力服务 | 协议事实、测试基础和文档 |
+| 2 | P1 | 可选Agent/typedForm契约、Server目录转发/请求门禁、notice可靠ACK规则 | 契约与旧消费者、全部OpenCode写入口、Codex回归通过 | 通用契约与Server；必要时先提交可独立验证的契约 |
+| 3 | P2 | Connector Provider、只读发现、分页历史、实时投影、后台状态和断线补偿 | 分页/ACK/崩溃/重连/超限故障注入通过，不依赖切换会话刷新；无模型阶段可先推进 | Connector只读同步与测试 |
+| 4 | P0b → P3 | 获授权的原生探针，随后实现创建、发送、steer、停止与投递恢复 | 原生幂等/身份/queue与steer/中断边界有证据；失败后能继续、消息不重复、投递未知不自动重发 | 探针证据与Connector写操作分别提交 |
+| 5a | P4a | 动态模型/variant/Agent目录，项目上下文、TTL、显式刷新 | 首条plan、目录迟到响应和跨项目隔离通过 | 目录与选择 |
+| 5b | P4b | 审批、typedForm、pending补偿与settled防重开 | optional/0/false/条件/hidden、多端处理、Codex v1表单回归通过 | 审批与问答 |
+| 5c | P4c | 经验证的图片/文本附件、附件-only和临时清理 | MIME/大小/中文路径/失败清理通过 | 附件适配 |
+| 5d | P4d | 动态命令目录、compact和验证过的原生命令 | 不支持命令明确拒绝，不转普通prompt，不引入Goal或全量slash | 命令适配 |
+| 6 | P5 → P6 → P7 | Android → Windows → Web，逐端完成发现/选择/Composer/卡片 | 每端测试/构建与Codex回归；真机或安装测试未做须明确记录，不能写成已验收 | 三端各自独立提交，不混为一个大commit |
+| 7 | P8 | 三端/TUI同源联调、Codex联合负载、资源与隐私检查、升级回滚说明 | 首版范围全部有证据；Windows安装包在对应阶段构建并记录路径/哈希，稳定版仍需联合验收 | 验收文档；推送/发布另获授权 |
+
+边界确认后直接排除托管进程启动/升级/关闭、跨机器OpenCode API、Goal、全量slash、@补全的开发任务；不写半套未启用实现。既有接口上的必要通用扩展保留，Codex不回归门禁不削减。当前下一步是P0a，不把确认边界记成P0a已完成，也不因此自动开始P0b。
+
+### P0a：源码/离线事实与隔离准备（P1/P2前置，无模型实验）
+
+- [x] 用户确认第12节D1–D3产品边界，包含三端升级与TUI协作限制。
+- [x] 记录HEAD/工作树：仍为94a86b2e；已有Markdown路径改动保留。本机PATH未发现opencode，未读取用户注册/密钥；已写工作区内隔离方案，原生环境资源D4待授权。
+- [x] 官方发现路径、凭据/健康契约已核对；持久数据库UUID不存在，改为namespace+来源连续性锚点的保护方案，须阶段审阅及P0b验证。
+- [x] 固定21路由/122个递归引用schema切片，建立info、分页、active/inbox、prompt、interrupt、目录、form/permission、命令/compact、file清单并保留MIT许可和blob来源。
+- [x] 记录execution无原生executionID、消息ordinal/tool身份、Agent创建参数、MIME输入/历史不同shape、typed form/hidden/global与恢复stamp；待运行行为单列P0b。
+- [x] 核对active限所选进程、interrupt无CAS、实验log不纳入首版；不把相同存储等同于同执行源。
+- [x] 保存人工合成fixture、无监听/子进程的httpx fake transport；最低MIME/命令范围保持，第2.1节实际受理需P0b证实；当前仅离线基线，不伪报原生性能结果。
+- [x] 阶段子代理review_opencode_p0a独立核对13个blob、tag、切片及许可，复跑33测试/Ruff；来源隔离与版本规则修订复核通过，P0a可提交。
+- 完成条件：架构相关路由/字段有证据；尚未运行的行为明确挂到P0b，不假称已验证；不能建立来源/首条Agent/投递关联方案时先修订设计。
+- 建议提交：测试fixture/兼容说明；不含凭据、真实会话全文和模型输出。
+
+### P0b：授权的原生写入/模型探针（P3/P4能力开放前置）
+
+- [ ] 在用户允许的资源/模型/费用上限内，隔离验证prompt自定义id重复/超时、创建恢复、queue/steer/stop、首条plan、事件/历史ID和附件payload；记录实际2.2.5结果。
+- [ ] 验证连接所选服务的TUI与独立TUI可见性、外部切换/中断竞态、模型目录作用域、hidden omission与表单默认行为。
+- [ ] 冻结实际支持矩阵：有证据则支持；无法确认的写能力保持关闭并记录阻断，不自动扩大版本范围或调用预算。
+- 完成条件：写语义与身份链能指导实现；可在P2薄传输就绪后用专用探针进行，不要求P3产品代码先写完。没有模型授权时此阶段等待，不影响无模型开发。
+
+### P1：可选协议扩展与 Server 接线
+
+- [ ] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧消费者、全部写入口和CORS测试。
+- [ ] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。
+- [ ] 加Server Agent目录API/鉴权/按请求scope、接管权属/取消语义、原生交互转发；核验ID白名单、旧catalog不串用、管理统计。
+- [ ] 跑协议/Server测试及Codex相关回归；若需要DB迁移另行审阅，不捎带变更旧数据语义。
+- 完成条件：旧Codex数据/客户端行为不变；未知新能力明确禁用；生成类型检查通过。
+- 建议提交：协议与Server（必要时拆协议测试与Server实现两次，保持可构建）。
+
+### P2：Connector Provider + 只读同步
+
+- [ ] 实现attach发现、版本/认证、Provider注册、资源声明、可取消生命周期。
+- [ ] 实现REST/SSE fake覆盖、库存/历史/active/pending、稳定ID、分单位ACK checkpoint及notice同步白名单/校验、短stamp终态恢复和重连补偿。
+- [ ] 只广告已验证的只读能力；写操作继续unsupported。
+- [ ] 测分页不完整、服务重启/来源变化、事件漏失、Server离线、背景会话、ACK/崩溃窗口、超大单项降级、批次公平与任务回收。
+- 完成条件：原生会话可见且自动刷新，不靠点击校准；无旧Provider回归、无无限全文缓存。
+- 建议提交：opencode只读运行时（测试随提交）。
+
+### P3：创建/发送/steer/停止与投递恢复
+
+- [ ] 先通过P0b相关门禁；实现接管、创建绑定、创建时agent/model参数校验与传递、显式queue/steer、resume=false停止、投递未知及AA内串行化；TUI协作限制可见。
+- [ ] 完成clientMessageId/inbox/message关联与本地pending清理，终态后输入解锁；校验新旧执行竞争。
+- [ ] 测重复文本/附件-only/连续steer/HTTP受理后超时/首prompt失败/多端与TUI并发/断线丢终态。
+- 完成条件：真实隔离2.2.5可完成闭环，失败不锁死、无重复消息、未知结果不自动重投。
+- 建议提交：opencode操作与状态恢复。
+
+### P4：目录、审批/问答、附件和受支持命令
+
+- [ ] P4a目录：动态model/variant/agent、上下文/TTL/显式刷新、与permission独立；A/B项目并发/配置变更/首条plan用例通过。
+- [ ] P4b交互：permission与typedForm、事件+pending补偿、多端已处理、条件/hidden/global；全部typed value/超时/迟到notice用例通过。
+- [ ] P4c附件：通过P0b验证的图片/普通文本文件、附件-only、大小/MIME与临时清理；无任意URL抓取。
+- [ ] P4d命令：动态目录、至少compact及一个测试项目原生命令；未知/有副作用命令明确禁用，不伪prompt。
+- [ ] 跑交互/隐私/文件清理与Codex v1表单回归，冻结三端共享fixture。
+- 完成条件：API级别准确表达所有首版交互；不可处理类型给可行动提示而非伪成功。
+- 建议提交：目录与命令；表单/附件可按独立可测边界拆分。
+
+### P5：Android
+
+- [ ] DTO/发现配置/新建Agent/模型、会话选择回显、typedForm、Composer状态和失败恢复。
+- [ ] 单测Reducer、0/false/optional/条件值、notice阻塞、过期异步目录响应、steer pending去重。
+- [ ] assembleDebug与真机smoke（需要用户或可用设备）；验证锁屏/后台/断网返回与多端作答。
+- 完成条件：从发现到创建/plan/发送/steer/停止/审批问答/失败继续均在手机完成；Codex不回归。
+- 建议提交：android OpenCode适配；文档记录真机结果和未测项。
+
+### P6：Windows
+
+- [ ] 实现与Android同语义的runtime配置、Agent选择、typedForm、按钮状态和通知。
+- [ ] renderer/主进程测试、类型/构建、Codex回归；大工具结果/长历史时打字无明显阻塞。
+- [ ] 安装包构建与新安装/覆盖升级smoke，不吞并现有Markdown文件路径改动。
+- 完成条件：桌面完整闭环、后台状态实时、无幽灵pending；给出实际产物与校验值。
+- 建议提交：windows OpenCode适配（安装包不默认提交Git）。
+
+### P7：Web
+
+- [ ] 先读本地Next.js对应指南，再同步API/目录/typedForm/Composer；不照搬不兼容的Windows环境访问。
+- [ ] 测浏览器刷新/多tab/断网恢复及旧能力降级、类型检查与生产构建。
+- 完成条件：Web完整闭环，与Windows/Android显示同一原生状态。
+- 建议提交：web OpenCode适配。
+
+### P8：联合验收、升级与回滚
+
+- [ ] 三端同一会话：一端发/另一端steer/第三端审批，再TUI操作；状态、历史和消息身份一致。
+- [ ] Codex专项回归、资源回放、外发/凭据日志检查；记录基线、版本、测试命令和失败修复。
+- [ ] 发布顺序：Server（新能力默认关闭且门禁已生效）→ Connector（按配置启用）→ 三端升级 → 明确启用OpenCode写能力；只读开发里程碑不宣称稳定版交付。
+- [ ] 回滚：先禁用OpenCode写能力/停止其runtime连接，再回滚对应组件；保留原生会话与AA绑定，不删除OpenCode数据，不影响Codex；涉及schema迁移按独立可逆方案处理。
+- [ ] 更新升级说明、限制、支持版本、原生客户端处理external的方法与产物路径。
+- 完成条件：功能/兼容/性能验收均有证据；用户确认试用结果后再考虑扩大版本/部署范围。
+- 建议提交：验收与升级文档；推送/发布另按用户授权，不在计划阶段执行。
+
+## 12. 已确认边界与待授权测试
+
+2026-11-10用户已明确同意上一轮提出的三个边界，D1–D3锁定为首版范围，不再重复询问。D4只在真实实验前确认，不阻挡无模型的P0a/P1/P2；技术上能从代码/探针确定的路由和字段仍由实施者查清。
+
+| 编号 | 状态 | 已确认约束或待办 |
+| --- | --- | --- |
+| D1 服务生命周期 | 已确认 | 只连接用户已有OpenCode 2.2.5后台服务，不自动启动/升级/关闭；无AA托管进程任务 |
+| D2 网络与来源 | 已确认 | OpenCode与Connector同机，每Connector一个OpenCode来源；三端需升级；TUI共享执行非排他，不保证控制独立进程 |
+| D3 首版功能 | 已确认 | 完成第2.1节日用闭环；Goal、全量slash、@skill/文件补全、完整子任务终端后续单独规划 |
+| D4 真实测试 | 实验前待授权 | 确认可用资源、模型/费用上限及Android真机安排；隔离由实施者准备验证。未授权时不做模型调用，不把未测功能标成端到端通过 |
+
+已确认约束的具体含义：本期不能阻止原生TUI同时写入，也不保证控制独立进程执行；共享执行可能被用户显式停止。旧客户端OpenCode写入口会明确拒绝，需要升级或回原生处理。ACK通道、目录scope、特性头、source指纹等属于实施者技术责任，不新增成用户问答。日后若要改变D1–D3，先变更计划与验收，不在实现中悄悄扩大范围。
+
+## 13. 计划审阅与进度记录
+
+### 13.1 审阅问题
+
+独立审阅应只读，不实施、不运行用户服务。至少回答：
+
+1. 首版具体支持哪些能力、不支持什么？Codex受到什么影响？
+2. 是否有一步把“已有opencode身份”误当作实现，或套用了旧V1/2.2.6接口？
+3. 新建plan如何保证第一条输入就用对Agent？项目目录变化如何更新？
+4. SSE没有replay/自动重连时，库存、历史、终态、审批如何补齐？哪次ACK后才算提交？
+5. pending、steer、step与execution终态是否混淆？超时能否导致重复投递？
+6. number/false/optional/条件/external如何处理？旧三端能否安全降级？
+7. 数据来源、凭据、TUI并发、接管及停止服务的边界是否明确？
+8. 每步是否有具体改动、测试、完成条件和提交边界？是否把未授权模型调用当作已批准？
+9. 内存/队列/任务是否有界？是否会为全部会话常驻全文？
+10. 哪些需要用户确认，哪些应由实现者查清？是否存在尚未裁决就会卡住实施的技术决策？
+
+### 13.2 当前进度
+
+| 项目 | 状态 | 证据/备注 |
+| --- | --- | --- |
+| 本地现状调研 | 已完成（只读） | 当前HEAD、Provider/RuntimeHost/RPC/同步/表单/三端入口与测试入口已核对 |
+| 官方与参考实现核对 | 已完成（源码级） | 第3节固定版本；没有在本机实测OpenCode兼容性 |
+| 计划初稿及确认后修订 | 已完成 | D1–D3已确认；第11.1节细化交付/测试/提交顺序，D4仍单独授权 |
+| 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
+| P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
+| P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
+| P1 | 准备实施 | 按独立可测单元拆P1a Agent/context目录、P1b typedForm/可靠notice/写门禁；均须审阅，不把P1a当完整P1 |
+| P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
+
+### 13.3 审阅修订记录
+
+审阅者：review_opencode_architecture（核对本地和固定官方源码）、review_opencode_reader（无对话上下文的10题读者测试）。两者均只读。首轮结论均为“架构可继续，但先修订关键边界；不能把计划当已验证实现”。
+
+| 问题 | 级别 | 修订位置与处理 | 状态 |
+| --- | --- | --- | --- |
+| 首版整包/分阶段发布口径矛盾 | 高 | 2.1、11：稳定版整体验收，P2只读仅内部里程碑，最低附件/命令范围不可空置 | 已修订，复核认可 |
+| P0全前置却包含需授权模型实验 | 高 | 10.1、11：拆P0a与P0b，无模型阶段不等待预算，真实写能力开放前需原生证据 | 已修订，复核认可 |
+| notice普通通知被误当ingest ACK | 高 | 4、6.2、8、P1/P2：显式补同步支持、分单位checkpoint、部分ACK/rejected/崩溃和settled防重开测试 | 已修订，复核认可 |
+| 无CAS却承诺不影响TUI；active被当跨进程事实 | 高 | 5.3、6.3、P0：同服务执行源范围、协作非排他、外部活动暂停控制、显式停止提示 | 已修订，复核认可 |
+| 旧端未知卡片仍可能发空input | 高 | 7.3、P1：特性头按请求全写入口门禁，真实绑定/正常授权独立，旧端可读阻塞说明 | 已修订，复核认可 |
+| 接管权属、持久化和取消语义不完整 | 高 | 5.3、P1/P3：Server授权与事实、同账号多端共享、AA创建默认、取消不自动停止/清队列 | 已修订，复核认可 |
+| Agent上下文目录会与全局catalog键冲突 | 中 | 7.1、8、P1/P4：按请求查询、有界context缓存、TTL/显式刷新；不隐式改旧主键 | 已修订，复核认可 |
+| 首条Agent应在P3已有保证而非等P4补救 | 中 | P3/P4：创建时agent/model传递前移，P4做动态目录/完整UI | 已修订，复核认可 |
+| 无replay恢复事实不够具体 | 中 | 6.1/6.2：Session.Info outcome与busy/idle/updated短stamp；live事件与实验log区分 | 已修订，复核认可 |
+| hidden≠inactive；global表单未定 | 中 | 7.2、P0：官方default处理验证、条件语义、global回原生，不传播敏感字段 | 已修订，复核认可 |
+| 单项超限可无限快照循环；共享传输拖慢Codex | 中 | 9.1、10：超大项明确partial降级/停重试、dirty折叠、分批预算与联合负载 | 已修订，复核认可 |
+| 未知版本只禁写但仍可能错误导入；用户被要求搭测试环境 | 中 | 5.2、10.1、D4：未知版本诊断限定；隔离由实施者准备，用户仅授权资源/预算 | 已修订，复核认可 |
+| “表单v2”与typedForm v1名称冲突 | 低 | 7.2：统一为独立typedForm v1，不暗示升级Codex v1 | 已修订 |
+| 复核补充：内容revision不等于请求先后；取消队列措辞 | 中/低 | 7.1/7.4采用本地requestGeneration，内容revision仅表示内容；5.3明确本期不新增队列管理UI | 已按复核建议补齐 |
+| 复核补充：隐藏值仅UI不显示仍可能泄密 | 中 | 7.2明确敏感默认值不进notice/Server/客户端；无法安全表达条件的表单回原生处理 | 已按复核建议补齐 |
+
+复核结论：两位审阅者均认为修订后可交用户确认，用户同意后可进入P0a；没有新增阻断P0a的架构问题。上述最后两条是复核提出的小幅补充，主代理已按建议写入。
+
+以上是计划质量审阅，不是功能测试；P1仍须冻结可靠notice及特性头契约，P2须通过故障注入，P0b须获授权并验证真实行为后才能开放写能力。文档检查仅核对格式和路径，不删除任何尚未验证的限制。
+
+### 13.4 用户确认后的计划变更（2026-11-10）
+
+- 已接受：D1 attach-only、D2同机单来源及协作/升级限制、D3首版范围。
+- 计划变化：删除反复确认D1–D3的前置等待；补第11.1节按交付单元执行的安排；P4拆四个独立可测/可提交单元，三端按Android→Windows→Web依次推进。
+- 保持不变：2.2.5基线、Codex不回归、来源/ACK/幂等/内存约束、P0b授权门禁和P8稳定版验收；不增加托管进程、跨机直连或延后功能。
+- 授权范围：本次修改仅为计划更新，未执行开发/安装/服务操作、模型调用、提交或推送。真实测试的资源/预算/真机安排到相应阶段再确认。
+
+### 13.5 P0a 开发记录（2026-11-10）
+
+- 用户后续明确授权按计划开发，每阶段完成后由子代理审阅确认；本阶段不安装/启动OpenCode，不读取主力服务注册/密钥，不调用模型。
+- 产物：contracts/opencode/2.2.5/（固定源码切片、来源/MIT许可、事实与隔离/身份说明）；connector/tests/fixtures/opencode/2.2.5/；tests/opencode_fakes.py与test_opencode_protocol_fixtures.py。
+- 关键修正：执行事件无executionID，文本part靠ordinal；模型目录为/api/model；interrupt resume为query；注册id是进程世代而非持久数据库身份。已据此修订第5/6节，不沿用猜测。
+- 测试：仓库server/.venv Python3.13 conda-forge派生；33个离线测试通过、Ruff通过。首次运行遭遇旧系统pytest临时目录权限错误，改用工作区.cache内新GUID目录后通过，未更改用户目录ACL。
+- 隔离：无真实服务/模型测试；未知版本、幂等、真实steer、来源连续性、MIME等均未宣称实测。既有三个Provider注册保持不变，未修改业务入口。
+- 阶段审阅：review_opencode_p0a通过；独立核对tag、13个blob、切片和MIT，复跑测试/Ruff。阻断修订：来源世代变化时先隔离全部ingest而非只禁写；固定精确版本接受规则。另将hidden隔离要求从源码事实移到适配策略。
+- 后续非阻断门禁：P2补事件payload/created/durable/version负例（含工具v2、reasoning、permission和终态竞态）；P2/P3按实际客户端序列化验证method/path/query值，非fixture自证；相应能力补model/agent更新与command fixture。当前来源内容由独立人工比对证明，后续建议可重现提取/内容摘要校验。
+- 本阶段提交范围仅协议基线/离线测试/本计划；不含用户既有Markdown与.gitignore改动。

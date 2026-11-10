@@ -1,0 +1,57 @@
+{
+  "version": "2.2.5",
+  "evidence": "source-only",
+  "aaVersionGate": {
+    "acceptedInfoVersions": ["2.2.5"],
+    "normalization": "none; exact string match only",
+    "otherVersions": "diagnostics only; no source ingest or business writes"
+  },
+  "registration": {
+    "defaultRelativeFile": ".local/state/opencode/service.json",
+    "xdgRelativeFile": "opencode/service.json",
+    "registeredBasicUsername": "opencode",
+    "instanceIdIsPersistentDatabaseId": false,
+    "serverInfoHasPersistentDatabaseId": false
+  },
+  "identity": {
+    "executionStartedDataKeys": [
+      "sessionID"
+    ],
+    "textPartKey": [
+      "sessionID",
+      "assistantMessageID",
+      "ordinal"
+    ],
+    "toolPartKey": [
+      "sessionID",
+      "assistantMessageID",
+      "id"
+    ],
+    "messageIdPrefix": "msg_",
+    "sseIsReplayable": false
+  },
+  "verifiedBySource": [
+    "/api prefixes",
+    "cursor.next / cursor.previous envelopes",
+    "location[directory] deepObject query",
+    "model catalog is /api/model, not /api/provider",
+    "prompt response is durable inbox admission",
+    "interrupt resume is query parameter, not JSON body",
+    "execution events do not carry executionID",
+    "global form owner is not a session",
+    "hidden fields define native defaults"
+  ],
+  "adapterRequirements": [
+    "hidden defaults must stay Connector-local; not implemented by P0a"
+  ],
+  "needsLiveProbe": [
+    "service discovery/Windows registry path",
+    "source continuity across native service restart",
+    "prompt id duplicate/timeout idempotency",
+    "session creation duplicate/timeout idempotency",
+    "first plan / queue / steer / interrupt behavior",
+    "supported file MIME / data URI admission",
+    "hidden/default omission and conditional answer semantics",
+    "same-service TUI versus independent TUI process visibility"
+  ]
+}

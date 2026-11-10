@@ -1,0 +1,324 @@
+[
+  {
+    "id": "evt_fixture_connected",
+    "type": "server.connected",
+    "data": {}
+  },
+  {
+    "id": "evt_fixture_1",
+    "created": 1700000000001,
+    "type": "session.execution.started",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 1,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a"
+    }
+  },
+  {
+    "id": "evt_fixture_2",
+    "created": 1700000000002,
+    "type": "session.step.started",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 2,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "assistantMessageID": "msg_fixture_assistant",
+      "agent": "plan",
+      "model": {
+        "providerID": "fixture-provider",
+        "id": "fixture-model",
+        "variant": "fast"
+      },
+      "started": 1700000000010
+    }
+  },
+  {
+    "id": "evt_fixture_3",
+    "created": 1700000000003,
+    "type": "session.text.started",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 3,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "assistantMessageID": "msg_fixture_assistant",
+      "ordinal": 0
+    }
+  },
+  {
+    "id": "evt_fixture_4",
+    "created": 1700000000004,
+    "type": "session.text.delta",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "assistantMessageID": "msg_fixture_assistant",
+      "ordinal": 0,
+      "delta": "合成输出\n"
+    }
+  },
+  {
+    "id": "evt_fixture_5",
+    "created": 1700000000005,
+    "type": "session.text.ended",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 5,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "assistantMessageID": "msg_fixture_assistant",
+      "ordinal": 0,
+      "text": "合成输出\n"
+    }
+  },
+  {
+    "id": "evt_fixture_6",
+    "created": 1700000000006,
+    "type": "session.step.ended",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 6,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "assistantMessageID": "msg_fixture_assistant",
+      "finish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_fixture_7",
+    "created": 1700000000007,
+    "type": "session.execution.failed",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 7,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "error": {
+        "type": "FixtureError",
+        "message": "Synthetic provider failure",
+        "status": 503
+      }
+    }
+  },
+  {
+    "id": "evt_fixture_8",
+    "created": 1700000000008,
+    "type": "session.execution.interrupted",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 8,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "reason": "superseded"
+    }
+  },
+  {
+    "id": "evt_fixture_9",
+    "created": 1700000000009,
+    "type": "session.inbox.enqueued",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 9,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "inboxID": "msg_fixture_steer",
+      "item": {
+        "id": "msg_fixture_steer",
+        "sessionID": "ses_fixture_a",
+        "time": {
+          "created": 1700000000600
+        },
+        "type": "user",
+        "payload": {
+          "text": "Synthetic steering message"
+        },
+        "delivery": "steer"
+      }
+    }
+  },
+  {
+    "id": "evt_fixture_10",
+    "created": 1700000000010,
+    "type": "session.inbox.delivered",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "durable": {
+      "aggregateID": "ses_fixture_a",
+      "seq": 10,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_fixture_a",
+      "inboxID": "msg_fixture_steer"
+    }
+  },
+  {
+    "id": "evt_fixture_form",
+    "created": 1700000000800,
+    "type": "form.created",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "data": {
+      "form": {
+        "id": "frm_fixture",
+        "sessionID": "ses_fixture_a",
+        "title": "Synthetic typed form",
+        "fields": [
+          {
+            "key": "strategy",
+            "type": "string",
+            "required": true,
+            "options": [
+              {
+                "value": "safe",
+                "label": "只读分析"
+              },
+              {
+                "value": "edit",
+                "label": "修改文件"
+              }
+            ],
+            "custom": false
+          },
+          {
+            "key": "count",
+            "type": "integer",
+            "required": false,
+            "minimum": 0,
+            "maximum": 10,
+            "default": 0
+          },
+          {
+            "key": "confirm",
+            "type": "boolean",
+            "required": true,
+            "default": false
+          },
+          {
+            "key": "targets",
+            "type": "multiselect",
+            "required": false,
+            "options": [
+              {
+                "value": "src",
+                "label": "Source"
+              }
+            ],
+            "minItems": 0,
+            "maxItems": 1,
+            "when": [
+              {
+                "key": "strategy",
+                "op": "eq",
+                "value": "edit"
+              },
+              {
+                "key": "confirm",
+                "op": "eq",
+                "value": true
+              }
+            ]
+          },
+          {
+            "key": "local_default",
+            "type": "string",
+            "hidden": true,
+            "default": "synthetic-private-default"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "evt_fixture_replied",
+    "created": 1700000000900,
+    "type": "form.replied",
+    "location": {
+      "directory": "/fixture/workspace/项目"
+    },
+    "data": {
+      "id": "frm_fixture",
+      "sessionID": "ses_fixture_a",
+      "answer": {
+        "strategy": "safe",
+        "count": 0,
+        "confirm": false
+      }
+    }
+  },
+  {
+    "id": "evt_fixture_global_form",
+    "created": 1700000000901,
+    "type": "form.created",
+    "data": {
+      "form": {
+        "id": "frm_global_fixture",
+        "sessionID": "global",
+        "title": "Synthetic runtime elicitation",
+        "fields": [
+          {
+            "key": "choice",
+            "type": "boolean",
+            "required": true
+          }
+        ]
+      }
+    }
+  }
+]

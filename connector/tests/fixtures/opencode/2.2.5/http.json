@@ -1,0 +1,947 @@
+[
+  {
+    "name": "info",
+    "operation": {
+      "method": "get",
+      "route": "/api/info"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/info",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "version": "2.2.5",
+        "pid": 4242,
+        "urls": [
+          "http://127.0.0.1:43210"
+        ],
+        "paths": {
+          "tmp": "/fixture/tmp"
+        }
+      }
+    }
+  },
+  {
+    "name": "sessions.first",
+    "operation": {
+      "method": "get",
+      "route": "/api/session"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session",
+      "query": {
+        "limit": "1",
+        "order": "desc"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "ses_fixture_a",
+            "projectID": "fixture-project",
+            "agent": "plan",
+            "model": {
+              "providerID": "fixture-provider",
+              "id": "fixture-model",
+              "variant": "fast"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1700000000000,
+              "updated": 1700000000300,
+              "busy": 1700000000100,
+              "idle": 1700000000300
+            },
+            "outcome": "failed",
+            "title": "Synthetic failed session",
+            "location": {
+              "directory": "/fixture/workspace/项目"
+            }
+          }
+        ],
+        "cursor": {
+          "previous": null,
+          "next": "fixture-next"
+        }
+      }
+    }
+  },
+  {
+    "name": "sessions.last",
+    "operation": {
+      "method": "get",
+      "route": "/api/session"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session",
+      "query": {
+        "limit": "1",
+        "cursor": "fixture-next"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "ses_fixture_b",
+            "projectID": "fixture-project",
+            "agent": "plan",
+            "model": {
+              "providerID": "fixture-provider",
+              "id": "fixture-model",
+              "variant": "fast"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1700000000000,
+              "updated": 1700000000500,
+              "busy": 1700000000500,
+              "idle": 1700000000300
+            },
+            "outcome": "succeeded",
+            "title": "Previous idle does not finish current run",
+            "location": {
+              "directory": "/fixture/workspace/项目"
+            }
+          }
+        ],
+        "cursor": {
+          "previous": "fixture-previous",
+          "next": null
+        }
+      }
+    }
+  },
+  {
+    "name": "session.failed",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "ses_fixture_a",
+          "projectID": "fixture-project",
+          "agent": "plan",
+          "model": {
+            "providerID": "fixture-provider",
+            "id": "fixture-model",
+            "variant": "fast"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1700000000000,
+            "updated": 1700000000300,
+            "busy": 1700000000100,
+            "idle": 1700000000300
+          },
+          "outcome": "failed",
+          "title": "Synthetic failed session",
+          "location": {
+            "directory": "/fixture/workspace/项目"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "session.running_with_old_idle",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_b",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "ses_fixture_b",
+          "projectID": "fixture-project",
+          "agent": "plan",
+          "model": {
+            "providerID": "fixture-provider",
+            "id": "fixture-model",
+            "variant": "fast"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1700000000000,
+            "updated": 1700000000500,
+            "busy": 1700000000500,
+            "idle": 1700000000300
+          },
+          "outcome": "succeeded",
+          "title": "Previous idle does not finish current run",
+          "location": {
+            "directory": "/fixture/workspace/项目"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "active",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/active"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/active",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "ses_fixture_b": {
+            "type": "running"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "messages.first",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}/message"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a/message",
+      "query": {
+        "limit": "1",
+        "order": "asc"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "msg_fixture_user",
+            "time": {
+              "created": 1700000000010
+            },
+            "type": "user",
+            "text": "Synthetic message"
+          }
+        ],
+        "cursor": {
+          "previous": null,
+          "next": "message-next"
+        }
+      }
+    }
+  },
+  {
+    "name": "messages.last",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}/message"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a/message",
+      "query": {
+        "limit": "1",
+        "cursor": "message-next"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "msg_fixture_assistant",
+            "time": {
+              "created": 1700000000020,
+              "completed": 1700000000030
+            },
+            "type": "assistant",
+            "agent": "plan",
+            "model": {
+              "providerID": "fixture-provider",
+              "id": "fixture-model",
+              "variant": "fast"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic answer"
+              }
+            ]
+          }
+        ],
+        "cursor": {
+          "previous": "message-prev",
+          "next": null
+        }
+      }
+    }
+  },
+  {
+    "name": "agents",
+    "operation": {
+      "method": "get",
+      "route": "/api/agent"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/agent",
+      "query": {
+        "location[directory]": "/fixture/workspace/项目"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "location": {
+          "directory": "/fixture/workspace/项目"
+        },
+        "data": [
+          {
+            "id": "plan",
+            "name": "Plan",
+            "request": {
+              "settings": {},
+              "headers": {},
+              "body": {}
+            },
+            "mode": "primary",
+            "hidden": false,
+            "permissions": []
+          },
+          {
+            "id": "fixture-subagent",
+            "name": "Subagent only",
+            "request": {
+              "settings": {},
+              "headers": {},
+              "body": {}
+            },
+            "mode": "subagent",
+            "hidden": false,
+            "permissions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "models",
+    "operation": {
+      "method": "get",
+      "route": "/api/model"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/model",
+      "query": {
+        "location[directory]": "/fixture/workspace/项目"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "location": {
+          "directory": "/fixture/workspace/项目"
+        },
+        "data": [
+          {
+            "providerID": "fixture-provider",
+            "id": "fixture-model",
+            "modelID": "native-fixture-model",
+            "name": "Fixture model",
+            "capabilities": {
+              "tools": true,
+              "input": [
+                "text",
+                "image"
+              ],
+              "output": [
+                "text"
+              ]
+            },
+            "variants": [
+              {
+                "id": "fast"
+              }
+            ],
+            "time": {
+              "released": 1700000000000
+            },
+            "cost": [],
+            "status": "active",
+            "enabled": true,
+            "limit": {
+              "context": 16000,
+              "output": 2000
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "commands",
+    "operation": {
+      "method": "get",
+      "route": "/api/command"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/command",
+      "query": {
+        "location[directory]": "/fixture/workspace/项目"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "location": {
+          "directory": "/fixture/workspace/项目"
+        },
+        "data": [
+          {
+            "name": "fixture-check",
+            "description": "Synthetic test command"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "create.plan",
+    "operation": {
+      "method": "post",
+      "route": "/api/session"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session",
+      "query": {},
+      "json": {
+        "id": "ses_fixture_a",
+        "title": "Synthetic failed session",
+        "agent": "plan",
+        "model": {
+          "providerID": "fixture-provider",
+          "id": "fixture-model",
+          "variant": "fast"
+        },
+        "location": {
+          "directory": "/fixture/workspace/项目"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "ses_fixture_a",
+          "projectID": "fixture-project",
+          "agent": "plan",
+          "model": {
+            "providerID": "fixture-provider",
+            "id": "fixture-model",
+            "variant": "fast"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1700000000000,
+            "updated": 1700000000300,
+            "busy": 1700000000100,
+            "idle": 1700000000300
+          },
+          "outcome": "failed",
+          "title": "Synthetic failed session",
+          "location": {
+            "directory": "/fixture/workspace/项目"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "prompt.steer",
+    "operation": {
+      "method": "post",
+      "route": "/api/session/{sessionID}/prompt"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session/ses_fixture_a/prompt",
+      "query": {},
+      "json": {
+        "id": "msg_fixture_steer",
+        "text": "Synthetic steering message",
+        "delivery": "steer"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "msg_fixture_steer",
+          "sessionID": "ses_fixture_a",
+          "time": {
+            "created": 1700000000600
+          },
+          "type": "user",
+          "payload": {
+            "text": "Synthetic steering message"
+          },
+          "delivery": "steer"
+        }
+      }
+    }
+  },
+  {
+    "name": "prompt.attachment_only",
+    "operation": {
+      "method": "post",
+      "route": "/api/session/{sessionID}/prompt"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session/ses_fixture_a/prompt",
+      "query": {},
+      "json": {
+        "id": "msg_fixture_attachment",
+        "text": "",
+        "files": [
+          {
+            "uri": "data:text/plain;base64,aGVsbG8=",
+            "source": {
+              "type": "inline"
+            },
+            "name": "示例.txt"
+          }
+        ],
+        "delivery": "queue"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "msg_fixture_attachment",
+          "sessionID": "ses_fixture_a",
+          "time": {
+            "created": 1700000000600
+          },
+          "type": "user",
+          "payload": {
+            "text": "",
+            "files": [
+              {
+                "data": "aGVsbG8=",
+                "mime": "text/plain",
+                "source": {
+                  "type": "inline"
+                },
+                "name": "示例.txt"
+              }
+            ]
+          },
+          "delivery": "queue"
+        }
+      }
+    }
+  },
+  {
+    "name": "inbox",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}/inbox"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a/inbox",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "msg_fixture_steer",
+            "sessionID": "ses_fixture_a",
+            "time": {
+              "created": 1700000000600
+            },
+            "type": "user",
+            "payload": {
+              "text": "Synthetic steering message"
+            },
+            "delivery": "steer"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "interrupt.idle_noop",
+    "operation": {
+      "method": "post",
+      "route": "/api/session/{sessionID}/interrupt"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session/ses_fixture_a/interrupt",
+      "query": {
+        "resume": "false"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "interrupted": false
+      }
+    }
+  },
+  {
+    "name": "forms.pending",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}/form"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a/form",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "frm_fixture",
+            "sessionID": "ses_fixture_a",
+            "title": "Synthetic typed form",
+            "fields": [
+              {
+                "key": "strategy",
+                "type": "string",
+                "required": true,
+                "options": [
+                  {
+                    "value": "safe",
+                    "label": "只读分析"
+                  },
+                  {
+                    "value": "edit",
+                    "label": "修改文件"
+                  }
+                ],
+                "custom": false
+              },
+              {
+                "key": "count",
+                "type": "integer",
+                "required": false,
+                "minimum": 0,
+                "maximum": 10,
+                "default": 0
+              },
+              {
+                "key": "confirm",
+                "type": "boolean",
+                "required": true,
+                "default": false
+              },
+              {
+                "key": "targets",
+                "type": "multiselect",
+                "required": false,
+                "options": [
+                  {
+                    "value": "src",
+                    "label": "Source"
+                  }
+                ],
+                "minItems": 0,
+                "maxItems": 1,
+                "when": [
+                  {
+                    "key": "strategy",
+                    "op": "eq",
+                    "value": "edit"
+                  },
+                  {
+                    "key": "confirm",
+                    "op": "eq",
+                    "value": true
+                  }
+                ]
+              },
+              {
+                "key": "local_default",
+                "type": "string",
+                "hidden": true,
+                "default": "synthetic-private-default"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "form.detail",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}/form/{formID}"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a/form/frm_fixture",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "frm_fixture",
+          "sessionID": "ses_fixture_a",
+          "title": "Synthetic typed form",
+          "fields": [
+            {
+              "key": "strategy",
+              "type": "string",
+              "required": true,
+              "options": [
+                {
+                  "value": "safe",
+                  "label": "只读分析"
+                },
+                {
+                  "value": "edit",
+                  "label": "修改文件"
+                }
+              ],
+              "custom": false
+            },
+            {
+              "key": "count",
+              "type": "integer",
+              "required": false,
+              "minimum": 0,
+              "maximum": 10,
+              "default": 0
+            },
+            {
+              "key": "confirm",
+              "type": "boolean",
+              "required": true,
+              "default": false
+            },
+            {
+              "key": "targets",
+              "type": "multiselect",
+              "required": false,
+              "options": [
+                {
+                  "value": "src",
+                  "label": "Source"
+                }
+              ],
+              "minItems": 0,
+              "maxItems": 1,
+              "when": [
+                {
+                  "key": "strategy",
+                  "op": "eq",
+                  "value": "edit"
+                },
+                {
+                  "key": "confirm",
+                  "op": "eq",
+                  "value": true
+                }
+              ]
+            },
+            {
+              "key": "local_default",
+              "type": "string",
+              "hidden": true,
+              "default": "synthetic-private-default"
+            }
+          ],
+          "state": {
+            "status": "pending"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "form.reply",
+    "operation": {
+      "method": "post",
+      "route": "/api/session/{sessionID}/form/{formID}/reply"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session/ses_fixture_a/form/frm_fixture/reply",
+      "query": {},
+      "json": {
+        "answer": {
+          "strategy": "safe",
+          "count": 0,
+          "confirm": false
+        }
+      }
+    },
+    "response": {
+      "status": 204
+    }
+  },
+  {
+    "name": "permission.pending",
+    "operation": {
+      "method": "get",
+      "route": "/api/session/{sessionID}/permission"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/api/session/ses_fixture_a/permission",
+      "query": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": [
+          {
+            "id": "per_fixture",
+            "sessionID": "ses_fixture_a",
+            "action": "edit",
+            "resources": [
+              "/fixture/workspace/a.txt"
+            ],
+            "source": {
+              "type": "tool",
+              "messageID": "msg_fixture_assistant",
+              "id": "tool_fixture"
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "permission.reject",
+    "operation": {
+      "method": "post",
+      "route": "/api/session/{sessionID}/permission/{requestID}/reply"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session/ses_fixture_a/permission/per_fixture/reply",
+      "query": {},
+      "json": {
+        "decision": "reject"
+      }
+    },
+    "response": {
+      "status": 204
+    }
+  },
+  {
+    "name": "compact",
+    "operation": {
+      "method": "post",
+      "route": "/api/session/{sessionID}/compact"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/api/session/ses_fixture_a/compact",
+      "query": {},
+      "json": {
+        "id": "msg_fixture_compact",
+        "delivery": "queue"
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "data": {
+          "id": "msg_fixture_compact",
+          "sessionID": "ses_fixture_a",
+          "time": {
+            "created": 1700000000700
+          },
+          "type": "compaction",
+          "payload": {},
+          "delivery": "queue"
+        }
+      }
+    }
+  }
+]
