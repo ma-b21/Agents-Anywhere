@@ -15,12 +15,15 @@ from agent_server.core.protocol import (
     ProtocolModelCatalog,
     ProtocolPermissionCatalog,
 )
+from agent_server.core.typed_forms import TypedForm, TypedFormAnswers
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_DIR = REPOSITORY_ROOT / "contracts" / "protocol" / "1.0"
 SCHEMA_DIR = CONTRACT_DIR / "schemas"
 
 FIXTURE_MODELS = {
+    "typed-form": TypedForm,
+    "typed-form-answers": TypedFormAnswers,
     "agent-catalog": ProtocolAgentCatalog,
     "capability-set": ProtocolCapabilitySet,
     "event-envelope": ProtocolEventEnvelope,
@@ -90,7 +93,11 @@ def test_valid_protocol_fixtures_match_schema_and_server_model(
     ).validate(payload)
 
     model = FIXTURE_MODELS[slug].model_validate(payload)
-    assert model.model_dump(mode="json") == payload
+    # typedForm has optional UI defaults; absent fields stay absent on the wire.
+    if slug in {"typed-form", "typed-form-answers"}:
+        assert model.model_dump(mode="json", exclude_unset=True) == payload
+    else:
+        assert model.model_dump(mode="json") == payload
 
 
 @pytest.mark.parametrize(

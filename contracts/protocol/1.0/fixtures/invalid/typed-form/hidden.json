@@ -1,0 +1,1 @@
+{"component": "typedForm", "version": 1, "fields": [{"key": "password", "type": "string", "hidden": true, "default": "synthetic-not-a-secret"}]}

@@ -27,6 +27,16 @@ only well-known identifiers may enable product behavior.
 Protocol version `1.0` is independent of the application version and database
 schema revision.
 
+## Independent typedForm v1
+
+`typed-form` and `typed-form-answers` are additive artifacts sourced from
+`server/agent_server/core/typed_forms.py`, independent of old Codex inputRequest.
+Ordered conditions, default/option consistency, active-answer whitelisting and
+UTF-8 byte budgets additionally require the canonical ingress helpers; JSON
+Schema/TS alone does not enforce all semantics. Shared semantic cases are in
+`typed-form-cases.json`. See [the contract](../../../docs/runtime-protocol/typed-form.md)
+for limits, generated Connector module workflow and native-only boundaries.
+
 ## Attachment MIME restrictions
 
 `runtime.attachment` can declare an optional `metadata.allowedMimeTypes` array of

@@ -27,6 +27,7 @@ from agent_server.core.protocol import (
     ProtocolWsTicketRequest,
     ProtocolWsTicketResponse,
 )
+from agent_server.core.typed_forms import TypedForm, TypedFormAnswers
 
 JSON_SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 SCHEMA_ID_PREFIX = "urn:agents-anywhere:protocol"
@@ -44,6 +45,8 @@ class ProtocolSchema:
 
 
 SCHEMAS = (
+    ProtocolSchema("typed-form", TypedForm, "bidirectional", "validation"),
+    ProtocolSchema("typed-form-answers", TypedFormAnswers, "bidirectional", "validation"),
     ProtocolSchema("agent-catalog", ProtocolAgentCatalog, "bidirectional", "validation"),
     ProtocolSchema("agent-catalog-response", ProtocolAgentCatalogResponse, "egress", "serialization"),
     ProtocolSchema("handshake-request", ProtocolHandshakeRequest, "ingress", "validation"),

@@ -2,6 +2,22 @@
   "artifacts": [
     {
       "direction": "bidirectional",
+      "model": "TypedForm",
+      "path": "schemas/typed-form.schema.json",
+      "pydanticMode": "validation",
+      "sha256": "fb04712cd13da287328e0a46c43c12c8e8fc0af5a350d6c7a96701604bfce026",
+      "slug": "typed-form"
+    },
+    {
+      "direction": "bidirectional",
+      "model": "TypedFormAnswers",
+      "path": "schemas/typed-form-answers.schema.json",
+      "pydanticMode": "validation",
+      "sha256": "fd70ac25dd45b2f8452c1eec1e0aef4ee185cc3077ff411e0c573e900f7ecc23",
+      "slug": "typed-form-answers"
+    },
+    {
+      "direction": "bidirectional",
       "model": "ProtocolAgentCatalog",
       "path": "schemas/agent-catalog.schema.json",
       "pydanticMode": "validation",

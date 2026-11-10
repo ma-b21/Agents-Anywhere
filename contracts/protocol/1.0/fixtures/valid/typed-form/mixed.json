@@ -1,0 +1,12 @@
+{
+  "component": "typedForm",
+  "version": 1,
+  "fields": [
+    {"key": "choice", "type": "string", "title": "Choose", "options": [{"value": "raw-id", "label": "Friendly label"}], "default": "raw-id"},
+    {"key": "count", "type": "integer", "required": true, "minimum": 0, "maximum": 10, "default": 0},
+    {"key": "ratio", "type": "number", "minimum": -1, "maximum": 1},
+    {"key": "enabled", "type": "boolean", "required": true, "default": false},
+    {"key": "tags", "type": "multiselect", "required": true, "options": [{"value": "a", "label": "A"}], "default": []},
+    {"key": "note", "type": "string", "required": true, "when": [{"key": "enabled", "op": "eq", "value": true}]}
+  ]
+}

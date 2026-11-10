@@ -1,0 +1,590 @@
+{
+  "$defs": {
+    "TypedBooleanField": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "key": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "boolean",
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "items": {
+            "$ref": "#/$defs/TypedFormWhen"
+          },
+          "maxItems": 32,
+          "title": "When",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "TypedBooleanField",
+      "type": "object"
+    },
+    "TypedFormOption": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "label": {
+          "maxLength": 512,
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 16384,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "title": "TypedFormOption",
+      "type": "object"
+    },
+    "TypedFormWhen": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "eq",
+            "neq"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 16384,
+              "type": "string"
+            },
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "key",
+        "op",
+        "value"
+      ],
+      "title": "TypedFormWhen",
+      "type": "object"
+    },
+    "TypedMultiselectField": {
+      "additionalProperties": false,
+      "properties": {
+        "custom": {
+          "default": false,
+          "title": "Custom",
+          "type": "boolean"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "key": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "maxItems": {
+          "default": 128,
+          "maximum": 128,
+          "minimum": 0,
+          "title": "Maxitems",
+          "type": "integer"
+        },
+        "minItems": {
+          "default": 0,
+          "maximum": 128,
+          "minimum": 0,
+          "title": "Minitems",
+          "type": "integer"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/TypedFormOption"
+          },
+          "maxItems": 128,
+          "title": "Options",
+          "type": "array"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "multiselect",
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "items": {
+            "$ref": "#/$defs/TypedFormWhen"
+          },
+          "maxItems": 32,
+          "title": "When",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "options"
+      ],
+      "title": "TypedMultiselectField",
+      "type": "object"
+    },
+    "TypedNumberField": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "key": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "number"
+            }
+          ],
+          "default": 9007199254740991,
+          "title": "Maximum"
+        },
+        "minimum": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "number"
+            }
+          ],
+          "default": -9007199254740991,
+          "title": "Minimum"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "integer"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "items": {
+            "$ref": "#/$defs/TypedFormWhen"
+          },
+          "maxItems": 32,
+          "title": "When",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "TypedNumberField",
+      "type": "object"
+    },
+    "TypedStringField": {
+      "additionalProperties": false,
+      "properties": {
+        "custom": {
+          "default": false,
+          "title": "Custom",
+          "type": "boolean"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "maxLength": 16384,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "uri",
+                "date",
+                "date-time"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
+        },
+        "key": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "maxLength": {
+          "default": 16384,
+          "maximum": 16384,
+          "minimum": 0,
+          "title": "Maxlength",
+          "type": "integer"
+        },
+        "minLength": {
+          "default": 0,
+          "maximum": 16384,
+          "minimum": 0,
+          "title": "Minlength",
+          "type": "integer"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/TypedFormOption"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Options"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "placeholder": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Placeholder"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "string",
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "items": {
+            "$ref": "#/$defs/TypedFormWhen"
+          },
+          "maxItems": 32,
+          "title": "When",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "TypedStringField",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agents-anywhere:protocol:1.0:typed-form",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "component": {
+      "const": "typedForm",
+      "title": "Component",
+      "type": "string"
+    },
+    "fields": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "boolean": "#/$defs/TypedBooleanField",
+            "integer": "#/$defs/TypedNumberField",
+            "multiselect": "#/$defs/TypedMultiselectField",
+            "number": "#/$defs/TypedNumberField",
+            "string": "#/$defs/TypedStringField"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/TypedStringField"
+          },
+          {
+            "$ref": "#/$defs/TypedNumberField"
+          },
+          {
+            "$ref": "#/$defs/TypedBooleanField"
+          },
+          {
+            "$ref": "#/$defs/TypedMultiselectField"
+          }
+        ]
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Fields",
+      "type": "array"
+    },
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "component",
+    "version",
+    "fields"
+  ],
+  "title": "TypedForm",
+  "type": "object",
+  "x-direction": "bidirectional",
+  "x-protocol-version": "1.0",
+  "x-pydantic-mode": "validation"
+}

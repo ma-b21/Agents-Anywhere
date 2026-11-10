@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84。P1b-1写请求特性门禁已通过测试和独立复核；P1b-2 typedForm与P1b-3可靠notice尚未完成，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed。P1b-2 typedForm契约已通过测试/独立复核；P1b-3可靠notice尚未完成，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -381,7 +381,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - [x] P1a独立交付：可选catalog.agent、Agent上下文RPC/实例绑定、Server鉴权目录转发、model上下文兼容扩展、schema及Windows/Web生成类型；已通过阶段测试和子代理审阅，见13.7。本项不代表下列P1整体任务完成。
 - [ ] P1b后续交付：独立typedForm、全OpenCode写入口的请求特性门禁、可靠notice ACK/settled规则及相应回归；可按独立可测单元细分提交，不能缺任一项就进入P2。
   - [x] P1b-1：冻结并实现Server的X-AA-Client-Features请求门禁，覆盖创建/发送/steer/停止/接管/选择/命令/交互全部入口；测试真实绑定、防伪造、旧Codex路径与CORS，独立复核通过，见13.8。三端尚未完整适配前不提前声明支持。
-  - [ ] P1b-2：定义独立typedForm v1受限契约和有类型值/条件验证，补共享fixture与旧inputRequest兼容；具体OpenCode原生投影仍在P4b。
+  - [x] P1b-2：定义独立typedForm v1受限契约和有类型值/条件验证，补共享fixture与旧inputRequest兼容；同源Connector模块/schema/TS生成、测试和独立复核通过，见13.9。具体OpenCode原生投影仍在P4b。
   - [ ] P1b-3：实现可靠notice ingest及有序settled防重开规则，测试部分ACK/rejected/ACK丢失/重试；不改变旧Codex普通通知通道。
 - [ ] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧消费者、全部写入口和CORS测试。
 - [ ] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。
@@ -490,7 +490,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
-| P1 | P1a已提交；P1b-1测试/独立复核通过，P1b-2/3待完成 | Agent/context目录及API/生成类型完成；写入口特性门禁覆盖10路由，见13.8。三端尚未增加UI。P1a扩大回归的7个Windows基线失败已在HEAD归档复现，见13.7；完整P1尚未完成 |
+| P1 | P1a、P1b-1已提交；P1b-2测试/独立复核通过，P1b-3待完成 | Agent/context目录、写入口门禁、独立typedForm契约及生成类型完成，见13.7–13.9。三端尚未增加UI。P1a扩大回归的7个Windows基线失败已在HEAD归档复现；完整P1尚未完成 |
 | P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -567,3 +567,13 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 测试：新增85项通过，含10路由真实拒绝、依赖准入、真实DeviceRuntimeService无激活/类型冲突、真实SessionRunService只读拒绝、原创建Body/OpenAPI和真实CORS middleware。准入测试替换业务handler，不当作原生E2E。收尾合跑门禁、Agent目录、协议、配置、能力及实例生命周期/路由共188通过；旧backend_mvp的session/takeover/interaction/command/steer选择集111通过、12跳过、120未选择。
 - 检查与审阅：三个新增Python文件Ruff通过；限定增量diff --check通过。review_opencode_p1b_gate两轮只读审阅通过，独立85项通过；补充真实服务测试后复核无阻断。测试显式清除外部DB/Redis配置并使用工作区新GUID临时目录，没有运行uv或更改已部署环境。
 - 边界：没有typedForm、可靠notice、Provider或UI交付，没有真实OpenCode/模型/生产数据库测试，没有部署/推送。完整P1尚未完成，下步P1b-2受限typedForm契约，再P1b-3可靠notice；继续保留用户原有改动。
+
+### 13.9 P1b-2完成记录（2026-11-10）
+
+- 交付：独立typedForm v1定义、答案模型与submit action helper；string/options按value、number/integer、boolean、多选、optional/required、前序when AND和defaults验证。false/0/[]不当缺失，未回答的eq/neq均false，inactive残留答案直接拒绝。Codex inputRequest v1及现有Notice容错模型未修改。
+- 安全/边界：限制64字段/128选项、定义128KiB/答案64KiB UTF-8、有限安全数值；拒绝未知字段和隐藏/external原生定义，pattern仅解析锚定字符集合/长度语法，不运行任意远端正则。日期偏移和email边界经审阅发现并修正，补负例；Unicode按code point计数。投影器仍须先过滤hidden，helper不是redactor；global/hidden默认注入仍待P0b/P4b验证。
+- 同源与契约：Server独立Pydantic模块仅依赖标准库/已有Pydantic；小生成器确定性复制到Connector并标记LF来源摘要，禁止跨导入Server。现有exporter和两端生成器产出独立schema/TS，未手改生成类型。共享76组语义案例（17有效、33答案负例、26定义负例）与形状fixture分开，明确schema/TS不执行全部条件语义。说明见runtime-protocol/typed-form.md。
+- 测试：Server表单双模块/协议211通过（含独立模块导入和新鲜度）；加门禁/目录/配置/实例/能力回归共375通过。独立Connector解释器的新表单、旧协议、实例控制/目录/Codex通知共202通过；Codex新建/发送/steer/interrupt/failed定向回归29通过、143未选择。均为离线/fake，不宣称原生执行验证。
+- 前端/维护：Windows/Web分别16/17项旧inputRequest解析器、notice阻塞和状态回归通过；协议generate/check及TypeScript --noEmit均通过。旧解析器对共享typedForm fixture返回null，只证明不误认旧问答，非完整旧UI验收。新增匹配相关路径的typed-form-contract CI，检查生成Python/双模块/协议新鲜度，固定实际Pydantic生成基线2.14.1；已核对最小依赖（含conftest所需httpx），未推送故无hosted CI结果，不把本地通过当CI通过。
+- 审阅/检查：review_opencode_p1b_gate预审及实现/收尾审阅通过，无剩余阻断；独立Server211、Connector77通过。新增Python及生成模块Ruff、限定diff检查通过。不含主力环境变更、原生/模型调用、Android构建、完整wheel/安装包或部署/推送；用户原Markdown/文件面板/.gitignore改动保留。
+- 下一步：P1b-3先冻结可靠notice的真实ACK边界。现有Server notice是RuntimeLive非持久事实，broker也是临时通道；不能把新的ingest ACK写成“已落库”。须设计apply/publish确认、Connector有序checkpoint/settled恢复、部分rejected与迟到open防重开，再测试/审阅/独立提交，完成完整P1后才能进入P2。
