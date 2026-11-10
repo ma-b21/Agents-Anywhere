@@ -332,3 +332,15 @@ class LiveEventWindow:
         self._queue.clear()
         self._bytes = 0
         return True
+
+    def invalidate_inventory(self, ticket: WindowTicket) -> bool:
+        """Withdraw only an original inventory attempt, leaving sessions alone."""
+        if (
+            not isinstance(ticket, WindowTicket)
+            or ticket.session_id is not None
+            or not self.is_current(ticket)
+        ):
+            return False
+        self._inventory_ticket = None
+        self.runtime_dirty = True
+        return True

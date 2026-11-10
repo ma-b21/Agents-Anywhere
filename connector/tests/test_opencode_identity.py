@@ -95,6 +95,87 @@ def assert_sanitized(error):
     assert error.__cause__ is None
 
 
+@pytest.mark.parametrize("prior_acked", [False, True])
+def test_inventory_guard_runs_after_identity_lock_wait_without_rolling_back_facts(
+    prior_acked,
+):
+    async def run():
+        kv = MemoryKV()
+        identity, source, _ = await admitted(kv)
+        if prior_acked:
+            await identity.record_inventory_acked(source)
+        await identity._lock.acquire()
+        valid = True
+        calls = []
+
+        def guard():
+            calls.append(identity._lock.locked())
+            if not valid:
+                raise RuntimeError("synthetic guard revocation")
+
+        task = asyncio.create_task(identity.record_inventory_acked(source, guard=guard))
+        await asyncio.sleep(0)
+        assert not calls
+        valid = False
+        writes = kv.writes
+        identity._lock.release()
+        with pytest.raises(RuntimeError, match="guard revocation"):
+            await task
+        assert calls == [True] and kv.writes == writes
+        assert kv.values[SOURCE_IDENTITY_KEY]["inventoryAcked"] is prior_acked
+        identity.assert_current(source)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("result", [True, 1, "done", [], object()])
+def test_inventory_guard_rejects_non_none_results_before_writing(result):
+    async def run():
+        kv = MemoryKV()
+        identity, source, _ = await admitted(kv)
+        writes = kv.writes
+        with pytest.raises(TypeError, match="synchronous guard"):
+            await identity.record_inventory_acked(source, guard=lambda: result)
+        assert kv.writes == writes
+        assert not kv.values[SOURCE_IDENTITY_KEY]["inventoryAcked"]
+
+    asyncio.run(run())
+
+
+def test_inventory_guard_closes_coroutine_and_rechecks_source_after_callback():
+    async def run():
+        kv = MemoryKV()
+        identity, source, _ = await admitted(kv)
+
+        async def accidentally_async():
+            pytest.fail("Guard must never be awaited")
+
+        coroutine = accidentally_async()
+        with pytest.raises(TypeError, match="synchronous guard"):
+            await identity.record_inventory_acked(source, guard=lambda: coroutine)
+        assert coroutine.cr_frame is None
+        writes = kv.writes
+        with pytest.raises(SourceIdentityError):
+            await identity.record_inventory_acked(source, guard=identity.fence)
+        assert kv.writes == writes
+        assert not kv.values[SOURCE_IDENTITY_KEY]["inventoryAcked"]
+
+    asyncio.run(run())
+
+
+def test_inventory_guard_rejects_noncallable_and_accepts_synchronous_none():
+    async def run():
+        kv = MemoryKV()
+        identity, source, _ = await admitted(kv)
+        with pytest.raises(TypeError, match="synchronous guard"):
+            await identity.record_inventory_acked(source, guard=42)
+        assert not kv.values[SOURCE_IDENTITY_KEY]["inventoryAcked"]
+        await identity.record_inventory_acked(source, guard=lambda: None)
+        assert kv.values[SOURCE_IDENTITY_KEY]["inventoryAcked"]
+
+    asyncio.run(run())
+
+
 def test_first_source_requires_new_and_persists_stable_confirmation():
     async def run():
         kv = MemoryKV()

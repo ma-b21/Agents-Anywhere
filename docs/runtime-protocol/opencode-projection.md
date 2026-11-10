@@ -1131,13 +1131,72 @@ Only an error already discovered on construction/read implies no later sends.
 Future explicit storage-recovery policy, live subscription/inventory wiring and
 runtime registration are still separate gates.
 
+## Whole-directory strict inventory reconciliation
+
+`InventoryReconciler` is a caller-owned directory scan, independent of the
+history index and calibration pool. It starts no tasks or retries. A matching
+scoped Host, verified source and original client/endpoint/limits, KV, window,
+event loop and two distinct original locks remain fixed. Busy admission fails
+immediately, including an already-held shared inventory lock; rejected callers
+cannot revoke the running scan. Every inventory writer for this runtime must
+share that lock across the whole begin/read/complete/identity-marker sequence.
+The common publication lock protects each strict send/receipt/anchor only, with
+lock order inventory -> publication -> identity.
+
+One original inventory ticket and random scan token fence the whole sequence:
+strict begin ACK, all native pages from `cursor=None`, per-row meta/source ACKs,
+then one complete=True strict request. No roots, archive, directory or timestamp
+filter is added; archived-at-zero and child sessions remain inventory members.
+No detail, active, inbox, pending or history read is made for directory rows.
+No state notification or three-unit projection checkpoint is fabricated.
+Every receipt is validated before accepted meta creation anchors are recorded;
+a rejected source can retain that meta anchor but stops the scan immediately.
+
+Independent limits can only decrease: 100 sessions per actual page, 1000 pages,
+1024 unique sessions, native responses at most 8 MiB, and every full strict
+request at most 512 KiB. The scan retains a current native page and minimal
+complete entries plus bounded ID sets, not all titles, directories or history.
+Complete size is accumulated from UTF-8 entry bytes and the full empty envelope,
+including commas, scope and scan token; the final complete request is still
+validated in full. Capacity is explicit, never truncation or several complete
+requests. Both native and AA IDs must be globally unique. A short page or null
+next cursor alone is insufficient: iteration must naturally exhaust and close
+successfully. Bad tails, duplicate cursors/IDs and partial ACKs cannot authorize
+a later complete request. Already accepted server facts/anchors are not rolled
+back on failure.
+
+After complete ACK, `record_inventory_acked` runs the original synchronous guard
+inside the identity lock, checks source again, then persists without an await.
+A window change while waiting for that lock cannot create a new inventory ACK
+marker. Guards must return exactly None; an accidentally returned coroutine is
+closed and rejected, not awaited. A previous inventoryAcked=True is a historical
+source fact, never proof of this scan succeeding, and is not reset on failure.
+
+Successful results keep their original ticket current for a later runtime join;
+the reconciler retains only its latest attempt so `invalidate` can also revoke a
+returned result. Failure cleanup and invalidation CAS only that original ticket
+through `invalidate_inventory`, requiring runtime rebase without changing session
+dirty/proofs, epoch, serial or buffered events. A stale/copied/foreign/session
+ticket cannot revoke a replacement. This helper does not mark inventory/window
+clean or claim that every session's history/notices were calibrated.
+
+Strict accepted means existing Server handling/admission, not proof that a scan
+token CAS matched or an atomic database inventory transaction committed. The
+unique inventory writer/lock is therefore essential. An event arriving after a
+complete request has been processed cannot undo already-applied remote missing
+changes: local success is rejected, dirty work remains and a new scan is needed.
+There is no native cross-REST transaction or zero-SSE-delay guarantee. Offline
+authenticated HTTP tests cover normal/empty inventory, bad tails, real partial
+storage failures, complete rejection, authentication failure and this late-event
+boundary. Provider, runtime subscription and recovery wiring remain separate.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live adapter or complete
 synchronization is delivered here. The bounded native history reader now joins
 the projection/index/journal/publisher helpers in isolated tests; the runtime still
-needs scheduling, runtime wiring of whole-session reconciliation, recovery,
-shared-lock ownership and
+needs runtime wiring of the bounded scheduling and whole-directory/whole-session
+reconciliation helpers, recovery, shared-lock ownership and
 default registration gates. Native end-to-end behavior is not yet validated.
 
 The session parser and source-identity anchors preserve fractional timestamps as

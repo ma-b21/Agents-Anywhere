@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。整体校准owner已提交d7a36563；runtime有界调度与notice聚合预算已通过扩大回归和独立审阅，接下来推进完整库存strict ACK接线。各单元提交与证据见13.12–13.42。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。整体校准owner已提交d7a36563，有界调度/notice聚合预算已提交a50f4beb；完整库存strict ACK编排已通过稳定扩大回归与独立审阅，接下来接运行时生命周期和恢复调度。各单元提交与证据见13.12–13.43。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -993,3 +993,16 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 实现审阅又落实两个活性修正：idle LRU若用invalidate会把已ACK会话重新标dirty，库存超过4会话时可能循环；现新增window.release_session_proof原对象CAS仅撤缓存能力、不动dirty/inventory/epoch/serial，owner.release_cache拒绝持锁或未seal的活动校准，只有确认idle的pool LRU使用。native revoke/reset/close仍按原规则invalidate。window6项新用例证明copy/stale/foreign释放零副作用、原inventory仍可完成，三相关模块173 passed。eager_task_factory下空/idle _drain可能create_task内同步结束后被重装为done cleanup，已加首行sleep(0)登记屏障，测试代理补正式回归。原history/pub锁与pool/storage limits也固定原对象，不能给新owner静默换一套锁或预算。
 - 最终稳定主回归：Connector全部OpenCode及13个相邻模块2277 passed；Server14模块531 passed，21项跨解释器桥接均执行、无skip。独立44模块2297 passed，并通过retiring slot、旧回调、foreign loop、坏JSON及取消清理探针，以及eager空/idle reset/close、12会话LRU库存活性和原锁/预算等值换对象拒绝探针。上述组合有重叠，不累加。8个相关生产/测试文件Ruff check、format --check、限定diff检查及两文档完整差异审阅均通过；正式独立结论无剩余阻断。
 - 本单元完成并单独本地提交；下一单元为完整库存strict ACK编排。仍未接Provider/RPC/SSE/库存，也不代表P2c-3完成；未启动真实OpenCode、调用模型、push或部署。
+
+### 13.43 P2c-3 完整库存strict ACK编排（完成）
+
+- 前置调度/存储预算已提交a50f4beb。本单元新增独立InventoryReconciler，不依赖校准池/index，不为目录行拉detail/history/active/inbox/pending，也不把目录完整等同于所有会话已校准。只使用原bounded client、匹配的scoped Host、identity/source/window，固定原endpoint/client limits、Host五字段、两把原锁及InventoryLimits；所有入口先校验原event loop。caller拥有调用，本对象不开后台task/重试/定时器；忙时立即容量拒绝，不创建无限等待队列。
+- 顺序为原inventory ticket及随机scanToken→begin严格ACK→从cursor=None读取所有页→每行parse/路由ID/anchor校验及meta+source两项严格ACK→合法EOF、ID全局唯一且必要ACK全齐→单一complete=True完整请求ACK。包括archived和parent/child，不增加roots/目录/时间筛选。共享inventory_lock串行完整扫描，publication_lock只覆盖每次发送及其anchor/ACK落盘，锁顺序inventory→publication→identity，与现有history→publication→identity无环；runtime后续必须让所有库存发送者共用这两把锁。
+- 首版独立硬界为100项/页、1000页、1024会话；均可下调不可上调，原client响应≤8MiB。仅保留当前原生页与最小complete entries/去重集合，不保留全库title/cwd或history；meta/source每行一个≤512KiB strict请求，完整complete信封也≤512KiB，包含method/scope/scanToken/UTF-8，超额显式拒绝不截断、不分割为多个complete=True。累加最小entries编码字节，避免逐行重编码整个库存；终态仍全信封复验。
+- 每次await返回、发Host之前及身份写入前复核原attempt、source、scope与原inventory ticket。取消/部分ACK/坏尾/重复ID/容量/事件/断线/换source均停止，不发后续complete；已接受的meta/source/creation anchor保留，不回滚其他事实。完整ACK与runtime/window clean分离：不清session dirty、proof、事件队列或runtime dirty。新增原inventory ticket CAS撤销，失败清理不能碰replacement；撤销仅要求重新库存校准，不伪造会话执行状态。
+- record_inventory_acked增加兼容的可选同步guard：取得identity锁后先检查原窗口/原对象并再次assert_current，再同步持久化，中间无await。新编排必须传guard，防complete ACK后等identity锁期间窗口变化却写入True；accepted meta anchor仍是已被Server接受的来源事实。complete已经发送后发生事件无法撤销Server已经处理的请求，故只能拒绝本地就绪、保留dirty并要求新扫描，不承诺远端事务/零事件延迟或回滚missing。
+- 测试使用隔离原生HTTP和真实Host：空/多页/归档/子会话、分页EOF/循环/截断/重复/容量、begin/meta/source/complete部分ACK及坏回执、各await事件/断线/source/Host/取消、锁等待期间guard、原ticket ABA/旧cleanup、busy无排队及跨loop零修改。扩展Server真实鉴权HTTP桥接验证只有完整扫描会missing、失败尾不missing、accepted事实保留。设计/实现独立审阅、扩大回归与两文档后单独本地提交；Provider/RPC/SSE/runtime接线、真实服务和D4门禁不变。
+- 独立设计审阅通过，无新增用户决策。明确自然耗尽并成功aclose才是EOF；complete accepted不证明Server扫描token CAS成功或全数据库原子提交，唯一全程inventory锁是必要约束。库存只发布meta/source，不使用三项ProjectionCheckpointStore伪造state ACK；只保留实际Server ACK及accepted meta的creation anchor。
+- 实现与首轮测试已完成：新库存模块首轮123 passed，身份guard/Window CAS相关155 passed；扩大Connector首轮2417 passed。独立审阅已复现并修复成功返回后invalidate遗漏原ticket的问题，现最多保留最后一个原attempt、成功ticket仍可撤销，新扫描替换旧ticket。独立探针覆盖terminal后iterator/close错误、恶意typed receipt、identity锁等待、pub锁取消及真实1024/1025会话硬界，均通过；正式补充测试、Server HTTP七路径和最终稳定扩大回归仍在收尾。
+- 最终冻结库存模块148 passed；主Connector全部OpenCode+13相邻模块2442 passed，Server15模块538 passed，含新增7条真实鉴权HTTP库存桥接及既有跨解释器桥接、无skip。独立45模块2462 passed、三个Server桥接模块15 passed无skip；6个Connector文件和Server桥接Ruff/format、限定diff及两份文档完整差异均通过，正式独立结论无剩余阻断。重叠组合不累加。
+- HTTP测试首轮fixture错误（create_connector_and_session解包/游标参数、把整批400误期望为逐条partial）已修正；最终partial/complete拒绝通过真实repository存储故障注入，验证accepted meta保留且不missing，未放宽生产Server。成功/空库存及complete已处理后的晚事件边界也验证通过。本单元单独本地提交后继续runtime接线，不启动真实OpenCode/模型、不启用默认Provider、不push/部署。

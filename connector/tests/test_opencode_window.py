@@ -341,3 +341,65 @@ def test_inventory_completion_releases_consumed_and_unconsumed_event_bytes():
 def test_buffered_event_decode_rejects_manually_forged_non_object_payload():
     with pytest.raises(OpenCodeProtocolError):
         BufferedEvent(None, b"[]").decode()
+
+
+def test_inventory_invalidation_only_withdraws_original_without_touching_session_work():
+    window = opened()
+    clean(window)
+    proof = window.seal_session(window.begin_session("ses_clean"))
+    window.append(event(), session_id="ses_dirty")
+    active = window.begin_session("ses_active")
+    inventory = window.begin_inventory()
+    before = (
+        window.epoch,
+        window._serial,
+        window.buffered_events,
+        window.buffered_bytes,
+        window.dirty_sessions,
+    )
+    assert window.invalidate_inventory(inventory)
+    assert window.runtime_dirty and not window.is_current(inventory)
+    assert window.is_sealed(proof) and window.is_current(active)
+    assert before == (
+        window.epoch,
+        window._serial,
+        window.buffered_events,
+        window.buffered_bytes,
+        window.dirty_sessions,
+    )
+
+
+@pytest.mark.parametrize(
+    "kind", ["copy", "stale", "foreign", "session", "none", "object", "malformed"]
+)
+def test_inventory_invalidation_cannot_revoke_replacement_or_change_clean_state(kind):
+    window = opened()
+    clean(window)
+    stale = window.begin_inventory()
+    current = window.begin_inventory()
+    other = opened()
+    candidates = {
+        "copy": replace(current),
+        "stale": stale,
+        "foreign": other.begin_inventory(),
+        "session": window.begin_session("ses_active"),
+        "none": None,
+        "object": object(),
+        "malformed": WindowTicket(window.epoch, current.serial, []),
+    }
+    before = (
+        window.runtime_dirty,
+        window.epoch,
+        window._serial,
+        window.dirty_sessions,
+        window.ticket_count,
+    )
+    assert not window.invalidate_inventory(candidates[kind])
+    assert window.is_current(current)
+    assert before == (
+        window.runtime_dirty,
+        window.epoch,
+        window._serial,
+        window.dirty_sessions,
+        window.ticket_count,
+    )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -315,9 +316,20 @@ class SourceIdentityStore:
             self._persist(state)
             return self._verify(target, epoch)
 
-    async def record_inventory_acked(self, verified: VerifiedSource) -> None:
+    async def record_inventory_acked(
+        self, verified: VerifiedSource, *, guard: Callable[[], None] | None = None
+    ) -> None:
+        if guard is not None and not callable(guard):
+            raise TypeError("OpenCode inventory requires a synchronous guard")
         async with self._lock:
             self.assert_current(verified)
+            if guard is not None:
+                result = guard()
+                if result is not None:
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    raise TypeError("OpenCode inventory requires a synchronous guard")
+                self.assert_current(verified)
             state = copy.deepcopy(self._state)
             state["inventoryAcked"] = True
             self._persist(state)
