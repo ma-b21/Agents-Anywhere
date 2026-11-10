@@ -100,6 +100,42 @@
     {
       "path": "packages/core/src/session/runner/step.ts",
       "blob": "8d1a6c0762776a649c1ada0d5f601b2080560b30"
+    },
+    {
+      "path": "packages/core/src/bus.ts",
+      "blob": "7b37335eaae39e90c794d101cd1e018114baebe4"
+    },
+    {
+      "path": "packages/schema/src/location.ts",
+      "blob": "205329e5fcaf99a87664599f289b462b9b878347"
+    },
+    {
+      "path": "packages/schema/src/schema.ts",
+      "blob": "10ef8c5c92cf6337f6dc9491e27c6f6cdd28b7dc"
+    },
+    {
+      "path": "packages/schema/src/session-id.ts",
+      "blob": "40c5def3f3337d4cc7a4652a8368538d9b0662b6"
+    },
+    {
+      "path": "packages/schema/src/workspace-id.ts",
+      "blob": "0fcc0bcad3453661b21eadcf4e572c0e815541ef"
+    },
+    {
+      "path": "packages/core/src/event-logger.ts",
+      "blob": "b187b26dfab42818df54ea60b8c6a8cfa8ce1b3f"
+    },
+    {
+      "path": "packages/core/src/location-activity.ts",
+      "blob": "c2416e966dd38927b0c193be82f12de33a5ee911"
+    },
+    {
+      "path": "packages/core/src/location-lifecycle.ts",
+      "blob": "b9b825ecdb35a3a8699d6bff2562e195beb6ccbc"
+    },
+    {
+      "path": "packages/core/src/plugin/host.ts",
+      "blob": "56a6a027f634b6ccf46e3fee696b3704575367e7"
     }
   ]
 }

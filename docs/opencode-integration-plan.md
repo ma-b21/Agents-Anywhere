@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算和完整库存strict ACK已分别提交d7a36563、a50f4beb、7994cc3b；13.44内部只读runtime生命周期/恢复接线已完成扩大回归与独立审阅。当前只能在事件静止后完整校准，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.44。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算、完整库存strict ACK和内部只读runtime生命周期/恢复接线已分别提交d7a36563、a50f4beb、7994cc3b、2c5bf64c。13.45四类临时事件失效分流已完成扩大回归与独立审阅；可在这些合法片段持续到达时校准，但durable/unknown变化仍保守失效，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.45。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1024,3 +1024,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 已完成专项：state/pool/owner/window/SSE/inventory六模块650 passed，新增整体runtime/恢复36项通过，attach/RPC回归48项通过；组合有重叠不累加。首轮整体测试误把state投影必需的inbox读当history，已修断言，不改生产五REST合同。独立审阅复现并推动修复了admission后无timer、前4失败项饥饿、state队列越界、RPC轮询重启full、eager重入orphan、foreign cleanup和失败full反复撤库存；对应正式回归已纳入。
 - 稳定主扩大回归Connector全部OpenCode+13相邻模块及RPC共2641 passed，Server15模块538 passed，无skip；独立49模块2661 passed、Server三桥接15 passed无skip，原eager攻击序列与旧full影响首轮库存后第二轮必收敛的真实组件探针复验通过。最后类型标注/格式化后attach/接线/RPC四模块84 passed；14个Python文件Ruff check/format、限定diff和两文档完整独立审阅通过，正式APPROVE，无剩余阻断。重叠组合不累加。未启动真实OpenCode、调用模型、push或部署，本阶段不把无jitter的内部退避或静止收敛当作总体实时性能验收。
 - 本单元单独本地提交后继续实时增量设计与实现：需要固定2.2.5消息/part事件及更新stamp证据、有界合并、稳定ID/顺序与ACK重试、结束/删除/压缩和未知事件的校准降级，不缩窄现有fence来冒充闭环。默认Provider仍关闭，整体P2c-3未完成，D4原生测试仍待另行授权。
+
+### 13.45 P2c-3 基于原生证据的临时事件失效分流（完成）
+
+- 前置只读runtime恢复接线已提交2c5bf64c。固定2.2.5的event/session-event schema、bus、projector、message-updater、store和publisher源码已核对：ephemeral仅路由通知、不执行数据库投影，text/reasoning delta与tool progress不改变REST历史或session updated；ended/工具终态为完整值。本单元只对严格验证的session.text.delta、session.reasoning.delta、session.tool.input.delta、session.tool.progress缩窄持久快照失效，其他durable、未知、非法形状继续原保守恢复。tool.input.delta仅有schema依据，正常固定publisher不产生该事件，合成测试不冒充真实流量。
+- 被保留的是原库存票据、会话票据与sealed full proof，只授权原生REST投影与已校准的活动/待处理视图，不包含尚未投影的临时字节。state-only不产生sealed proof、不授权RPC缓存；状态缓存读取权限仍来自完整full校准。active等部分视图属于进程内存，并非DB持久事实。固定内置generic listener明确跳过四类临时事件，未发现修改五项视图的内置typed consumer；任意插件可通配订阅并调用写API，不宣称覆盖其副作用，其后续durable/unknown事件仍保守失效。不引入实时正文overlay、临时内容发布、跨fiber排序或seq连续性假设；不把本阶段称为实时增量完成。默认Provider/能力/synchronizationReady继续关闭，整体仍P2c-3。
+- 实现顺序：先在窗口编码、严格JSON解码和总量预算后、撤任何票据之前验证四类完整envelope/data及scope；分类只基于实际接收数据，不能信任caller传入ephemeral标志。保留原append布尔接口，subscriber取得窗口实际admission结果决定通知；overflow/epoch变化必须走global恢复，不能被ephemeral早返吞掉。临时事件仍受原事件数/单项/聚合字节硬界，原callback/来源/对象/loop校验不变。
+- ReadOnlySync对成功保留且同epoch的ephemeral在_version、inventory dirty、reset与pending版本变更前分支，有限消费payload，不安排full/state、不创建task或timer、不主动wake恢复。持久事件仍沿既有路径撤proof/重排。无消费者时仍保留有界窗口，超限保守重置；有消费者时不积累未使用临时正文或无限message/tool ID表。
+- 验证：四类合法事件保留原库存票/active session票/sealed proof；durable伪装、字段缺失/额外字段、非法ID/ordinal/JSON/scope、未知事件不降级fence。真实subscriber/controller/owner/Host隔离测试证明连续delta期间慢库存和完整校准能完成，已seal缓存不因合法delta变更、无额外REST/ACK/任务；durable结束、断线、overflow仍撤销并恢复。补固定源码来源清单、扩大相邻回归、独立子代理审阅和两文档后单独本地commit；不启动真实服务/会话、不调用模型、不push或部署。
+- 实现已接线：窗口admit返回实际immutable BufferedEvent/None、原append保留布尔兼容；复用单次严格JSON解码分类，避免大帧重复解析。新增完整envelope含workspaceID、optional省略/原生空字符串、finite created/ordinal边界；payload字段和durable key严格allowlist属于AA保守子集，不声称原生Schema.Struct拒绝所有额外字段。来源清单增加bus、Location/ID/schema、三个generic listener与plugin host的9个固定blob，主/子代理独立读取并核Git哈希。
+- 主Connector全部OpenCode+14相邻模块2788 passed；独立52模块2750 passed（相邻组合不同、有重叠不累加），六文件Ruff/format与限定diff通过。4096帧真实SSE维持原sealed attempt且零新读/ACK，durable end只撤目标会话权限、慢库存后恢复；持续纯delta中途慢库存/state-only/full均完成。首轮旧fixture的“全部撤票”断言和append故障钩已按新实际lane/admit更新，不放宽来源错误；Server首跑因漏传Connector隔离环境被guard主动拒绝，补变量后重跑，不改生产行为。独立文档读者仅指出state-only/proof名称歧义，现已明确修正；最终Server与整体审阅收尾中。
+- 最终Server15模块538 passed，无skip，含真实鉴权与跨解释器桥接；独立整体正式APPROVE，无剩余代码/文档阻断。测试/源码审计均为隔离或只读，不启动真实OpenCode、不调用模型、不push/部署。本单元单独本地提交后继续有界live内容与既有布局/ACK发布的接线；不创建跨fiber顺序假设，不把未知新message按到达顺序加入布局，默认Provider与真实测试门禁不变。

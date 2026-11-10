@@ -35,8 +35,9 @@ class ReadOnlySync:
     """Two resident loops, one inventory worker, at most four pool workers.
 
     Callbacks only coalesce bounded work and wake. No per-event task or full
-    history read for unopened inventory sessions. All-event fences are retained:
-    this internal implementation converges after quiescence, not live streaming.
+    history read for unopened inventory sessions. Verified ephemeral fragments
+    preserve durable REST proofs; content still converges at durable boundaries,
+    not through live incremental publication.
     The runtime owns and eventually closes the borrowed native client.
     """
 
@@ -206,6 +207,14 @@ class ReadOnlySync:
             self._check()
         except (SourceIdentityError, OpenCodeCalibrationChanged):
             self._quarantine()
+            return
+        if kind == "ephemeral" and self._epoch == self._window.epoch:
+            # The subscriber uses only actual, bounded window admissions. These
+            # four native types do not project durable REST changes. This stage
+            # deliberately drops live-only bytes: no reducer/publication yet,
+            # no new demands, native reads, timer, wake or per-event task.
+            while self._window.pop() is not None:
+                pass
             return
         self._version += 1
         self._dirty_inventory()

@@ -14,7 +14,7 @@ from connector.runtimes.opencode.events import MAX_EVENT_BYTES
 from connector.runtimes.opencode.identity import SourceIdentityStore, VerifiedSource
 from connector.runtimes.opencode.window import LiveEventWindow
 
-# Only shapes independently evidenced in the pinned synthetic native fixtures.
+# Shapes evidenced in the pinned fixtures or strict ephemeral source schemas.
 # Broader/unknown native events remain global invalidations, even with a hint.
 _SCOPED_TYPES = frozenset(
     {
@@ -25,6 +25,9 @@ _SCOPED_TYPES = frozenset(
         "session.step.ended",
         "session.text.started",
         "session.text.delta",
+        "session.reasoning.delta",
+        "session.tool.input.delta",
+        "session.tool.progress",
         "session.text.ended",
         "session.inbox.enqueued",
         "session.inbox.delivered",
@@ -155,8 +158,17 @@ class LiveEventSubscriber:
                             raise OpenCodeProtocolError()
                         else:
                             hint = _session_hint(event)
-                            self._window.append(event, session_id=hint)
-                            self._notify("changed", hint)
+                            epoch = self._window.epoch
+                            admitted = self._window.admit(event, session_id=hint)
+                            ephemeral = (
+                                admitted is not None
+                                and admitted.ephemeral
+                                and self._window.epoch == epoch
+                            )
+                            self._notify(
+                                "ephemeral" if ephemeral else "changed",
+                                admitted.session_id if admitted is not None else None,
+                            )
                         first = False
                         # A stream can deliver many frames in one HTTP chunk.
                         # Explicitly yield so reconciliation/cancellation runs.

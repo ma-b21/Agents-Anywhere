@@ -11,6 +11,7 @@ from connector.runtimes.opencode.errors import (
     OpenCodeProtocolError,
     OpenCodeTransportError,
 )
+from connector.runtimes.opencode.event_lanes import ephemeral_session
 from connector.runtimes.opencode.events import MAX_EVENT_BYTES, decode_json
 from connector.runtimes.opencode.sessions import _text
 
@@ -39,6 +40,7 @@ class WindowLimits:
 class BufferedEvent:
     session_id: str | None
     payload: bytes = field(repr=False)
+    ephemeral: bool = False
 
     def decode(self) -> dict[str, Any]:
         # Payload was validated/detached at admission; callers receive a new map.
@@ -64,7 +66,7 @@ class SessionCleanProof:
     session_id: str
 
 
-def _encode_event(event: Any, limit: int) -> bytes | None:
+def _encode_event(event: Any, limit: int) -> tuple[bytes, dict[str, Any]] | None:
     if (
         not isinstance(event, dict)
         or not isinstance(event.get("type"), str)
@@ -89,8 +91,12 @@ def _encode_event(event: Any, limit: int) -> bytes | None:
     if failed:
         raise OpenCodeProtocolError()
     payload = bytes(encoded)
-    decode_json(payload)  # Also enforces depth, duplicate keys and strict Unicode.
-    return payload
+    # Share the one detached, strict decode with classification. Do not parse
+    # each potentially large streaming frame a second time for its lane.
+    decoded = decode_json(payload)
+    if not isinstance(decoded, dict):
+        raise OpenCodeProtocolError()
+    return payload, decoded
 
 
 def _session_id(value: Any) -> str:
@@ -175,26 +181,46 @@ class LiveEventWindow:
         self._dirty.setdefault(native_id, None)
 
     def append(self, event: dict[str, Any], *, session_id: str | None) -> bool:
-        """Return whether retained. Overflow always requires a full native rebase.
+        """Compatibility boolean admission; classification cannot be caller supplied."""
+        return self.admit(event, session_id=session_id) is not None
+
+    def admit(
+        self, event: dict[str, Any], *, session_id: str | None
+    ) -> BufferedEvent | None:
+        """Return the detached admission. Overflow requires a full native rebase.
 
         The caller extracts a verified session hint; None is a global/unknown
         change. Connection/heartbeat control frames must be handled separately.
+        Only strictly verified ephemeral events preserve calibrated REST proofs.
         """
         self._require_connected()
         try:
             if session_id is not None:
                 _session_id(session_id)
-            payload = _encode_event(event, self.limits.max_event_bytes)
+            encoded = _encode_event(event, self.limits.max_event_bytes)
         except OpenCodeProtocolError:
             self.require_runtime_reconcile()
             raise
+        if encoded is None:
+            self.require_runtime_reconcile()
+            return None
+        payload, decoded = encoded
         if (
-            payload is None
-            or len(self._queue) >= self.limits.max_events
+            len(self._queue) >= self.limits.max_events
             or self._bytes + len(payload) > self.limits.max_bytes
         ):
             self.require_runtime_reconcile()
-            return False
+            return None
+        native = ephemeral_session(decoded)
+        ephemeral = native is not None and native == session_id
+        if native is not None and native != session_id:
+            # A hint cannot turn a valid event for A into a no-op/change for B.
+            session_id = None
+        if ephemeral:
+            admitted = BufferedEvent(session_id, payload, ephemeral=True)
+            self._queue.append(admitted)
+            self._bytes += len(payload)
+            return admitted
         self._inventory_ticket = None
         if session_id is None:
             self.require_runtime_reconcile()
@@ -202,9 +228,10 @@ class LiveEventWindow:
             self._tickets.pop(session_id, None)
             self._clean.pop(session_id, None)
             self._mark_dirty(session_id)
-        self._queue.append(BufferedEvent(session_id, payload))
+        admitted = BufferedEvent(session_id, payload)
+        self._queue.append(admitted)
         self._bytes += len(payload)
-        return True
+        return admitted
 
     def pop(self) -> BufferedEvent | None:
         if not self._queue:

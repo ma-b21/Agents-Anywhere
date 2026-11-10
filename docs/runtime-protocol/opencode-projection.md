@@ -1201,12 +1201,13 @@ attach-only diagnostic surface, never a legacy publication fallback. Nothing is
 published before the first valid `server.connected`. The normal polling scanner
 skips this runtime; Server reconnect requests coalesced resynchronization.
 
-The subscriber's synchronous callback runs after window invalidation/close.
+The subscriber's synchronous callback runs after window admission/close.
 Callback failures are sanitized and cannot replace a primary cancellation or
 stream failure. Loop, original dependencies, endpoint and budgets are fixed;
 cleanup calls only the captured original window/callback. This stage consumes
-event payloads as invalidations, NOT as incremental content, durable replay or
-proof of completed synchronization. Global events and overflow epoch changes
+event payloads as invalidation hints or discarded verified ephemeral fragments,
+NOT as incremental content, durable replay or proof of completed synchronization.
+Global events and overflow epoch changes
 requeue all known state and watched full work.
 
 State-only tasks use the same owner's session lock and distinct pool task kind.
@@ -1262,13 +1263,73 @@ dependencies. Eager-task entry barriers register worker/cleanup ownership before
 external callbacks; full result consumers reject an already registered successor
 even if that successor has not yet reached its first native read.
 
+## Source-evidenced ephemeral invalidation lanes
+
+Fixed v2.2.5 `event.ts`, `session-event.ts`, `bus.ts:465–484`, the session
+projector/updater/store and publisher distinguish live-only fragments from REST
+projection changes. Only `session.text.delta`, `session.reasoning.delta`,
+`session.tool.input.delta` and `session.tool.progress` receive a narrow exemption.
+They do not run the native database projector. The fixed built-in generic
+listeners either allowlist unrelated event types or require SessionEvent.Durable;
+no built-in typed consumer of these four was found that mutates the calibrated
+detail/active/inbox/permission/form views. This evidence concerns the pinned
+built-in native paths, not arbitrary plugins: plugin wildcard subscriptions can
+invoke write APIs. Their subsequent durable/unknown events remain conservative
+invalidations; native REST atomicity or zero-event-delay is not promised. Some
+calibrated activity/pending views are process-local, not database-persistent.
+
+The window classifies only a bounded, strict, detached JSON decode, before
+revoking capabilities. Required envelope fields are id (`evt_`), finite created,
+type and data. Optional metadata must be an object; optional location has a string
+directory and optional workspaceID (`wrk`), not null. Data requires the verified
+session hint, assistantMessageID (`msg_`), and exactly the native type's ordinal/
+delta or tool id/delta or tool id/metadata fields. Ordinals are nonnegative
+Python integers within the finite native-number range; strings and nested JSON
+remain subject to the existing strict Unicode/depth/byte bounds. Native tool ids
+and deltas may be empty strings. Unknown extra fields or any present durable key,
+including null, take the conservative lane. This is AA's deliberately narrow
+allowlist, not a claim that upstream Schema.Struct rejects every extra field.
+Session hints retain the bounded client's existing route-ID restrictions.
+
+`admit` returns the actual immutable BufferedEvent (with a window-derived lane),
+or None on overflow. The original append boolean interface remains compatible;
+callers cannot supply an ephemeral flag. A verified event/hint mismatch causes
+global invalidation. Only successful same-epoch ephemeral admissions notify
+`ephemeral`; overflow or epoch changes use the old global recovery path. Queue
+count, single-event bytes and aggregate bytes have exactly the existing limits.
+No consumer still means bounded retention and conservative overflow, not an
+unbounded log.
+
+After original scope/source/loop checks, ReadOnlySync consumes same-epoch
+ephemeral bytes before modifying demand versions, inventory dirty, reset state or
+pending queues. It does not wake recovery, request full/state, create a task or
+start a timer. All other events retain their prior fences. A calibrated full
+proof authorizes the REST projection and activity/pending views, NOT live bytes
+that have not been projected by native durable boundaries. No temporary text,
+tool id map, message map or terminal metadata is accumulated here.
+
+The native publisher keeps fragments in memory and Text/Reasoning.Ended supplies
+the full replacement value; tool terminal content/metadata is self-contained.
+The normal pinned tool-input publisher does not emit tool.input.delta, despite
+its public schema; synthetic tests do not prove actual emission. Only per-source
+ordering is evidenced, not global ordering across publishing fibers. Durable
+sequence gaps are possible and are not a transport-completeness proof.
+
+Offline tests exercise all four complete shapes through SSE/admit/notify, the
+existing pinned text-delta fixture, malformed/durable disguises, overflow/source
+fences, and real runtime slow inventory/state/full completion while fragments
+continue. Long-stream tests preserve sealed cache attempts without extra native
+reads/ACKs or retained payloads; a durable end still withdraws that session's
+authority and recovers, without revoking another session's sealed proof.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/
-whole-session lifecycle wiring converge after quiescence; all existing native
-event fences are retained. Continuous text/reasoning/tool events can prevent
-full sealing and inventory completion. Live incremental publication and default
+whole-session lifecycle wiring can now calibrate through the four verified
+ephemeral fragment types, but other native changes retain conservative fences.
+Durable/unknown event streams can still prevent full sealing and inventory
+completion. Live incremental publication and default
 registration are still gates; `synchronizationReady` remains false. Offline
 transport/Host tests do not validate native end-to-end or TUI/model behavior.
 

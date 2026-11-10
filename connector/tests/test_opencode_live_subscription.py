@@ -170,7 +170,7 @@ def test_http_headers_are_the_ready_boundary_and_first_connected_keeps_ticket():
     asyncio.run(run())
 
 
-def test_pinned_fixture_scoped_events_invalidate_only_matching_session():
+def test_pinned_fixture_scoped_events_distinguish_durable_and_ephemeral():
     async def run():
         s = await setup()
         async with running(s):
@@ -181,10 +181,12 @@ def test_pinned_fixture_scoped_events_invalidate_only_matching_session():
                 other = s.window.begin_session("ses_other")
                 inventory = s.window.begin_inventory()
                 await send(s, value)
-                assert not s.window.is_current(one)
+                ephemeral = value["type"] == "session.text.delta"
+                assert s.window.is_current(one) is ephemeral
                 assert s.window.is_current(other)
-                assert not s.window.is_current(inventory)
+                assert s.window.is_current(inventory) is ephemeral
                 queued = s.window.pop()
+                assert queued.ephemeral is ephemeral
                 assert queued.session_id == "ses_fixture_a" and queued.decode() == value
                 assert s.window.buffered_bytes == 0
 
@@ -337,14 +339,14 @@ def test_source_fence_at_boundaries_never_authorizes_old_events(where, monkeypat
                 s.stream.hook = s.identity.fence
                 s.stream.queue.put_nowait(frame(event()))
             elif where == "yield":
-                original = s.window.append
+                original = s.window.admit
 
-                def append(*args, **kwargs):
+                def admit(*args, **kwargs):
                     value = original(*args, **kwargs)
                     s.identity.fence()
                     return value
 
-                monkeypatch.setattr(s.window, "append", append)
+                monkeypatch.setattr(s.window, "admit", admit)
                 s.stream.queue.put_nowait(frame(event()))
             else:
                 s.identity.fence()
@@ -761,7 +763,7 @@ def test_wake_callback_observes_global_fence_or_duplicate_handshake_rebase(kind)
             assert not s.window.is_current(one) and not s.window.is_current(other)
             assert notices[-1] == (
                 "connected" if kind == "duplicate" else "changed",
-                "ses_one" if kind == "overflow" else None,
+                None,
                 before + 1,
                 0,
             )
