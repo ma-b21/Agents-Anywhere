@@ -393,9 +393,43 @@ budget checks precede part updates; SQLite commit then KV floor must succeed
 before returning. Existing pending/accepted receipt facts are not modified.
 
 This unit does not publish, create tasks, store payload replay or clear dirty.
-The existing native-ID planner/journal reject the new prepared type. Dedicated
-bounded planning, receipt validation and history publication are still required;
+The existing native-ID planner/journal reject the new prepared type. The
+dedicated plan/receipt path below remains separate from history publication;
 the real Server model roundtrip validates compatibility, not accepted delivery.
+
+### Dedicated missing-message plans and receipt facts
+
+`plan_missing_batches` accepts only the dedicated prepared type. It checks
+internal provenance consistency, a valid hash/base/revision, exact empty hidden
+content, unique ascending IDs/orders within one message block and the precise
+`removedMessage` source without `itemId`. It reconstructs detached fixed-shape
+wire values; arbitrary caller content is not forwarded. A copied but consistent
+layout may pass this pure shape validator: this is not index authority. The
+native planner retains all its existing root/native-ID checks. Both validators
+share only the bounded records-to-batches encoder: at most 100 items and 500 KiB
+per timeline notification, 512 KiB per complete strict request and 4 MiB total
+frozen plans. Every timeline scope remains `complete=false`.
+
+`MissingMessageReceiptJournal` has its own identity-based in-memory attempt and
+no replayable persisted payload. It shares the existing part/receipt tables and
+per-item CAS validation with the native journal. Both prepare and ACK resolve
+the **original index capability**, current target absence/base and the entire
+saved part set, including facts in other batches, inside the same transaction.
+A copied capability or incomplete/changed saved set cannot gain authority from
+the pure planner. Native restoration and cross-journal new intents supersede old
+ACKs in either direction; previous accepted facts are retained until a newer
+strictly accepted unit replaces them.
+
+Receipts are validated as a whole before mutation, then checkpointed per
+accepted notification. Rejected units retain pending intent; partial success is
+not whole-message success. A valid batch is consumed once, including rejection.
+`None` means stale, while an empty accepted set means all units were rejected.
+Storage/protocol/source errors retain typed failure semantics; bad receipts and
+failed storage writes abandon the owned attempt. SQLite then KV floor must
+succeed before success returns. Reinitialization never restores active attempts
+or authorizes stored payload replay. The later coordinator still owns source
+and original window fences, locks, bounded scheduling and fresh native rereads.
+No publisher, network call, history integration or dirty clearing is added here.
 
 ## Persistent part slots and removal tombstones
 

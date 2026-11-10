@@ -37,6 +37,8 @@ from connector.runtimes.opencode.timeline_wire import canonical_timeline_item
 from connector.runtimes.opencode.timeline_index import TimelineIndex
 from connector.runtimes.opencode.timeline_parts import PartLedger
 from connector.runtimes.opencode.timeline_missing import MissingMessageLedger
+from connector.runtimes.opencode.timeline_missing_delivery import plan_missing_batches
+from connector.runtimes.opencode.timeline_index import MESSAGE_SLOT_WIDTH
 from connector.runtimes.opencode.timeline_batches import plan_message_batches
 from connector.server.runtime_host import ConnectorRuntimeHost, _timeline_item_payload
 
@@ -102,6 +104,23 @@ async def run():
         batches = plan_message_batches(prepared, **args)
         planned = [json.loads(batch.payload) for batch in batches]
         mappings = [[[dict(id=item.item_id, revision=item.revision, digest=item.digest) for item in unit] for unit in batch.units] for batch in batches]
+        # Synthetic owned hash facts cover the full durable block, including
+        # historical slots not present in the latest native projection.
+        native_hash = hashlib.sha256(b"msg_bridge").hexdigest()
+        def fill(conn, head):
+            tail = conn.execute("SELECT MAX(slot) FROM parts").fetchone()[0]
+            conn.executemany("INSERT INTO parts VALUES(?,?,?,?,?,?,?)", [
+                (identity.session_id(source,"ses_bridge"), native_hash,
+                 hashlib.sha256(f"extra-{slot}".encode()).hexdigest(), slot,
+                 "0"*64, prepared.revision, 0)
+                for slot in range(tail+1, MESSAGE_SLOT_WIDTH)])
+        index._execute(source, fill)
+        scan = index.begin_layout(source, "ses_bridge")
+        missing_layout = index.finish_layout(source, scan, complete=True)
+        index.missing_message_page(source, "ses_bridge", missing_layout)
+        missing = MissingMessageLedger(index, runtime_id="rti_open").prepare(
+            source, "ses_bridge", missing_layout, native_hash)
+        missing_planned = [json.loads(batch.payload) for batch in plan_missing_batches(missing, **args)]
     hosted = {}
     async def capture(notifications):
         hosted[notifications[0]["method"]] = copy.deepcopy(notifications)
@@ -114,7 +133,7 @@ async def run():
         params = dict(runtime="opencode", runtimeId="rti_open", sessionId=identity.session_id(source,"ses_bridge"), externalSessionId="ses_bridge", turnId="runtime-control")
         params.update(dict(items=items, complete=False) if method=="timeline.sync" else dict(item=items[-1]))
         await host.publish_runtime_notifications_strict("opencode", [dict(method=method, params=params)])
-    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result, planned=planned, mappings=mappings, hosted=hosted)))
+    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result, planned=planned, missing_planned=missing_planned, mappings=mappings, hosted=hosted)))
 asyncio.run(run())
 """
 
@@ -179,6 +198,29 @@ def test_hash_only_missing_items_roundtrip_real_server_model_without_native_id(b
     ]
     assert all(i["revision"] > missing[0].revision for i in returned)
     assert not returned[-1]["content"]["opencodeProjection"]["hidden"]
+
+
+def test_missing_plan_full_block_passes_real_server_models_and_expanded_budgets(bridge):
+    count, ids, orders = 0, set(), set()
+    assert len(bridge.missing_planned) >= 2
+    for batch in bridge.missing_planned:
+        assert (
+            len(json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode())
+            <= 512 * 1024
+        )
+        for unit in batch["notifications"]:
+            params = unit["params"]
+            assert params["complete"] is False
+            items = [TimelineItemIn.model_validate(i) for i in params["items"]]
+            validate_batch(items)
+            count += len(items)
+            for item in items:
+                assert item.id not in ids and item.orderSeq not in orders
+                assert item.source.itemId is None
+                assert item.content["opencodeProjection"]["hidden"] is True
+                ids.add(item.id)
+                orders.add(item.orderSeq)
+    assert count == 1026 and orders == set(range(1026))
 
 
 async def apply(handler, bridge, method, items):

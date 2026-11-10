@@ -245,6 +245,13 @@ def plan_message_batches(
         "externalSessionId": native_session_id,
         "complete": False,
     }
+    batches = _plan_records(records, scope)
+    identity.assert_current(source)
+    return batches
+
+
+def _plan_records(records, scope):
+    """Pure bounded encoding only; callers validate identity and item shapes."""
     notifications, chunk, budget = [], [], 2
 
     def finish_chunk():
@@ -300,5 +307,4 @@ def plan_message_batches(
         units.append(mapping)
     if parts:
         finish_batch()
-    identity.assert_current(source)
     return tuple(batches)

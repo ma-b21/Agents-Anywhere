@@ -31,6 +31,33 @@ class PreparedMissingMessage:
     items: tuple[RuntimeTimelineItem, ...] = field(repr=False)
 
 
+def _missing_base(index, conn, head, source, session_id, layout, native_hash):
+    """Original layout capability plus one absence fact, not a session audit."""
+    index._layout_commit(conn, head, source, session_id, layout)
+    message = conn.execute(
+        "SELECT m.slot,p.layout_revision,p.present FROM messages m "
+        "LEFT JOIN presence p ON p.session=m.session AND p.native=m.native "
+        "WHERE m.session=? AND m.native=?",
+        (session_id, native_hash),
+    ).fetchone()
+    if message is None:
+        raise OpenCodeIndexError("layout")
+    if (
+        type(message["slot"]) is not int
+        or not 0
+        <= message["slot"] * MESSAGE_SLOT_WIDTH
+        <= MAX_ORDER_SEQ - MESSAGE_SLOT_WIDTH + 1
+        or type(message["layout_revision"]) is not int
+        or message["layout_revision"] != layout.revision
+        or type(message["present"]) is not int
+        or message["present"] not in (0, 1)
+    ):
+        raise OpenCodeIndexError()
+    if message["present"] != 0:
+        raise OpenCodeIndexError("layout")
+    return message["slot"] * MESSAGE_SLOT_WIDTH
+
+
 class MissingMessageLedger:
     """One index owner; caller holds the index-wide history lock.
 
@@ -55,28 +82,9 @@ class MissingMessageLedger:
             raise OpenCodeIndexError("layout")
 
         def prepare(conn, head):
-            self._index._layout_commit(conn, head, source, session_id, layout)
-            message = conn.execute(
-                "SELECT m.slot,p.layout_revision,p.present FROM messages m "
-                "LEFT JOIN presence p ON p.session=m.session AND p.native=m.native "
-                "WHERE m.session=? AND m.native=?",
-                (session_id, native_message_hash),
-            ).fetchone()
-            if message is None:
-                raise OpenCodeIndexError("layout")
-            if (
-                type(message["slot"]) is not int
-                or not 0
-                <= message["slot"] * MESSAGE_SLOT_WIDTH
-                <= MAX_ORDER_SEQ - MESSAGE_SLOT_WIDTH + 1
-                or type(message["layout_revision"]) is not int
-                or message["layout_revision"] != layout.revision
-                or type(message["present"]) is not int
-                or message["present"] not in (0, 1)
-            ):
-                raise OpenCodeIndexError()
-            if message["present"] != 0:
-                raise OpenCodeIndexError("layout")
+            base = _missing_base(
+                self._index, conn, head, source, session_id, layout, native_message_hash
+            )
             rows = conn.execute(
                 "SELECT item,slot,digest,revision,hidden FROM parts "
                 "WHERE session=? AND native=? ORDER BY slot LIMIT ?",
@@ -107,7 +115,6 @@ class MissingMessageLedger:
             # Hash-only facts cannot rederive the native root ID. The trusted
             # saved root slot, not a fabricated native ID, anchors these items.
             revision = self._index._next_revision(conn, head)
-            base = message["slot"] * MESSAGE_SLOT_WIDTH
             output, updates, total = [], [], 2
             for row in rows:
                 item = canonical_missing_item(

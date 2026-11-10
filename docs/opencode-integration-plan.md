@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c、只读pending投影44c31645、可靠通知回执a356b076及缺失布局证据6faa190c已提交；整message缺失的专用隐藏wire/ledger通过测试与独立审阅，接下来推进专用有界批次/回执及恢复接线。各单元提交与证据见13.12–13.36。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c、只读pending投影44c31645、可靠通知回执a356b076、缺失布局证据6faa190c及隐藏wire/ledger7cc90e60已提交；整message缺失的专用有界批次/回执通过测试与独立审阅，接下来推进两遍历史读取后的隐藏发布及恢复接线。各单元提交与证据见13.12–13.37。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -921,3 +921,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 首轮新用例通过，五模块执行到65 passed时发现page重构把损坏布局错误提前分类为layout而非storage；已恢复先完整审计再比对原证据的顺序，重跑五模块259 passed。真实Server模型桥接首跑1 failed/11 passed，揭示通用Host序列化会回填AA item.id到缺省source.itemId；已增加严格限定OpenCode+removedMessage且原source无itemId的省略例外，其余Runtime/正常消息/显式itemId回填行为不变，并补五种形状回归。桥接/扩大回归和独立实现审阅进行中。
 - 最终新模块46项（含六种Host形状、合成owned facts的1026项全块隐藏/1027坏尾整事务回滚），主代理扩大Connector1818 passed、Server14模块526 passed（新增真实模型桥接及既有跨解释器用例均执行、无skip）。独立最新版新模块46 passed、此前扩大36模块1835 passed、相邻六模块274 passed和Server模型桥接12 passed，无剩余阻断；重叠组合不相加。五文件Ruff、四文件format及Host改动函数501–530范围format通过；Host整文件存在原有格式差异，未顺便全文件重排；Server桥接Ruff/format与根目录限定diff通过。
 - 两文档及代码独立最终审阅通过。本单元不接planner/journal/publisher，不改accepted receipt、不清dirty、不启用Provider；本地独立提交后继续专用有界批次/回执。默认关闭、真实测试/部署/push门禁不变。
+
+### 13.37 P2c-3 整message缺失的专用有界批次与receipt完成记录
+
+- 前置隐藏准备已提交7cc90e60。专用plan_missing_batches只接受PreparedMissingMessage，核对hash/base/revision和内部provenance、精确空hidden wire、无itemId的removedMessage source/derived tuple、同block唯一升序；纯planner不能确认index原对象或删除授权。抽取原records→batch纯编码尾部复用100项/500KiB、strict完整请求512KiB及4MiB冻结计划上限；原native planner的根/native source及形状校验不放宽。
+- 新MissingMessageReceiptJournal与原journal独立attempt/active，但共享receipts表。prepare与ACK的同DB事务内复核index原layout capability、target absence及完整saved-part集合（含所有part ID/槽/digest/revision），旧layout/旧attempt/同hash新prepare/native恢复后旧ACK返回None或typed来源错误，不清新pending。原native与missing两方向intent覆盖均需CAS保护，accepted旧事实保留。
+- 回执整批严格验证、按notification单位checkpoint并一次消费；部分拒绝/superseded保留pending，不把部分成功称整个message完成。DBcommit→KV floor后才返回，失败清active、不持久payload或native ID、不跳过原生重读；无parts的None不进入planner/journal。只提供本地计划/回执API，不接网络发布/history或清dirty，不启用Provider。
+- 独立设计审阅通过，无新增用户决策。测试provenance/形状篡改、完整part集合/跨scope、新scan/initialize/source/incarnation、重复prepare/旧ACK/双方覆盖、坏尾回执/部分拒绝/重复ACK、事务/commit/KV gap、1026项跨批和真实Server展开预算；实现、扩大回归、独立审阅、两文档后单独提交。
+- 已实现专用plan/journal与_missing_base事务内目标guard，原native planner仅抽取纯编码尾部。四模块首跑207 passed/1 failed：测试用part revision下降模拟更新会按既有receipt合同触发storage隔离，已将探针改为合法更高revision/新digest，生产校验不放宽；重跑208 passed。另补形状有效但不完整集合、4个真实write/commit故障及全拒绝测试，新模块52项，扩大Connector1870 passed；四文件Ruff/check/format通过。
+- 新Server模型桥接13 passed（无skip），含合成受控1026个saved slots的专用计划跨批、真实Server nullable source/模型展开后的500KiB通知与512KiB完整请求预算；只模型/格式验证，不称已送达。Server14模块扩大回归与独立审阅进行中，默认Provider/真实服务/模型/部署/push仍关闭。
+- 最终主代理扩大Connector1870 passed、Server14模块527 passed（17跨解释器桥接均执行，无skip）；独立最新版37模块1890 passed、真实Server模型桥接13 passed，四个Connector文件及Server桥接Ruff/check/format、根目录限定diff与两文档审阅通过，无阻断。独立原native planner等价探针：0/1/100/201/1024文本parts及中文/引号/反斜线，5种shape/6请求payload bytes与receipt refs对HEAD旧实现精确一致。与208/266或其他重叠组合不相加。
+- 本单元仅专用计划与本地receipt API；没有网络发布/History接线，不清dirty、不默认注册Provider。单独本地提交后继续两遍历史校准后的隐藏发布与原ticket/Host/endpoint护栏，不推送、部署或操作真实服务/会话。
