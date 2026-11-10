@@ -1188,16 +1188,89 @@ changes: local success is rejected, dirty work remains and a new scan is needed.
 There is no native cross-REST transaction or zero-SSE-delay guarantee. Offline
 authenticated HTTP tests cover normal/empty inventory, bad tails, real partial
 storage failures, complete rejection, authentication failure and this late-event
-boundary. Provider, runtime subscription and recovery wiring remain separate.
+boundary. The internal runtime wiring below uses this reconciler; default
+registration and live incremental publication remain separate gates.
+
+## Internal read-only lifecycle and recovery wiring
+
+`OpenCodeRuntime` now selects events mode. After successful source attach with a
+matching instance-scoped Host, `ReadOnlySync` owns one subscription supervisor
+and one recovery coordinator, at most one inventory task and four pool workers.
+Cleanup tasks are separately retained and shielded. An unscoped Host remains an
+attach-only diagnostic surface, never a legacy publication fallback. Nothing is
+published before the first valid `server.connected`. The normal polling scanner
+skips this runtime; Server reconnect requests coalesced resynchronization.
+
+The subscriber's synchronous callback runs after window invalidation/close.
+Callback failures are sanitized and cannot replace a primary cancellation or
+stream failure. Loop, original dependencies, endpoint and budgets are fixed;
+cleanup calls only the captured original window/callback. This stage consumes
+event payloads as invalidations, NOT as incremental content, durable replay or
+proof of completed synchronization. Global events and overflow epoch changes
+requeue all known state and watched full work.
+
+State-only tasks use the same owner's session lock and distinct pool task kind.
+They read detail/active/inbox/permission/form and strictly publish meta/source/
+state, but do not read history, reconcile notice snapshots, seal, clear dirty or
+cache RPC authority. `release_session_ticket` frees only the original active
+capability, preserving dirty and inventory. Full/state workers exclude each
+other; state skips busy or cache-ready owners, while full admission encountering
+state reports capacity. No wrapper task is created for each event or demand.
+
+A sealed full owner may cache a detached SessionState of at most 32 KiB encoded
+UTF-8, in addition to its 256 KiB notice cache; four state caches total at most
+128 KiB. No Meta cache is introduced. Both caches retain original attempt/proof,
+layout and source checks. RPC cache/proof misses with unchanged scope coalesce
+full work; state returns None, notices explicitly report not ready, never empty
+authority. Polling a miss does not change the pending demand version or restart
+an otherwise completed full calibration. Scope/storage/source errors propagate.
+
+Successful inventory hands back only bounded immutable `(native, AA, revision)`
+references (at most 1024). They replace the known mapping and prune missing state
+demands. Only known inventory IDs enter the state queue; unknown event hints
+require a rescan, not arbitrary detail/history or another growing hint table.
+Watched/full demand is an LRU of at most 32; the four-owner pool still evicts idle
+caches, so 32 watches do not imply 32 simultaneously readable snapshots. A supplied
+AA/native pair must match the current source-derived identity before native I/O;
+AA-only reads require a current accepted directory mapping, never a guessed ID.
+
+The coordinator submits/reaps original tasks without awaiting long full reads.
+It alternates full/state admission and rotates failures. Missing (404) demands
+wait for a new event/read or directory difference; other failures use bounded
+1–30 second exponential retry without jitter, with an owned timer even when no
+external event arrives. Events cannot bypass cooldown. New full tasks are held
+while inventory is needed/active: conservative failed-full cleanup can revoke an
+inventory ticket, so continuously restarting both would starve a slow scan even
+after native changes stop. State-only tasks do not revoke inventory. Each of the
+at most four existing full workers can revoke at most one more scan; none can
+restart until a subsequent scan completes, preventing unbounded local starvation.
+Inventory capacity/authentication/source failure therefore also keeps full work
+pending, not a license to bypass directory readiness.
+
+Native reconnection checks the original endpoint/PID/2.2.5 version and up to eight
+accepted creation anchors. Imported sources need at least one surviving match
+and no conflict. Transient errors retry, never certify an empty source. Process,
+version or anchor conflicts and historical empty-anchor ambiguity quarantine the
+bundle and drain its tasks. Re-discovery, credential rotation or a different
+process needs explicit stop/attach and the existing continuity decision flow.
+An old bundle can fence only its own original source, never a later calibration.
+
+Stop fences identity first, drains all owned workers/subscription, then closes
+the client. Repeated/cancelled callers cannot disown cleanup. Foreign-loop calls
+fail before mutation; original-only cleanup cannot close substituted foreign
+dependencies. Eager-task entry barriers register worker/cleanup ownership before
+external callbacks; full result consumers reject an already registered successor
+even if that successor has not yet reached its first native read.
 
 ## Remaining integration requirements
 
-No enabled runtime history API, live adapter or complete
-synchronization is delivered here. The bounded native history reader now joins
-the projection/index/journal/publisher helpers in isolated tests; the runtime still
-needs runtime wiring of the bounded scheduling and whole-directory/whole-session
-reconciliation helpers, recovery, shared-lock ownership and
-default registration gates. Native end-to-end behavior is not yet validated.
+No enabled runtime history API, live incremental adapter or complete
+synchronization is delivered here. Internal scheduling and whole-directory/
+whole-session lifecycle wiring converge after quiescence; all existing native
+event fences are retained. Continuous text/reasoning/tool events can prevent
+full sealing and inventory completion. Live incremental publication and default
+registration are still gates; `synchronizationReady` remains false. Offline
+transport/Host tests do not validate native end-to-end or TUI/model behavior.
 
 The session parser and source-identity anchors preserve fractional timestamps as
 allowed by the upstream schema, without converting them to integers. Source

@@ -391,7 +391,7 @@ def test_endpoint_or_budget_change_after_event_read_is_rejected(kind):
             s.stream.hook = mutate
             s.stream.queue.put_nowait(frame(event()))
             with pytest.raises(
-                SourceIdentityError if kind == "endpoint" else ValueError
+                OpenCodeProtocolError if kind == "endpoint" else ValueError
             ):
                 await task
             assert_closed(s)
@@ -422,6 +422,7 @@ def test_respects_smaller_client_event_budget_and_closes_oversized_frame():
     async def run():
         s = await setup()
         s.client.limits = replace(s.client.limits, max_event_bytes=128)
+        s.subscriber = make_subscriber(s)
         s.stream.queue.put_nowait(
             frame(CONNECTED) + frame(event(hint="ses_" + "x" * 200))
         )
@@ -579,7 +580,12 @@ def test_invalidated_lock_waiter_does_not_mutate_window_before_ownership(kind):
             else:
                 s.client._endpoint = OpenCodeEndpoint("http://127.0.0.1:43211")
             s.lock.release()
-            with pytest.raises(ValueError if kind == "budget" else SourceIdentityError):
+            expected = {
+                "budget": ValueError,
+                "source": SourceIdentityError,
+                "endpoint": OpenCodeProtocolError,
+            }[kind]
+            with pytest.raises(expected):
                 await task
             assert s.window.is_current(ticket) and s.requests == 0
             assert not s.lock.locked()
@@ -679,6 +685,372 @@ def test_handshake_rejection_survives_private_response_cleanup_error(close_error
             assert "private" not in repr(caught.value)
             assert caught.value.__context__ is None
             assert s.stream.reads == 0
+            assert_closed(s)
+
+    asyncio.run(run())
+
+
+def test_wake_callback_only_after_valid_handshake_append_and_final_close():
+    async def run():
+        s = await setup()
+        notices = []
+        owned = None
+
+        def notify(kind, native):
+            notices.append(
+                (
+                    kind,
+                    native,
+                    s.window.connected,
+                    s.window.is_current(owned) if owned is not None else None,
+                    s.window.buffered_events,
+                    s.window.epoch,
+                )
+            )
+
+        s.subscriber = make_subscriber(s, notify=notify)
+        s.headers.clear()
+        async with running(s) as task:
+            await asyncio.wait_for(s.requested.wait(), 5)
+            assert notices == []
+            s.headers.set()
+            await until(lambda: s.window.connected)
+            assert notices == []  # HTTP headers are not the native handshake.
+            await send(s, b": heartbeat\n\n")
+            assert notices == []
+            await send(s, CONNECTED)
+            assert notices[0][:5] == ("connected", None, True, None, 0)
+            owned = s.window.begin_session("ses_one")
+            await send(s, event())
+            assert notices[1][:5] == ("changed", "ses_one", True, False, 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert notices[-1][:5] == ("closed", None, False, False, 0)
+            assert [row[0] for row in notices] == ["connected", "changed", "closed"]
+            assert_closed(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["unknown", "bad_hint", "overflow", "duplicate"])
+def test_wake_callback_observes_global_fence_or_duplicate_handshake_rebase(kind):
+    async def run():
+        s = await setup(window_limits=WindowLimits(max_events=1))
+        notices = []
+
+        def notify(wake, native):
+            notices.append((wake, native, s.window.epoch, s.window.ticket_count))
+
+        s.subscriber = make_subscriber(s, notify=notify)
+        async with running(s):
+            await until(lambda: s.window.connected)
+            await send(s, CONNECTED)
+            if kind == "overflow":
+                await send(s, event())
+            before = s.window.epoch
+            one = s.window.begin_session("ses_one")
+            other = s.window.begin_session("ses_other")
+            value = {
+                "unknown": event("session.plugin.future"),
+                "bad_hint": event(hint="ses_bad/path"),
+                "overflow": event(),
+                "duplicate": CONNECTED,
+            }[kind]
+            await send(s, value)
+            assert not s.window.is_current(one) and not s.window.is_current(other)
+            assert notices[-1] == (
+                "connected" if kind == "duplicate" else "changed",
+                "ses_one" if kind == "overflow" else None,
+                before + 1,
+                0,
+            )
+            assert s.window.runtime_dirty
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("value", [event(), {"type": "server.connected", "data": [1]}])
+def test_wake_callback_never_connected_for_bad_first_native_frame(value):
+    async def run():
+        s = await setup()
+        notices = []
+        s.subscriber = make_subscriber(s, notify=lambda *args: notices.append(args))
+        s.stream.queue.put_nowait(frame(value))
+        async with running(s) as task:
+            with pytest.raises(OpenCodeProtocolError):
+                await task
+            assert notices == [("closed", None)]
+            assert_closed(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("where", ["connected", "changed"])
+@pytest.mark.parametrize(
+    "bad", ["exception", "false", "true", "number", "object", "coroutine"]
+)
+def test_wake_callback_failure_is_safe_sync_protocol_error(where, bad):
+    async def run():
+        s = await setup()
+        notices, coroutines, executed = [], [], []
+
+        async def async_wake():
+            executed.append(True)
+
+        def notify(kind, native):
+            notices.append((kind, native))
+            if kind != where:
+                return None
+            if bad == "exception":
+                raise RuntimeError("private-wake-token")
+            if bad == "coroutine":
+                value = async_wake()
+                coroutines.append(value)
+                return value
+            return {"false": False, "true": True, "number": 1, "object": object()}[bad]
+
+        s.subscriber = make_subscriber(s, notify=notify)
+        s.stream.queue.put_nowait(frame(CONNECTED) + frame(event()))
+        async with running(s) as task:
+            with pytest.raises(OpenCodeProtocolError) as caught:
+                await task
+            assert "private" not in repr(caught.value)
+            assert caught.value.__context__ is None and caught.value.__cause__ is None
+            assert notices[-1] == ("closed", None)
+            assert [row[0] for row in notices] == (
+                ["connected", "closed"]
+                if where == "connected"
+                else ["connected", "changed", "closed"]
+            )
+            assert not executed
+            assert all(coro.cr_frame is None for coro in coroutines)
+            assert_closed(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("primary", ["cancel", "eof", "protocol", "network", "source"])
+@pytest.mark.parametrize("bad", ["exception", "non_none", "coroutine", "cancel"])
+def test_closed_wake_failure_cannot_replace_primary_stream_or_source_error(
+    primary, bad
+):
+    async def run():
+        s = await setup()
+        notices, coroutines = [], []
+
+        async def pending():
+            pytest.fail("A wake callback coroutine must never run")
+
+        def notify(kind, native):
+            notices.append((kind, native, s.window.connected))
+            if kind != "closed":
+                return None
+            if bad == "exception":
+                raise RuntimeError("private-cleanup-wake")
+            if bad == "cancel":
+                raise asyncio.CancelledError("private-cleanup-cancel")
+            if bad == "coroutine":
+                value = pending()
+                coroutines.append(value)
+                return value
+            return False
+
+        s.subscriber = make_subscriber(s, notify=notify)
+        async with running(s) as task:
+            await until(lambda: s.window.connected)
+            await send(s, CONNECTED)
+            if primary == "cancel":
+                task.cancel()
+                expected = asyncio.CancelledError
+            elif primary == "source":
+                s.identity.fence()
+                s.stream.queue.put_nowait(frame(event()))
+                expected = SourceIdentityError
+            else:
+                value, expected = {
+                    "eof": (None, OpenCodeStreamEnded),
+                    "protocol": (b"data: {invalid}\n\n", OpenCodeProtocolError),
+                    "network": (
+                        httpx.ReadError("private-native"),
+                        OpenCodeTransportError,
+                    ),
+                }[primary]
+                s.stream.queue.put_nowait(value)
+            with pytest.raises(expected) as caught:
+                await task
+            assert "private" not in repr(caught.value)
+            assert notices[-1] == ("closed", None, False)
+            assert all(coro.cr_frame is None for coro in coroutines)
+            assert_closed(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad", ["exception", "non_none", "coroutine"])
+def test_closed_wake_failure_is_protocol_error_if_no_primary_error(monkeypatch, bad):
+    async def run():
+        s = await setup()
+        notices, coroutines = [], []
+
+        async def pending():
+            pytest.fail("No async wake execution")
+
+        def notify(kind, native):
+            notices.append((kind, native, s.window.connected))
+            if kind != "closed":
+                return None
+            if bad == "exception":
+                raise RuntimeError("private-cleanup-wake")
+            if bad == "coroutine":
+                value = pending()
+                coroutines.append(value)
+                return value
+            return 0
+
+        @asynccontextmanager
+        async def finite_subscription():
+            async def events():
+                yield copy.deepcopy(CONNECTED)
+
+            yield events()
+
+        s.subscriber = make_subscriber(s, notify=notify)
+        monkeypatch.setattr(s.client, "event_subscription", finite_subscription)
+        async with running(s) as task:
+            with pytest.raises(OpenCodeProtocolError) as caught:
+                await task
+            assert "private" not in repr(caught.value)
+            assert caught.value.__context__ is None
+            assert notices == [("connected", None, True), ("closed", None, False)]
+            assert all(coro.cr_frame is None for coro in coroutines)
+            assert not s.window.connected and not s.lock.locked()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("notify", [False, 1, "callback", object()])
+def test_wake_callback_must_be_callable_before_any_window_ownership(notify):
+    async def run():
+        s = await setup()
+        try:
+            s.window.open()
+            ticket = s.window.begin_session("ses_one")
+            with pytest.raises(TypeError, match="callback"):
+                make_subscriber(s, notify=notify)
+            assert s.window.is_current(ticket) and s.requests == 0
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "client",
+        "identity",
+        "source",
+        "window",
+        "lock",
+        "callback",
+        "endpoint",
+        "limits",
+    ],
+)
+def test_subscriber_original_dependencies_reject_equal_replacements_before_ownership(
+    field,
+):
+    async def run():
+        s = await setup()
+        notices = []
+        s.subscriber = make_subscriber(s, notify=lambda *args: notices.append(args))
+        try:
+            s.window.open()
+            ticket = s.window.begin_session("ses_one")
+            if field == "endpoint":
+                s.client._endpoint = replace(s.client.endpoint)
+            elif field == "limits":
+                s.client.limits = replace(s.client.limits)
+            else:
+                replacement = {
+                    "client": object(),
+                    "identity": object(),
+                    "source": replace(s.source),
+                    "window": LiveEventWindow(),
+                    "lock": asyncio.Lock(),
+                    "callback": lambda *args: notices.append(args),
+                }[field]
+                setattr(
+                    s.subscriber,
+                    "_notify_callback" if field == "callback" else f"_{field}",
+                    replacement,
+                )
+            with pytest.raises(OpenCodeProtocolError):
+                await s.subscriber.run()
+            assert s.window.is_current(ticket) and s.requests == 0
+            assert not notices
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+def test_subscriber_foreign_loop_rejects_before_callback_network_or_window_mutation():
+    async def run():
+        s = await setup()
+        notices = []
+        s.subscriber = make_subscriber(s, notify=lambda *args: notices.append(args))
+        try:
+            s.window.open()
+            ticket = s.window.begin_session("ses_one")
+
+            def foreign():
+                async def call():
+                    with pytest.raises(OpenCodeProtocolError):
+                        await s.subscriber.run()
+
+                asyncio.run(call())
+
+            await asyncio.to_thread(foreign)
+            assert s.window.is_current(ticket) and s.requests == 0
+            assert not notices and not s.lock.locked()
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field", ["window", "callback"])
+def test_dependency_replacement_at_event_await_cleans_original_scope_only(field):
+    async def run():
+        s = await setup()
+        notices, foreign_notices = [], []
+        s.subscriber = make_subscriber(s, notify=lambda *args: notices.append(args))
+        replacement = LiveEventWindow()
+        replacement.open()
+        foreign_ticket = replacement.begin_session("ses_foreign")
+        async with running(s) as task:
+            await until(lambda: s.window.connected)
+            await send(s, CONNECTED)
+            original_ticket = s.window.begin_session("ses_one")
+
+            def mutate():
+                if field == "window":
+                    s.subscriber._window = replacement
+                else:
+                    s.subscriber._notify_callback = lambda *args: (
+                        foreign_notices.append(args)
+                    )
+
+            s.stream.hook = mutate
+            s.stream.queue.put_nowait(frame(event()))
+            with pytest.raises(OpenCodeProtocolError):
+                await task
+            assert not s.window.connected and not s.window.is_current(original_ticket)
+            assert replacement.is_current(foreign_ticket)
+            assert notices == [("connected", None), ("closed", None)]
+            assert foreign_notices == []
             assert_closed(s)
 
     asyncio.run(run())

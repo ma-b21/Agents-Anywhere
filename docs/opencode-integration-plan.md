@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。整体校准owner已提交d7a36563，有界调度/notice聚合预算已提交a50f4beb；完整库存strict ACK编排已通过稳定扩大回归与独立审阅，接下来接运行时生命周期和恢复调度。各单元提交与证据见13.12–13.43。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算和完整库存strict ACK已分别提交d7a36563、a50f4beb、7994cc3b；13.44内部只读runtime生命周期/恢复接线已完成扩大回归与独立审阅。当前只能在事件静止后完整校准，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.44。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1006,3 +1006,21 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 实现与首轮测试已完成：新库存模块首轮123 passed，身份guard/Window CAS相关155 passed；扩大Connector首轮2417 passed。独立审阅已复现并修复成功返回后invalidate遗漏原ticket的问题，现最多保留最后一个原attempt、成功ticket仍可撤销，新扫描替换旧ticket。独立探针覆盖terminal后iterator/close错误、恶意typed receipt、identity锁等待、pub锁取消及真实1024/1025会话硬界，均通过；正式补充测试、Server HTTP七路径和最终稳定扩大回归仍在收尾。
 - 最终冻结库存模块148 passed；主Connector全部OpenCode+13相邻模块2442 passed，Server15模块538 passed，含新增7条真实鉴权HTTP库存桥接及既有跨解释器桥接、无skip。独立45模块2462 passed、三个Server桥接模块15 passed无skip；6个Connector文件和Server桥接Ruff/format、限定diff及两份文档完整差异均通过，正式独立结论无剩余阻断。重叠组合不累加。
 - HTTP测试首轮fixture错误（create_connector_and_session解包/游标参数、把整批400误期望为逐条partial）已修正；最终partial/complete拒绝通过真实repository存储故障注入，验证accepted meta保留且不missing，未放宽生产Server。成功/空库存及complete已处理后的晚事件边界也验证通过。本单元单独本地提交后继续runtime接线，不启动真实OpenCode/模型、不启用默认Provider、不push/部署。
+
+### 13.44 P2c-3 只读runtime生命周期与恢复接线（完成）
+
+- 库存编排已提交7994cc3b。下一单元不再另造投影协议，实际组合现有attach、LiveEventSubscriber、InventoryReconciler、CalibrationPool与runtime-owned原锁/index；默认Provider继续关闭、写能力继续unsupported。目标包括start/stop/resynchronize、事件wake、有界恢复/退避、原生ID与AA scope验证、按需完整校准/noticeSnapshot，以及不拉全库history的背景状态同步。只有完整接线/故障测试/独立审阅通过才提交本单元，不以框架启动冒充P2c完成。
+- 已定位现有RPC缺口：session.snapshot.sync对events已有pending/resynchronize分支，session.discover已跳legacy发布，但session.state读取仍无条件再发旧Host状态通知。现按sync_mode跳过events的legacy重发，保持polling既有语义，4项针对性回归通过；后续和整体单元共同审阅/提交，不改变现有Codex/Claude/Dsh路径。
+- 设计约束（下文已实现）：subscriber的connected/changed/closed通知不能开启无限task；背景state不得借用完整pool去拉所有历史，也不能拿state-only结果清history/notice dirty或撤同session的活动完整校准。state缓存必须由原full proof授权，不缓存Meta；完整库存最小ID列表与runtime调度有界衔接。
+- 持续流式事件会反复撤销现有库存/完整session票据，单靠退避只能给出稳定后的最终收敛，不能声称实时增量。固定2.2.5本地OpenAPI事件名不足证明text.delta不会改变Session.Info.updated；未获进一步原生实现证据前不为活性擅自缩窄fence。实时增量发布仍是P2c正式完成门禁，内部接线期间明确不ready，不更改首个稳定版的整体验收范围。
+- 已实现ReadOnlySync并接入OpenCodeRuntime：matching scoped Host且来源校准成功后才创建原index/window/pool/inventory/subscriber，两个resident任务分别拥有原生订阅与恢复协调；另外最多一个库存worker、四个pool worker，清理任务单独登记并shield。unscoped Host只保留既有attach诊断，不能回退legacy发布。sync_mode=events使上层周期扫描跳过该runtime，Server重连通过resynchronize合并恢复请求；首个合法server.connected之前不得发库存或状态。默认Provider/能力开关继续关闭，synchronizationReady仍false。
+- LiveEventSubscriber新增同步connected/changed/closed通知：append先撤票、再wake；回调不得返回非None或协程，错误脱敏，finally保留原primary取消/流错误。固定原loop、依赖、endpoint和预算；清理只关闭捕获的原window、调用原callback。ReadOnlySync本单元只把事件用作失效提示并消费payload，不做文本/推理/tool增量reducer，不把消费队列等同于完成同步。global/overflow的epoch变化会重新排所有已知state与watched full，不能只恢复带hint的一个会话。
+- 背景状态复用同一pool owner及session锁，但任务kind明确区分：五项REST（detail/active/inbox/permission/form）与meta/source/state严格ACK，不读history、不运行notice快照校准、不seal、不清dirty，也不缓存为RPC权威。release_session_ticket仅CAS释放原active票，保留dirty及库存票。full与state互斥；state遇busy/有效full cache跳过，full遇state明确容量重试，不按错结果类型。
+- full成功后除原≤256KiB notice cache外，最多增加32KiB完整UTF-8 SessionState缓存，四份最多128KiB；不缓存Meta。状态与通知读取都要求原attempt/proof/layout/source，返回深分离副本；proof过期且原scope仍有效时仅返回pending并合并full请求，source/storage/scope错误不能吞。持续RPC miss使用同一需求版本，不因轮询重启刚完成的full；显式全局resynchronize仍撤旧epoch并重新校准。
+- 完整库存成功仅交回最多1024个(native, AA, revision)最小引用。仅这些已ACK目录ID进入state队列，未知event hint只要求重扫；成功扫描替换映射、prune已缺失state项，不保留无限hint/title/cwd列表。watched/full需求LRU最多32，在途worker最多4，旧retiring任务占slot直到实际done。四个full cache仍会被pool LRU驱逐，不保证32个watched同时持有可读快照。AA/native同时给出时先精确校验当前source派生ID；仅AA则查当前成功目录映射，miss明确未就绪，不猜native或执行未验证IO。
+- 恢复协调不await长full，而只提交/收割原owned task；full/state交替admit、失败队列轮转，单个坏会话不饿死其他会话/侧栏。404需求移除，等待新事件/显式请求或新目录差异；其他失败按1–30秒有界指数退避（无jitter），由同一协调任务内timer自唤醒，事件不能绕过cooldown。为防full失败的保守cleanup反复撤销慢库存，库存needed/active期间暂缓启动新的full，state仍可执行；每个已在途旧worker至多再撤一轮扫描，最多4个，退出后不因同一失败无限重启来饿死后续扫描。scan完成才重新admit full；库存无法完成时完整历史请求也保持未就绪，不绕过容量或来源门禁。
+- 原生断流重连前验证固定endpoint/原PID/2.2.5版本，并读取至多8个accepted creation anchors；已有导入事实时须至少一个匹配且无冲突。鉴权/网络失败退避重试，不能当空源；PID/版本/anchor冲突或历史完整但空锚点的歧义来源进入quarantine、撤原票并drain，不静默重绑。该bundle不自动重发现registration/轮换凭据/换新进程；需要显式stop/重新attach及既有来源确认流程。旧bundle quarantine只能CAS fence自身原source，不伤后来source。
+- stop先fence身份再drain自己的订阅/库存/pool，最后关闭借入client；取消调用者不disown清理，重复stop/close复用原cleanup，foreign loop先拒绝零修改。所有失效/清理只操作捕获的original依赖，不能关闭检测到的foreign替代对象。eager task factory下worker和cleanup首个sleep(0)先完成登记，防native/Host同步回调重入产生orphan；旧ready返回/收割还须拒绝已登记继任task。
+- 已完成专项：state/pool/owner/window/SSE/inventory六模块650 passed，新增整体runtime/恢复36项通过，attach/RPC回归48项通过；组合有重叠不累加。首轮整体测试误把state投影必需的inbox读当history，已修断言，不改生产五REST合同。独立审阅复现并推动修复了admission后无timer、前4失败项饥饿、state队列越界、RPC轮询重启full、eager重入orphan、foreign cleanup和失败full反复撤库存；对应正式回归已纳入。
+- 稳定主扩大回归Connector全部OpenCode+13相邻模块及RPC共2641 passed，Server15模块538 passed，无skip；独立49模块2661 passed、Server三桥接15 passed无skip，原eager攻击序列与旧full影响首轮库存后第二轮必收敛的真实组件探针复验通过。最后类型标注/格式化后attach/接线/RPC四模块84 passed；14个Python文件Ruff check/format、限定diff和两文档完整独立审阅通过，正式APPROVE，无剩余阻断。重叠组合不累加。未启动真实OpenCode、调用模型、push或部署，本阶段不把无jitter的内部退避或静止收敛当作总体实时性能验收。
+- 本单元单独本地提交后继续实时增量设计与实现：需要固定2.2.5消息/part事件及更新stamp证据、有界合并、稳定ID/顺序与ACK重试、结束/删除/压缩和未知事件的校准降级，不缩窄现有fence来冒充闭环。默认Provider仍关闭，整体P2c-3未完成，D4原生测试仍待另行授权。

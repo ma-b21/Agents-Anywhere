@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+from collections import Counter
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from test_notice_delivery import receipt
+from test_opencode_client import fixture
+from test_opencode_history_sync import message, page
+from test_opencode_identity import TARGET, admitted
+from test_opencode_live_subscription import CONNECTED, ControlledStream, event, frame
+from test_opencode_provider import ENDPOINT, confirm_runtime
+
+from connector.core.json_kv import JsonKeyValueStore
+from connector.runtime_protocol import RuntimeInstanceSpec
+from connector.runtime_protocol.errors import RuntimeInvalidRequestError
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
+from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
+from connector.runtimes.opencode.calibration_pool import OpenCodeCalibrationCapacity
+from connector.runtimes.opencode.client import OpenCodeClient
+from connector.runtimes.opencode.endpoint import OpenCodeEndpoint
+from connector.runtimes.opencode.identity import SourceIdentityError
+from connector.runtimes.opencode.read_sync import ReadOnlySync
+from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
+from connector.server.runtime_host import ConnectorRuntimeHost
+
+
+async def until(predicate):
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(0.001)
+
+
+def native(native_id):
+    row = fixture("session.failed")["response"]["json"]["data"]
+    row["id"] = native_id
+    return row
+
+
+async def setup(tmp_path, *, count=2, runtime=False):
+    s = SimpleNamespace(
+        natives=[f"ses_{i}" for i in range(count)],
+        streams=[],
+        reads=[],
+        sent=[],
+        counts=Counter(),
+        hook=None,
+        reject=None,
+        pid=TARGET.connection_generation[1],
+        version="2.2.5",
+        status={},
+        release=asyncio.Event(),
+    )
+    kv = JsonKeyValueStore(tmp_path / "sync-kv.json")
+    s.kv = kv
+
+    async def mark(value):
+        if s.hook:
+            await s.hook(value)
+
+    async def handle(request):
+        assert request.method == "GET" and not await request.aread()
+        path = request.url.path
+        s.reads.append(path)
+        s.counts[path] += 1
+        await mark(("read", path))
+        if path == "/api/info":
+            return httpx.Response(200, json={"version": s.version, "pid": s.pid})
+        if path == "/api/event":
+            stream = ControlledStream()
+            s.streams.append(stream)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=stream
+            )
+        if path == "/api/session":
+            return httpx.Response(
+                200,
+                json={"data": [native(n) for n in s.natives], "cursor": {"next": None}},
+            )
+        if path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
+        pieces = path.removeprefix("/api/session/").split("/")
+        n = pieces[0]
+        kind = pieces[1] if len(pieces) > 1 else "detail"
+        if s.status.get(n):
+            return httpx.Response(s.status[n], json={})
+        if kind == "detail":
+            return httpx.Response(200, json={"data": native(n)})
+        if kind == "message":
+            return httpx.Response(200, json=page(message(), message("msg_two")))
+        assert kind in {"permission", "form", "inbox"}
+        return httpx.Response(200, json={"data": []})
+
+    async def strict(items):
+        s.sent.append(copy.deepcopy(items))
+        await mark(("strict", items[0]["method"]))
+        if s.reject is not None:
+            raise s.reject
+        return {"accepted": len(items), "rejected": []}
+
+    async def deliver(items):
+        await mark(("notice", items[0]["operation"]))
+        return receipt(items)["results"]
+
+    s.base = ConnectorRuntimeHost(
+        "conn_sync",
+        AsyncMock(),
+        AsyncMock(),
+        strict_ingest_notifications=strict,
+        notice_delivery=deliver,
+    )
+    s.base._runtime_kv = kv
+    s.host = RuntimeInstanceHost(
+        s.base, RuntimeInstanceSpec("rti_sync", "opencode", "Sync")
+    )
+    if runtime:
+        # Provider test helper rebinds config to rti_opencode.
+        s.host = replace(
+            s.host, instance=RuntimeInstanceSpec("rti_opencode", "opencode", "Sync")
+        )
+        s.runtime, _, s.clients = await confirm_runtime(
+            tmp_path, handle, values=ENDPOINT, host=s.host
+        )
+        await s.runtime.start()
+        s.sync = s.runtime._sync
+        s.client = s.runtime._client
+        s.identity, s.source = s.runtime._identity_store, s.runtime._verified
+    else:
+        s.identity, s.source, _ = await admitted(kv)
+        s.client = OpenCodeClient(
+            OpenCodeEndpoint(TARGET.connection_generation[2]),
+            transport=httpx.MockTransport(handle),
+        )
+        s.sync = ReadOnlySync(
+            client=s.client,
+            host=s.host,
+            identity=s.identity,
+            source=s.source,
+            runtime_id="rti_sync",
+        )
+    # Keep fault tests fast; these are private test-only lower retry settings.
+    s.sync._retry_min, s.sync._retry_max = 0.002, 0.02
+    return s
+
+
+async def connect(s):
+    s.sync.start()
+    await until(lambda: s.streams)
+    s.streams[-1].queue.put_nowait(frame(CONNECTED))
+    await until(lambda: s.sync._handshake)
+
+
+async def idle(s):
+    await until(
+        lambda: (
+            not s.sync._inventory_needed
+            and not s.sync._scan_task
+            and not s.sync._inflight
+            and not s.sync._state_pending
+            and not s.sync._full_pending
+        )
+    )
+
+
+async def close(s):
+    s.release.set()
+    if hasattr(s, "runtime"):
+        await s.runtime.stop()
+    else:
+        await s.sync.close()
+        assert not s.client._closed  # borrowed by sync, owned by runtime
+        await s.client.aclose()
+    assert all(t.done() for t in s.sync._tasks)
+    assert s.sync._pool.worker_count == 0 and not s.client._responses
+    assert s.sync._pool.owner_count == 0
+
+
+def test_handshake_gates_inventory_and_background_state_never_reads_history(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=12)
+        try:
+            s.sync.start()
+            await until(lambda: s.streams)
+            assert not s.sent and s.reads == ["/api/event"]
+            s.streams[0].queue.put_nowait(frame(CONNECTED))
+            await idle(s)
+            assert len(s.sync._known) == len(s.sync._revisions) == 12
+            assert not any(p.endswith("/message") for p in s.reads)
+            assert (
+                len(
+                    [
+                        i
+                        for batch in s.sent
+                        for i in batch
+                        if i["method"] == "session.state.updated"
+                    ]
+                )
+                == 12
+            )
+            assert s.sync._window.runtime_dirty and s.sync._window.dirty_sessions
+            assert s.sync._window.clean_proof_count == 0
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_full_demand_produces_detached_authority_and_polling_does_not_restart(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=1)
+        entered = asyncio.Event()
+
+        async def hook(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hook
+            assert s.sync.state("ses_0") is None
+            await until(entered.is_set)
+            version = s.sync._full_pending["ses_0"]
+            for _ in range(50):
+                assert s.sync.state("ses_0") is None
+                with pytest.raises(NoticeSnapshotNotReady):
+                    s.sync.snapshot("ses_0")
+            assert s.sync._full_pending["ses_0"] == version
+            s.release.set()
+            await idle(s)
+            value = s.sync.state("ses_0")
+            assert value is not None
+            value.metadata["synthetic"] = True
+            assert "synthetic" not in s.sync.state("ses_0").metadata
+            snapshot = s.sync.snapshot("ses_0")
+            snapshot["scope"]["sessionId"] = "bad"
+            assert s.sync.snapshot("ses_0")["scope"]["sessionId"] != "bad"
+            assert (
+                s.counts["/api/session/ses_0/message"] == 2
+            )  # two-pass history, one full
+            assert not s.sync._full_pending
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_long_full_history_does_not_block_other_sidebar_state(tmp_path):
+    async def run():
+        s = await setup(tmp_path)
+        entered = asyncio.Event()
+
+        async def hook(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hook
+            s.sync.request("ses_0")
+            await until(entered.is_set)
+            before = len(s.sent)
+            s.streams[-1].queue.put_nowait(frame(event(hint="ses_1")))
+            aa = s.identity.session_id(s.source, "ses_1")
+            await until(
+                lambda: any(
+                    i["method"] == "session.state.updated"
+                    and i["params"]["sessionId"] == aa
+                    for batch in s.sent[before:]
+                    for i in batch
+                )
+            )
+            assert not s.release.is_set()
+            assert s.sync._pool.worker_count <= 4
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_mismatched_aa_native_and_unknown_mapping_do_zero_native_io(tmp_path):
+    async def run():
+        s = await setup(tmp_path)
+        try:
+            for wrong in ("opencode-wrong", s.identity.session_id(s.source, "ses_1")):
+                with pytest.raises(RuntimeInvalidRequestError):
+                    s.sync.resolve(wrong, "ses_0")
+            with pytest.raises(NoticeSnapshotNotReady):
+                s.sync.resolve(s.identity.session_id(s.source, "ses_0"), None)
+            assert not s.reads and not s.sync._pool.owner_count
+            assert (
+                s.sync.resolve(s.identity.session_id(s.source, "ses_0"), "ses_0")
+                == "ses_0"
+            )
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_admission_failure_retries_without_another_event(tmp_path, monkeypatch):
+    async def run():
+        s = await setup(tmp_path, count=0)
+        original = s.sync._pool.submit
+        attempts = 0
+
+        def submit(n):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OpenCodeCalibrationCapacity()
+            return original(n)
+
+        monkeypatch.setattr(s.sync._pool, "submit", submit)
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_extra")
+            await until(lambda: attempts >= 2)
+            await idle(s)
+            assert s.sync.state("ses_extra") is not None
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_404_full_requests_rotate_and_do_not_starve_state_or_remaining_full(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=6)
+        try:
+            await connect(s)
+            await idle(s)
+            s.status.update({f"ses_{i}": 404 for i in range(4)})
+            for n in s.natives:
+                s.sync.request(n)
+            await idle(s)
+            assert s.counts["/api/session/ses_4/message"] == 2
+            assert s.counts["/api/session/ses_5/message"] == 2
+            assert not s.sync._full_pending
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_event_fence_automatically_rebuilds_watched_full_cache(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=1)
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_0")
+            await idle(s)
+            assert s.sync.state("ses_0") is not None
+            s.streams[-1].queue.put_nowait(frame(event(hint="ses_0")))
+            await until(lambda: s.counts["/api/session/ses_0/message"] >= 4)
+            await idle(s)
+            assert s.sync.state("ses_0") is not None
+            assert s.sync._window.buffered_events == 0
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=1, runtime=True)
+        try:
+            assert s.runtime.sync_mode == "events" and s.sync is not None
+            await connect(s)
+            await idle(s)
+            aa = s.identity.session_id(s.source, "ses_0")
+            assert await s.runtime.get_session_state(aa) is None
+            await idle(s)
+            assert await s.runtime.get_session_state(aa, "ses_0") is not None
+            assert (await s.runtime.get_session_notice_snapshot(aa))["scope"][
+                "sessionId"
+            ] == aa
+            caps = await s.runtime.get_runtime_capabilities()
+            assert not caps.metadata["synchronizationReady"] and caps.capabilities == ()
+            with pytest.raises(RuntimeInvalidRequestError):
+                await s.runtime.resynchronize(None, "ses_0")
+            await s.runtime.resynchronize(aa, "ses_0")
+            await idle(s)
+        finally:
+            await close(s)
+        assert s.runtime._client is s.runtime._sync is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("conflict", ["pid", "version", "anchor", "empty"])
+def test_reconnect_quarantines_ambiguous_or_changed_source_and_drains(
+    tmp_path, conflict
+):
+    async def run():
+        s = await setup(tmp_path, count=0 if conflict == "empty" else 1)
+        try:
+            await connect(s)
+            await idle(s)
+            if conflict == "pid":
+                s.pid += 1
+            elif conflict == "version":
+                s.version = "2.2.6"
+            elif conflict == "anchor":
+                s.status["ses_0"] = 404
+            s.streams[0].queue.put_nowait(None)
+            await until(lambda: s.sync._terminal and s.sync._pool._closed)
+            assert len(s.streams) == 1
+            assert s.sync._pool.worker_count == 0
+            with pytest.raises((SourceIdentityError, OpenCodeCalibrationChanged)):
+                s.sync.resolve("bad", "ses_0")
+        finally:
+            await close(s)
+
+    asyncio.run(run())

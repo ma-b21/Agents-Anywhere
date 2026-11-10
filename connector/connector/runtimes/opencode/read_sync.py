@@ -1,0 +1,587 @@
+"""Internal, bounded event-driven read wiring; not the live incremental adapter."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+
+from connector.runtime_protocol.errors import RuntimeInvalidRequestError
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
+from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
+from connector.runtimes.opencode.calibration_pool import CalibrationPool
+from connector.runtimes.opencode.client import OpenCodeClient
+from connector.runtimes.opencode.discovery import probe_service
+from connector.runtimes.opencode.errors import OpenCodeHTTPError
+from connector.runtimes.opencode.identity import SourceIdentityError
+from connector.runtimes.opencode.inventory_sync import InventoryReconciler
+from connector.runtimes.opencode.live_subscription import LiveEventSubscriber
+from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
+from connector.runtimes.opencode.sessions import parse_native_session
+from connector.runtimes.opencode.timeline_index import TimelineIndex
+from connector.runtimes.opencode.window import LiveEventWindow
+
+
+def _observe(task):
+    if not task.cancelled():
+        task.exception()
+
+
+def _cancel(task):
+    if task is not None and not task.done() and not task.cancelling():
+        task.cancel()
+
+
+class ReadOnlySync:
+    """Two resident loops, one inventory worker, at most four pool workers.
+
+    Callbacks only coalesce bounded work and wake. No per-event task or full
+    history read for unopened inventory sessions. All-event fences are retained:
+    this internal implementation converges after quiescence, not live streaming.
+    The runtime owns and eventually closes the borrowed native client.
+    """
+
+    def __init__(self, *, client, host, identity, source, runtime_id):
+        self._loop = asyncio.get_running_loop()
+        if not isinstance(host, RuntimeInstanceHost):
+            raise TypeError("OpenCode read wiring requires its scoped Host")
+        self._client, self._host = client, host
+        self._identity, self._source = identity, source
+        self._runtime_id = runtime_id
+        self._target = identity._verified_target
+        self._window = LiveEventWindow()
+        self._publication_lock = asyncio.Lock()
+        self._index = TimelineIndex(
+            host.runtime_kv,
+            identity,
+            host.runtime_kv.path.parent / "opencode-timeline.sqlite",
+        )
+        self._index.initialize(source)
+        self._pool = CalibrationPool(
+            client=client,
+            index=self._index,
+            host=host,
+            identity=identity,
+            source=source,
+            window=self._window,
+            runtime_id=runtime_id,
+            history_lock=asyncio.Lock(),
+            publication_lock=self._publication_lock,
+        )
+        self._inventory = InventoryReconciler(
+            client=client,
+            host=host,
+            identity=identity,
+            source=source,
+            window=self._window,
+            runtime_id=runtime_id,
+            inventory_lock=asyncio.Lock(),
+            publication_lock=self._publication_lock,
+        )
+        self._subscriber = LiveEventSubscriber(
+            client=client,
+            identity=identity,
+            source=source,
+            window=self._window,
+            subscription_lock=asyncio.Lock(),
+            notify=self._notify,
+        )
+        self._originals = (
+            client,
+            host,
+            identity,
+            source,
+            self._window,
+            self._index,
+            self._pool,
+            self._inventory,
+            self._subscriber,
+            self._publication_lock,
+        )
+        self._kv = host.runtime_kv
+        self._scope = self._host_scope()
+        self._wake = asyncio.Event()
+        self._tasks = ()
+        self._cleanup_task = None
+        self._scan_task = None
+        self._inflight = {}
+        self._known = {}
+        self._revisions = {}
+        self._watched = OrderedDict()
+        self._full_pending = OrderedDict()
+        self._state_pending = OrderedDict()
+        self._version = 0
+        self._inventory_version = 0
+        self._inventory_needed = True
+        self._reset_version = 0
+        self._reset_needed = False
+        self._handshake = False
+        self._closed = False
+        self._terminal = False
+        self._epoch = self._window.epoch
+        self._next_kind = "full"
+        self._retry_at = 0.0
+        self._failures = 0
+        self._retry_min, self._retry_max = 1.0, 30.0
+        self._check()
+
+    def _host_scope(self):
+        host = self._host
+        return (
+            host.connector_id,
+            host.instance.runtime_type,
+            host.instance.runtime_id,
+            host.source_key,
+            host.session_namespace,
+        )
+
+    def _check_loop(self):
+        if asyncio.get_running_loop() is not self._loop:
+            raise OpenCodeCalibrationChanged()
+
+    def _check(self):
+        self._check_loop()
+        if (
+            self._closed
+            or self._terminal
+            or any(
+                current is not original
+                for current, original in zip(
+                    (
+                        self._client,
+                        self._host,
+                        self._identity,
+                        self._source,
+                        self._window,
+                        self._index,
+                        self._pool,
+                        self._inventory,
+                        self._subscriber,
+                        self._publication_lock,
+                    ),
+                    self._originals,
+                    strict=True,
+                )
+            )
+        ):
+            raise OpenCodeCalibrationChanged()
+        self._identity.assert_current(self._source)
+        if (
+            self._identity._verified_target is not self._target
+            or self._host_scope() != self._scope
+            or self._host.runtime_kv is not self._kv
+        ):
+            raise OpenCodeCalibrationChanged()
+        self._pool._check_scope()
+        self._inventory._check_scope()
+        self._subscriber._check()
+
+    def start(self):
+        self._check()
+        if self._tasks:
+            return
+        self._tasks = (
+            asyncio.create_task(self._subscribe()),
+            asyncio.create_task(self._recover()),
+        )
+        for task in self._tasks:
+            task.add_done_callback(_observe)
+
+    def _dirty_inventory(self):
+        self._inventory_needed = True
+        self._inventory_version += 1
+
+    def _queue_all(self):
+        # ONLY accepted inventory IDs enter the state queue (at most 1024).
+        self._state_pending = OrderedDict(
+            (native, self._version) for native in self._revisions
+        )
+        for native in self._watched:
+            self._full_pending[native] = self._version
+
+    def _notify(self, kind, native_id=None):
+        self._check_loop()
+        if self._closed or self._terminal:
+            return
+        try:
+            self._check()
+        except (SourceIdentityError, OpenCodeCalibrationChanged):
+            self._quarantine()
+            return
+        self._version += 1
+        self._dirty_inventory()
+        epoch_changed = self._epoch != self._window.epoch
+        self._epoch = self._window.epoch
+        if kind in {"connected", "closed"}:
+            self._handshake = kind == "connected"
+        if kind in {"connected", "closed"} or epoch_changed:
+            self._reset_version += 1
+            self._reset_needed = True
+            self._queue_all()
+        elif native_id is None:
+            self._queue_all()
+        else:
+            # Unknown hints request inventory, never arbitrary detail/history.
+            if native_id in self._revisions:
+                self._state_pending[native_id] = self._version
+            if native_id in self._watched:
+                self._full_pending[native_id] = self._version
+        # This stage is invalidation-only, not an incremental reducer. append()
+        # already fenced capabilities; do not retain unused event payloads.
+        while self._window.pop() is not None:
+            pass
+        self._wake.set()
+
+    def resolve(self, session_id, native_id):
+        self._check()
+        if native_id is None:
+            native_id = self._known.get(session_id)
+            if native_id is None:
+                self._dirty_inventory()
+                self._wake.set()
+                raise NoticeSnapshotNotReady("OpenCode session mapping is not ready")
+        OpenCodeClient._session_path(native_id)
+        if self._identity.session_id(self._source, native_id) != session_id:
+            raise RuntimeInvalidRequestError(
+                "OpenCode session does not match its native binding"
+            )
+        return native_id
+
+    def request(self, native_id=None):
+        self._check()
+        if native_id is None:
+            self._version += 1
+            self._window.require_runtime_reconcile()
+            self._epoch = self._window.epoch
+            self._inventory.invalidate()
+            self._reset_version += 1
+            self._reset_needed = True
+            self._dirty_inventory()
+            self._queue_all()
+        else:
+            OpenCodeClient._session_path(native_id)
+            self._watched[native_id] = None
+            self._watched.move_to_end(native_id)
+            if len(self._watched) > 32:
+                old, _ = self._watched.popitem(last=False)
+                self._full_pending.pop(old, None)
+            # Polling misses coalesce the same demand, not a new dirty version.
+            self._full_pending.setdefault(native_id, self._version)
+        self._wake.set()
+
+    def state(self, native_id):
+        self._check()
+        try:
+            return self._pool.state_snapshot(native_id)
+        except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+            self._check()  # Cache/proof miss only; never swallow scope failure.
+            self.request(native_id)
+            return None
+
+    def snapshot(self, native_id):
+        self._check()
+        try:
+            return self._pool.snapshot(native_id)
+        except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+            self._check()
+            self.request(native_id)
+        raise NoticeSnapshotNotReady("OpenCode notice snapshot is not ready")
+
+    def _backoff(self):
+        self._failures = min(self._failures + 1, 10)
+        self._retry_at = max(
+            self._retry_at,
+            self._loop.time()
+            + min(self._retry_max, self._retry_min * 2 ** (self._failures - 1)),
+        )
+
+    async def _verify_reconnect(self):
+        """Do not blindly trust the old endpoint after an SSE disconnect.
+
+        Reuse only the same process/version and at least one matching accepted
+        anchor if any imported facts exist. Ambiguous empty sources require a
+        fresh explicit attach/continuity confirmation, not silent rebinding.
+        """
+        self._check()
+        probe = await probe_service(self._client)
+        self._check()
+        target = self._target.connection_generation
+        if not probe.compatible or (probe.pid, probe.version) != (target[1], target[3]):
+            raise SourceIdentityError()
+        anchors = tuple(dict(row) for row in self._identity._state["anchors"])
+        if not anchors:
+            if self._identity._state["inventoryAcked"]:
+                raise SourceIdentityError()
+            return
+        matched = False
+        for anchor in anchors:
+            # 404 may mean a deleted anchor, not continuity. Other HTTP errors
+            # are transient and do not convert to an empty native inventory.
+            missing = False
+            try:
+                response = await self._client.session_detail(anchor["id"])
+            except OpenCodeHTTPError as exc:
+                if exc.status_code != 404:
+                    raise
+                missing = True
+            self._check()
+            if missing:
+                continue
+            if not isinstance(response, dict) or response.keys() != {"data"}:
+                raise SourceIdentityError()
+            observed = parse_native_session(response["data"], expected_id=anchor["id"])
+            if observed.stamp.created != anchor["created"]:
+                raise SourceIdentityError()
+            matched = True
+        if not matched:
+            raise SourceIdentityError()
+
+    def _quarantine(self):
+        self._terminal = True
+        # An old bundle must not fence a subsequently attached source.
+        identity, source, window = self._originals[2:5]
+        if identity._verified is source:
+            identity.fence()
+        window.require_runtime_reconcile()
+        self._originals[7].invalidate()
+        self._wake.set()
+
+    async def _subscribe(self):
+        await asyncio.sleep(0)  # Ownership registration under eager factories.
+        delay = self._retry_min
+        first = True
+        while not self._closed and not self._terminal:
+            try:
+                self._check()
+                if not first:
+                    await self._verify_reconnect()
+                first = False
+                await self._subscriber.run()
+            except (SourceIdentityError, OpenCodeCalibrationChanged):
+                self._quarantine()
+                return
+            except Exception:  # noqa: BLE001, S110 -- never log source/transport secrets
+                pass
+            if not self._closed and not self._terminal:
+                await asyncio.sleep(delay)
+                delay = min(self._retry_max, delay * 2)
+
+    def _watch_task(self, task):
+        def done(completed):
+            _observe(completed)
+            self._wake.set()
+
+        task.add_done_callback(done)
+
+    def _reap(self):
+        self._check()
+        failed = False
+        completed = False
+        task = self._scan_task
+        if task is not None and task.done():
+            completed = True
+            self._scan_task = None
+            if task.cancelled() or task.exception() is not None:
+                failed = True
+            else:
+                result, version = task.result()
+                if not self._window.is_current(result.ticket):
+                    failed = True
+                else:
+                    self._known = {aa: native for native, aa, _ in result.references}
+                    revisions = {
+                        native: revision for native, _, revision in result.references
+                    }
+                    self._state_pending = OrderedDict(
+                        (native, value)
+                        for native, value in self._state_pending.items()
+                        if native in revisions
+                    )
+                    for native, revision in revisions.items():
+                        if self._revisions.get(native) != revision:
+                            self._state_pending[native] = self._version
+                    self._revisions = revisions
+                    if self._inventory_version == version:
+                        self._inventory_needed = False
+        for native, (task, version, kind) in tuple(self._inflight.items()):
+            if not task.done():
+                continue
+            completed = True
+            self._inflight.pop(native)
+            pending = self._full_pending if kind == "full" else self._state_pending
+            error = None if task.cancelled() else task.exception()
+            ready = not task.cancelled() and error is None
+            if ready and kind == "full":
+                result, attempt = task.result()
+                ready = result.ready
+                if ready:
+                    entry = self._pool._entries.get(native)
+                    if entry is None or (
+                        entry.task is not None and entry.task is not task
+                    ):
+                        ready = False
+                    else:
+                        try:
+                            entry.owner._check_attempt(attempt, sealed=True)
+                        except OpenCodeCalibrationChanged:
+                            ready = False
+            if ready:
+                if pending.get(native) == version:
+                    pending.pop(native)
+                if (
+                    kind == "full"
+                    and self._state_pending.get(native, version + 1) <= version
+                ):
+                    self._state_pending.pop(native)
+            elif isinstance(error, OpenCodeHTTPError) and error.status_code == 404:
+                # Missing sessions retry only after a new event/read, never
+                # monopolize every admission cycle forever.
+                if pending.get(native) == version:
+                    pending.pop(native)
+                self._dirty_inventory()
+                failed = True
+            else:
+                if native in pending:
+                    pending.move_to_end(native)
+                failed = True
+        if failed:
+            self._backoff()
+        elif completed:
+            self._failures = 0
+
+    async def _scan(self, version):
+        await asyncio.sleep(0)
+        result = await self._inventory.reconcile()
+        return result, version
+
+    async def _reset(self, *, terminal=False):
+        version = self._reset_version
+        self._originals[7].invalidate()
+        _cancel(self._scan_task)
+        if self._scan_task is not None:
+            await asyncio.gather(self._scan_task, return_exceptions=True)
+            self._scan_task = None
+        if terminal:
+            await self._originals[6].close()
+        else:
+            await self._originals[6].reset()
+        self._inflight.clear()
+        if version == self._reset_version:
+            self._reset_needed = False
+
+    def _schedule(self):
+        if self._inventory_needed and self._scan_task is None:
+            self._scan_task = asyncio.create_task(self._scan(self._inventory_version))
+            self._watch_task(self._scan_task)
+        attempts = 0
+        while len(self._inflight) < 4 and attempts < 8:
+            # Alternate full/state classes. Rotate failures so no four broken
+            # sessions can starve the remaining sessions or sidebar updates.
+            kind = self._next_kind
+            # A failed full owner revokes inventory as part of its conservative
+            # cleanup. Finish a needed scan BEFORE admitting new full work, so
+            # a permanently bad full cannot keep locally revoking every scan.
+            # Existing full workers may overlap one scan; they are bounded and
+            # requeued only after a stable scan. State-only never revokes it.
+            full_allowed = not self._inventory_needed and self._scan_task is None
+            queues = {
+                "full": self._full_pending if full_allowed else {},
+                "state": self._state_pending,
+            }
+            candidate = next(
+                (native for native in queues[kind] if native not in self._inflight),
+                None,
+            )
+            if candidate is None:
+                kind = "state" if kind == "full" else "full"
+                candidate = next(
+                    (native for native in queues[kind] if native not in self._inflight),
+                    None,
+                )
+            if candidate is None:
+                return
+            self._next_kind = "state" if kind == "full" else "full"
+            pending = queues[kind]
+            version = pending[candidate]
+            pending.move_to_end(candidate)
+            attempts += 1
+            try:
+                task = (
+                    self._pool.submit(candidate)
+                    if kind == "full"
+                    else self._pool.submit_state(candidate)
+                )
+                if task is None:
+                    self._pool.state_snapshot(candidate)
+                    pending.pop(candidate)
+                else:
+                    self._inflight[candidate] = (task, version, kind)
+                    self._watch_task(task)
+            except Exception:  # noqa: BLE001 -- even admission errors cool down
+                self._check()
+                self._backoff()
+                return
+
+    async def _recover(self):
+        await asyncio.sleep(0)
+        while not self._closed:
+            self._wake.clear()
+            try:
+                if self._terminal:
+                    _cancel(self._tasks[0])
+                    await self._reset(terminal=True)
+                    return
+                self._check()
+                self._reap()
+                if self._reset_needed:
+                    await self._reset()
+                    # A newer reset may have arrived while old work drained.
+                    continue
+                if self._handshake and self._window.connected:
+                    remaining = self._retry_at - self._loop.time()
+                    if remaining <= 0:
+                        self._schedule()
+            except (SourceIdentityError, OpenCodeCalibrationChanged):
+                self._quarantine()
+                continue
+            except Exception:  # noqa: BLE001 -- deterministic errors must cool down too
+                self._backoff()
+            if self._closed:
+                return
+            pending = (
+                self._inventory_needed or self._full_pending or self._state_pending
+            )
+            if pending and self._handshake and self._window.connected:
+                # One owned coroutine/timer. Failed admission retries without
+                # external wake; event storms cannot bypass the cooldown.
+                timeout = max(self._retry_min, self._retry_at - self._loop.time())
+                try:
+                    async with asyncio.timeout(timeout):
+                        await self._wake.wait()
+                except TimeoutError:
+                    pass
+            else:
+                await self._wake.wait()
+
+    async def close(self):
+        self._check_loop()
+        if self._cleanup_task is None:
+            self._closed = True
+            self._originals[4].require_runtime_reconcile()
+            self._originals[7].invalidate()
+            for task in (*self._tasks, self._scan_task):
+                _cancel(task)
+            self._cleanup_task = asyncio.create_task(self._drain())
+            self._cleanup_task.add_done_callback(_observe)
+        await asyncio.shield(self._cleanup_task)
+
+    async def _drain(self):
+        await asyncio.sleep(0)  # Register ownership even under eager task factories.
+        tasks = [task for task in (*self._tasks, self._scan_task) if task is not None]
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._originals[6].close()
+        self._inflight.clear()
+        self._known.clear()
+        self._revisions.clear()
+        self._full_pending.clear()
+        self._state_pending.clear()
+        self._watched.clear()

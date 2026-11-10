@@ -6,6 +6,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 
+from connector.runtime_protocol import SessionState
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
 from connector.runtime_protocol.notice_snapshot_contract import (
@@ -27,6 +28,7 @@ from connector.runtimes.opencode.timeline_index import LayoutCommit, OpenCodeInd
 from connector.runtimes.opencode.window import WindowTicket
 
 MAX_CACHED_SNAPSHOT_BYTES = 1024 * 1024
+MAX_CACHED_STATE_BYTES = 32 * 1024
 _KNOWN_ERRORS = (
     *_SAFE_ERRORS,
     OpenCodeCheckpointError,
@@ -107,6 +109,7 @@ class SessionCalibrationOwner:
         self._snapshot_bytes = snapshot_bytes
         self._generation = 0
         self._attempt = self._proof = self._layout = self._snapshot = None
+        self._state_snapshot = None
         self._meta = SessionReconciler(
             client=client,
             host=host,
@@ -209,6 +212,7 @@ class SessionCalibrationOwner:
         if attempt is not None and self._attempt is attempt:
             token = self._proof if self._proof is not None else attempt.ticket
             self._attempt = self._proof = self._layout = self._snapshot = None
+            self._state_snapshot = None
             self._originals[-1].invalidate_session(token)
             self._notices.invalidate()
 
@@ -234,11 +238,19 @@ class SessionCalibrationOwner:
         proof = self._proof
         self._generation += 1
         self._attempt = self._proof = self._layout = self._snapshot = None
+        self._state_snapshot = None
         if proof is not None:
             self._originals[-1].release_session_proof(proof)
         self._notices.invalidate()
 
     def _freeze(self, value):
+        frozen = self._freeze_json(value, self._snapshot_bytes)
+        if frozen is not None:
+            validate_notice_snapshot(value)
+        return frozen
+
+    @staticmethod
+    def _freeze_json(value, limit):
         encoded = bytearray()
         for chunk in json.JSONEncoder(
             ensure_ascii=False,
@@ -246,14 +258,65 @@ class SessionCalibrationOwner:
             separators=(",", ":"),
             sort_keys=True,
         ).iterencode(value):
-            if len(chunk) > self._snapshot_bytes:
+            if len(chunk) > limit:
                 return None
             raw = chunk.encode("utf-8")
-            if len(encoded) + len(raw) > self._snapshot_bytes:
+            if len(encoded) + len(raw) > limit:
                 return None
             encoded.extend(raw)
-        validate_notice_snapshot(value)
         return bytes(encoded)
+
+    async def publish_state(self) -> None:
+        """Strict meta/source/state ACK only; never history/notice authority.
+
+        The same session lock excludes full calibration. Admission is the pool's
+        job. Releasing this active ticket does not clean dirty state or revoke
+        inventory: a scheduler must track state work separately from full dirty.
+        """
+        generation = self._generation
+        async with self._session_lock:
+            if generation != self._generation:
+                raise OpenCodeCalibrationChanged()
+            self._check_scope()
+            # Starting a light read may forget a former full cache, but it is
+            # not itself a native change. Do not invalidate unrelated inventory.
+            if self._attempt is not None:
+                if self._proof is None:
+                    raise OpenCodeCalibrationChanged()
+                self._originals[-1].release_session_proof(self._proof)
+                self._attempt = self._proof = self._layout = self._snapshot = None
+                self._state_snapshot = None
+                self._notices.invalidate()
+            attempt = _Attempt(self._window.begin_session(self._native_session_id))
+            self._attempt = attempt
+            failed = False
+            try:
+                self._check_attempt(attempt)
+                meta = await self._meta.reconcile(
+                    self._native_session_id,
+                    ticket=attempt.ticket,
+                    guard=lambda: self._check_attempt(attempt),
+                )
+                self._check_attempt(attempt)
+                if (
+                    meta.meta.session_id != self._session_id
+                    or meta.state.session_id != self._session_id
+                    or meta.ticket is not attempt.ticket
+                ):
+                    raise OpenCodeCalibrationChanged()
+                if not meta.projections_acknowledged:
+                    raise OpenCodeProjectionUnavailable()
+            except _KNOWN_ERRORS:
+                raise
+            except Exception:  # noqa: BLE001 -- no raw Host/local context escapes
+                failed = True
+            finally:
+                self._originals[-1].release_session_ticket(attempt.ticket)
+                if self._attempt is attempt:
+                    self._attempt = self._proof = self._layout = self._snapshot = None
+                    self._state_snapshot = None
+            if failed:
+                raise OpenCodeProjectionUnavailable()
 
     async def reconcile(self) -> SessionCalibrationResult:
         generation = self._generation
@@ -368,6 +431,30 @@ class SessionCalibrationOwner:
         frozen = self._freeze(snapshot)
         if frozen is None:
             return result("snapshot_capacity")
+        state = meta.state
+        if (
+            not isinstance(state, SessionState)
+            or state.runtime != "opencode"
+            or state.runtime_id != self._runtime_id
+            or state.external_session_id != self._native_session_id
+        ):
+            raise OpenCodeCalibrationChanged()
+        frozen_state = self._freeze_json(
+            {
+                "session_id": state.session_id,
+                "external_session_id": state.external_session_id,
+                "runtime": state.runtime,
+                "runtime_id": state.runtime_id,
+                "status": state.status,
+                "status_reason": state.status_reason,
+                "error": state.error,
+                "selections": dict(state.selections),
+                "metadata": dict(state.metadata),
+            },
+            MAX_CACHED_STATE_BYTES,
+        )
+        if frozen_state is None:
+            return result("state_snapshot_capacity")
         self._check_attempt(attempt)
         proof = self._window.seal_session(attempt.ticket)
         if proof is None:
@@ -375,7 +462,28 @@ class SessionCalibrationOwner:
         self._proof = proof
         self._check_attempt(attempt, sealed=True)
         self._snapshot = frozen
+        self._state_snapshot = frozen_state
         return result(None)
+
+    def state_snapshot(self) -> SessionState:
+        """Detached full-read state, authorized only by its original sealed proof."""
+        attempt = self._attempt
+        if self._state_snapshot is None:
+            raise NoticeSnapshotNotReady("Session state snapshot is not ready")
+        failed = False
+        try:
+            self._check_attempt(attempt, sealed=True)
+            value = SessionState(**json.loads(self._state_snapshot))
+            self._check_attempt(attempt, sealed=True)
+            return value
+        except _KNOWN_ERRORS:
+            self._discard(attempt)
+            raise
+        except Exception:  # noqa: BLE001 -- no local storage diagnostics
+            failed = True
+        if failed:
+            self._discard(attempt)
+            raise OpenCodeCalibrationChanged()
 
     def snapshot(self) -> dict:
         """Detached cache authorized by the original proof, never a fresh ticket."""

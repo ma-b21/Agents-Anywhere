@@ -67,8 +67,13 @@ async def sync_session_snapshot(
     parsed = SessionReadParams.parse(params)
     if runtime.sync_mode == "events":
         await runtime.resynchronize(parsed.session_id, parsed.external_session_id)
-        return {"sessionId": parsed.session_id, "externalSessionId": parsed.external_session_id,
-                "items": 0, "complete": False, "pending": True}
+        return {
+            "sessionId": parsed.session_id,
+            "externalSessionId": parsed.external_session_id,
+            "items": 0,
+            "complete": False,
+            "pending": True,
+        }
     started_at = time.monotonic()
     snapshot = await runtime.get_session_snapshot(
         parsed.session_id,
@@ -133,16 +138,19 @@ async def read_session_state(
     )
     if state is None:
         return {"state": None}
-    await host.session_state_update(
-        session_id=state.session_id,
-        runtime=state.runtime,
-        external_session_id=state.external_session_id,
-        status=state.status,
-        selections=state.selections,
-        status_reason=state.status_reason,
-        error=state.error,
-        metadata=state.metadata,
-    )
+    # Event runtimes publish through their own fenced/acknowledged lifecycle.
+    # A legacy resend here can overtake that stream and bypass strict receipts.
+    if runtime.sync_mode != "events":
+        await host.session_state_update(
+            session_id=state.session_id,
+            runtime=state.runtime,
+            external_session_id=state.external_session_id,
+            status=state.status,
+            selections=state.selections,
+            status_reason=state.status_reason,
+            error=state.error,
+            metadata=state.metadata,
+        )
     return {"state": session_state_payload(state)}
 
 
@@ -163,7 +171,9 @@ async def read_session_notices(
     params: dict[str, Any],
 ) -> dict[str, Any]:
     parsed = SessionReadParams.parse(params)
-    snapshot = await runtime.get_session_notice_snapshot(parsed.session_id, parsed.external_session_id)
+    snapshot = await runtime.get_session_notice_snapshot(
+        parsed.session_id, parsed.external_session_id
+    )
     if snapshot is not None:
         validate_notice_snapshot(snapshot)
         if (
@@ -171,7 +181,9 @@ async def read_session_notices(
             or snapshot["scope"]["runtime"] != runtime.identity.runtime
             or snapshot["scope"]["runtimeId"] != runtime.identity.runtime_id
         ):
-            raise NoticeSnapshotError("Notice snapshot does not match requested session")
+            raise NoticeSnapshotError(
+                "Notice snapshot does not match requested session"
+            )
         return {"notices": snapshot["notices"], "noticeSnapshot": snapshot}
     notices = await runtime.get_session_notices(
         parsed.session_id,

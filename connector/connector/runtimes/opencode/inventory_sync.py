@@ -68,6 +68,8 @@ class InventoryReadResult:
     observed_sessions: int
     acknowledged_sessions: int
     complete_acknowledged: bool
+    # Minimal directory references, never raw native rows or full metadata.
+    references: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +334,7 @@ class InventoryReconciler:
         entries = complete["params"]["sessions"]
         complete_bytes = _encoded_size({"notifications": [complete]})
         seen_native, seen_aa = set(), set()
+        references = []
         pages_seen = acknowledged = 0
         terminal = False
         async with aclosing(
@@ -403,6 +406,9 @@ class InventoryReconciler:
                         native,
                     )
                     acknowledged += 1
+                    references.append(
+                        (native.native_id, meta.session_id, native.revision)
+                    )
                     await asyncio.sleep(0)
                     self._check(attempt)
                 terminal = page["cursor"].get("next") is None
@@ -421,4 +427,6 @@ class InventoryReconciler:
             self._source, guard=lambda: self._check(attempt)
         )
         self._check(attempt)
-        return InventoryReadResult(attempt.ticket, len(entries), acknowledged, True)
+        return InventoryReadResult(
+            attempt.ticket, len(entries), acknowledged, True, tuple(references)
+        )

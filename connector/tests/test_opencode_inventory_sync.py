@@ -28,6 +28,7 @@ from connector.runtimes.opencode.inventory_sync import (
     InventoryReconciler,
     OpenCodeInventoryCapacity,
 )
+from connector.runtimes.opencode.sessions import parse_native_session
 from connector.runtimes.opencode.window import LiveEventWindow
 from connector.server.runtime_host import ConnectorRuntimeHost
 
@@ -222,6 +223,7 @@ def test_real_rest_host_empty_inventory_ack_does_not_claim_runtime_ready():
             result = await s.sync.reconcile()
             assert result.observed_sessions == result.acknowledged_sessions == 0
             assert result.complete_acknowledged
+            assert result.references == ()
             assert methods(s) == [BEGIN, COMPLETE] and s.reads == [None]
             begin = s.sent[0][0]["params"]
             complete = s.sent[-1][0]["params"]
@@ -257,6 +259,14 @@ def test_multpage_all_types_archived_zero_children_preserved_without_extra_reads
             result = await s.sync.reconcile()
             assert result.observed_sessions == result.acknowledged_sessions == 2
             assert result.complete_acknowledged and s.window.is_current(result.ticket)
+            assert result.references == tuple(
+                (
+                    value["id"],
+                    s.identity.session_id(s.source, value["id"]),
+                    parse_native_session(value).revision,
+                )
+                for value in (first, second)
+            )
             assert s.reads == [None, "next-one"]
             assert methods(s) == [BEGIN, META, META, COMPLETE]
             entries = s.sent[-1][0]["params"]["sessions"]
@@ -1160,3 +1170,204 @@ def test_original_inventory_ticket_cas_does_not_modify_session_proof_or_replacem
         window.ticket_count,
     ) == before
     assert window.runtime_dirty
+
+
+def test_complete_references_are_minimal_immutable_and_detached_from_native_rows():
+    async def run():
+        row = native(title="private-reference-title", password=SECRET)
+        row["location"]["directory"] = "D:/private-reference-cwd"
+        row["metadata"] = {"private": SECRET}
+        s = await setup(pages={None: page(row)})
+        try:
+            result = await s.sync.reconcile()
+            expected = (
+                row["id"],
+                s.identity.session_id(s.source, row["id"]),
+                parse_native_session(row).revision,
+            )
+            assert result.references == (expected,)
+            assert (
+                type(result.references) is tuple and type(result.references[0]) is tuple
+            )
+            assert all(type(value) is str for value in result.references[0])
+            assert len(expected[2]) == 64
+            assert set(expected[2]) <= set("0123456789abcdef")
+            serialized = json.dumps(result.references, ensure_ascii=False)
+            assert "private-reference" not in serialized and SECRET not in serialized
+            assert s.reads == [None]
+            assert methods(s) == [BEGIN, META, COMPLETE]
+            row["id"] = "ses_after_return"
+            row["title"] = "changed"
+            row["location"]["directory"] = "changed"
+            row["time"]["updated"] += 1
+            assert result.references == (expected,)
+            with pytest.raises(TypeError):
+                result.references[0][0] = "ses_forged"
+            with pytest.raises(AttributeError):
+                result.references = ()
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "changed", ["updated", "title", "cwd", "agent", "archive", "unused"]
+)
+def test_repeated_inventory_references_version_projected_facts_not_raw_metadata(
+    changed,
+):
+    async def run():
+        original = native()
+        s = await setup(pages={None: page(original)})
+        try:
+            first = await s.sync.reconcile()
+            first_reference = first.references
+            altered = copy.deepcopy(original)
+            if changed == "updated":
+                altered["time"]["updated"] += 1
+            elif changed == "title":
+                altered["title"] = "changed title"
+            elif changed == "cwd":
+                altered["location"]["directory"] = "D:/changed-folder"
+            elif changed == "agent":
+                altered["agent"] = "changed-agent"
+            elif changed == "archive":
+                altered["time"]["archived"] = 0
+            else:
+                altered["password"] = SECRET
+                altered["metadata"] = {"private": SECRET}
+            s.pages[None] = page(altered)
+            second = await s.sync.reconcile()
+            assert not s.window.is_current(first.ticket)
+            assert s.window.is_current(second.ticket)
+            assert first.references == first_reference
+            assert first.references[0][:2] == second.references[0][:2]
+            assert (first.references[0][2] == second.references[0][2]) is (
+                changed == "unused"
+            )
+            assert second.references[0][2] == parse_native_session(altered).revision
+            assert s.reads == [None, None]
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+def test_references_do_not_escape_after_complete_ack_before_identity_marker():
+    async def run():
+        s = await setup()
+        reached = asyncio.Event()
+        delivered = []
+
+        async def hook(value):
+            if value == ("strict", COMPLETE):
+                await s.identity._lock.acquire()
+                reached.set()
+
+        async def scan():
+            delivered.append(await s.sync.reconcile())
+
+        task = None
+        try:
+            s.state.hook = hook
+            task = asyncio.create_task(scan())
+            await asyncio.wait_for(reached.wait(), 5)
+            await asyncio.sleep(0)
+            assert not task.done() and delivered == []
+            assert methods(s) == [BEGIN, META, COMPLETE]
+            assert s.kv.get(SOURCE_IDENTITY_KEY)["inventoryAcked"] is False
+            s.identity._lock.release()
+            await task
+            assert len(delivered) == 1 and len(delivered[0].references) == 1
+            assert delivered[0].complete_acknowledged
+            assert s.kv.get(SOURCE_IDENTITY_KEY)["inventoryAcked"] is True
+        finally:
+            if s.identity._lock.locked():
+                s.identity._lock.release()
+            if task is not None and not task.done():
+                task.cancel()
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "failure", ["tail", "meta", "source", "complete", "marker", "cancel"]
+)
+def test_failed_inventory_never_returns_partial_reference_authority(failure):
+    async def run():
+        s = await setup(
+            pages={
+                None: page(native(), next_cursor="tail"),
+                "tail": page(native("ses_tail")),
+            }
+        )
+        delivered = []
+        if failure == "tail":
+            s.pages["tail"] = {"data": [], "cursor": {"next": True}}
+        elif failure in {"meta", "source", "complete"}:
+            s.state.reject = (
+                COMPLETE if failure == "complete" else META,
+                int(failure == "source"),
+            )
+        else:
+
+            async def hook(value):
+                if value == ("strict", COMPLETE):
+                    if failure == "marker":
+                        s.kv.set_error = True
+                    else:
+                        asyncio.current_task().cancel()
+                        await asyncio.sleep(0)
+
+            s.state.hook = hook
+        try:
+            expected = (
+                asyncio.CancelledError if failure == "cancel" else RuntimeProtocolError
+            )
+            with pytest.raises(expected):
+                delivered.append(await s.sync.reconcile())
+            assert delivered == []
+            assert s.window._inventory_ticket is None
+            assert s.kv.get(SOURCE_IDENTITY_KEY)["inventoryAcked"] is False
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("count", [1024, 1025])
+def test_reference_collection_exact_1024_bound_never_returns_truncated_success(count):
+    async def run():
+        rows = [native(f"ses_reference_{i}") for i in range(count)]
+        pages = {}
+        for offset in range(0, count, 100):
+            cursor = None if offset == 0 else f"page-{offset}"
+            following = f"page-{offset + 100}" if offset + 100 < count else None
+            pages[cursor] = page(*rows[offset : offset + 100], next_cursor=following)
+        s = await setup(pages=pages)
+        try:
+            if count == 1024:
+                result = await s.sync.reconcile()
+                assert result.observed_sessions == result.acknowledged_sessions == 1024
+                assert len(result.references) == 1024
+                assert len({reference[0] for reference in result.references}) == 1024
+                assert len({reference[1] for reference in result.references}) == 1024
+                assert [reference[0] for reference in result.references] == [
+                    row["id"] for row in rows
+                ]
+                assert len(s.sent[-1][0]["params"]["sessions"]) == 1024
+                assert result.complete_acknowledged
+            else:
+                with pytest.raises(OpenCodeInventoryCapacity):
+                    await s.sync.reconcile()
+                assert COMPLETE not in methods(s)
+                assert s.kv.get(SOURCE_IDENTITY_KEY)["inventoryAcked"] is False
+            assert len(s.reads) == 11
+        finally:
+            await s.client.aclose()
+
+    asyncio.run(run())

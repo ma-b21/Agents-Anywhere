@@ -49,6 +49,7 @@ class CalibrationPoolLimits:
 class _Entry:
     owner: SessionCalibrationOwner
     task: asyncio.Task | None = None
+    kind: str | None = None
     revoked: bool = False
 
 
@@ -196,6 +197,7 @@ class CalibrationPool:
         _observe(task)
         if self._entries.get(native_id) is entry and entry.task is task:
             entry.task = None
+            entry.kind = None
             if entry.revoked:
                 self._entries.pop(native_id)
 
@@ -239,6 +241,9 @@ class CalibrationPool:
         return entry
 
     async def _run(self, native_id, entry, generation):
+        # An eager task factory may enter native/Host callbacks synchronously.
+        # Register the original task/kind before any callback can reenter submit.
+        await asyncio.sleep(0)
         completed = failed = False
         try:
             self._require_admission()
@@ -268,6 +273,74 @@ class CalibrationPool:
         if failed:
             raise OpenCodeProjectionUnavailable()
 
+    async def _run_state(self, native_id, entry, generation):
+        # Same registration barrier as full workers: no orphan/reentrant task.
+        await asyncio.sleep(0)
+        failed = False
+        try:
+            self._require_admission()
+            if (
+                generation != self._generation
+                or self._entries.get(native_id) is not entry
+                or entry.revoked
+            ):
+                raise OpenCodeCalibrationChanged()
+            await entry.owner.publish_state()
+            self._require_admission()
+            if (
+                generation != self._generation
+                or self._entries.get(native_id) is not entry
+                or entry.revoked
+            ):
+                raise OpenCodeCalibrationChanged()
+            # No state-only value can become RPC authority or a full result.
+            return
+        except _KNOWN_ERRORS:
+            raise
+        except Exception:  # noqa: BLE001 -- never leak arbitrary local/Host errors
+            failed = True
+        if failed:
+            raise OpenCodeProjectionUnavailable()
+
+    def submit(self, native_id) -> asyncio.Task:
+        """Admit/join one original full worker without a waiter or wrapper task.
+
+        The returned task retains the full worker's (result, original_attempt)
+        shape. Consumers must recheck scope/proof before exposing ready results;
+        reconcile() performs that check for callers that need an awaited result.
+        A state-only worker is not a full single flight: retry after capacity.
+        """
+        OpenCodeClient._session_path(native_id)
+        self._require_admission()
+        entry = self._owner(native_id)
+        task = entry.task
+        if task is not None:
+            if entry.kind != "full":
+                raise OpenCodeCalibrationCapacity()
+            return task
+        task = asyncio.create_task(self._run(native_id, entry, self._generation))
+        entry.task, entry.kind = task, "full"
+        task.add_done_callback(lambda done: self._done(native_id, entry, done))
+        return task
+
+    def submit_state(self, native_id) -> asyncio.Task | None:
+        """Best-effort state publication; busy/cache-ready means skip, not wait."""
+        OpenCodeClient._session_path(native_id)
+        self._require_admission()
+        entry = self._owner(native_id)
+        if entry.task is not None:
+            return None
+        try:
+            entry.owner.state_snapshot()
+        except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+            pass
+        else:
+            return None
+        task = asyncio.create_task(self._run_state(native_id, entry, self._generation))
+        entry.task, entry.kind = task, "state"
+        task.add_done_callback(lambda done: self._done(native_id, entry, done))
+        return task
+
     async def reconcile(self, native_id):
         OpenCodeClient._session_path(native_id)
         self._require_admission()
@@ -275,15 +348,9 @@ class CalibrationPool:
             raise OpenCodeCalibrationCapacity()
         self._waiters += 1
         try:
-            entry = self._owner(native_id)
             generation = self._generation
-            task = entry.task
-            if task is None:
-                task = asyncio.create_task(
-                    self._run(native_id, entry, self._generation)
-                )
-                entry.task = task
-                task.add_done_callback(lambda done: self._done(native_id, entry, done))
+            task = self.submit(native_id)
+            entry = self._entries[native_id]
             result, attempt = await asyncio.shield(task)
             self._require_admission()
             if (
@@ -295,6 +362,10 @@ class CalibrationPool:
             if result.ready:
                 # A worker can finish before a waiting caller resumes. A revoke,
                 # newer attempt or lifecycle change in that gap revokes ready.
+                # A registered successor may still be at its eager-start barrier
+                # and have not replaced the owner's proof yet.
+                if entry.task is not None and entry.task is not task:
+                    raise OpenCodeCalibrationChanged()
                 entry.owner._check_attempt(attempt, sealed=True)
             return result
         finally:
@@ -309,6 +380,16 @@ class CalibrationPool:
         if entry is None or entry.revoked:
             raise NoticeSnapshotNotReady("Notice snapshot is not ready")
         value = entry.owner.snapshot()
+        self._entries.move_to_end(native_id)
+        return value
+
+    def state_snapshot(self, native_id):
+        OpenCodeClient._session_path(native_id)
+        self._require_admission()
+        entry = self._entries.get(native_id)
+        if entry is None or entry.revoked:
+            raise NoticeSnapshotNotReady("Session state snapshot is not ready")
+        value = entry.owner.state_snapshot()
         self._entries.move_to_end(native_id)
         return value
 

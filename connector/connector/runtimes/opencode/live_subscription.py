@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import sys
+from collections.abc import Callable
 
 from connector.runtime_protocol.errors import RuntimeInvalidRequestError
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
@@ -57,6 +60,7 @@ class LiveEventSubscriber:
         source: VerifiedSource,
         window: LiveEventWindow,
         subscription_lock: asyncio.Lock,
+        notify: Callable[[str, str | None], None] | None = None,
     ):
         if not isinstance(subscription_lock, asyncio.Lock):
             raise TypeError("OpenCode subscription requires its runtime-owned lock")
@@ -65,7 +69,31 @@ class LiveEventSubscriber:
         self._source = source
         self._window = window
         self._lock = subscription_lock
+        if notify is not None and not callable(notify):
+            raise TypeError(
+                "OpenCode subscription requires a synchronous wake callback"
+            )
+        self._notify_callback = notify
+        self._loop = asyncio.get_running_loop()
+        self._original = (client, identity, source, window, subscription_lock, notify)
+        self._endpoint, self._limits = client.endpoint, client.limits
         self._check_client()
+
+    def _notify(self, kind: str, native_id: str | None = None) -> None:
+        callback = self._original[-1]
+        if callback is None:
+            return
+        failed = False
+        try:
+            result = callback(kind, native_id)
+            if result is not None:
+                if inspect.iscoroutine(result):
+                    result.close()
+                failed = True
+        except Exception:  # noqa: BLE001 -- callback errors can carry local secrets
+            failed = True
+        if failed:
+            raise OpenCodeProtocolError()
 
     def _check_client(self):
         if not isinstance(self._client, OpenCodeClient):
@@ -77,13 +105,36 @@ class LiveEventSubscriber:
             raise ValueError("OpenCode subscription exceeds the bounded event budget")
 
     def _check(self):
+        if asyncio.get_running_loop() is not self._loop or any(
+            current is not original
+            for current, original in zip(
+                (
+                    self._client,
+                    self._identity,
+                    self._source,
+                    self._window,
+                    self._lock,
+                    self._notify_callback,
+                ),
+                self._original,
+                strict=True,
+            )
+        ):
+            raise OpenCodeProtocolError()
         self._identity.assert_current(self._source)
         self._check_client()
+        if (
+            self._client.endpoint is not self._endpoint
+            or self._client.limits is not self._limits
+        ):
+            raise OpenCodeProtocolError()
         self._identity.assert_endpoint(self._source, self._client.endpoint.url)
 
     async def run(self) -> None:
         # A cancelled waiter has no ownership and must not close another run's
         # window. Check the original source after acquiring before taking over.
+        self._check()
+        window = self._window
         async with self._lock:
             self._check()
             self._window.close()
@@ -99,14 +150,26 @@ class LiveEventSubscriber:
                                 raise OpenCodeProtocolError()
                             if not first:
                                 self._window.require_runtime_reconcile()
+                            self._notify("connected")
                         elif first:
                             raise OpenCodeProtocolError()
                         else:
-                            self._window.append(event, session_id=_session_hint(event))
+                            hint = _session_hint(event)
+                            self._window.append(event, session_id=hint)
+                            self._notify("changed", hint)
                         first = False
                         # A stream can deliver many frames in one HTTP chunk.
                         # Explicitly yield so reconciliation/cancellation runs.
                         await asyncio.sleep(0)
                         self._check()
             finally:
-                self._window.close()
+                window.close()
+                if sys.exception() is None:
+                    self._notify("closed")
+                else:
+                    # Wake cleanup, but never replace a primary cancellation or
+                    # stream/source error with an arbitrary callback failure.
+                    try:
+                        self._notify("closed")
+                    except BaseException:  # noqa: BLE001, S110 -- preserve primary, no secrets
+                        pass

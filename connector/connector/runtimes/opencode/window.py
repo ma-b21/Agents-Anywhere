@@ -318,6 +318,18 @@ class LiveEventWindow:
         self._clean.pop(proof.session_id)
         return True
 
+    def release_session_ticket(self, ticket: WindowTicket) -> bool:
+        """Release only an original active capability, without claiming clean.
+
+        A bounded state-only read does not join history or notices. It may free
+        its active slot, but must preserve dirty state and unrelated inventory,
+        proofs, events and epoch. Copied/stale tickets cannot release a successor.
+        """
+        if not self.is_current(ticket) or ticket.session_id is None:
+            return False
+        self._tickets.pop(ticket.session_id)
+        return True
+
     def mark_inventory_reconciled(self, ticket: WindowTicket) -> bool:
         """Not a business-complete inventory ACK; only release a stable window."""
         if (

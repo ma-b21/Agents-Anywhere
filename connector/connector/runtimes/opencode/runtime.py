@@ -13,7 +13,11 @@ from connector.runtime_protocol import (
     RuntimeHostClient,
     RuntimeIdentity,
     RuntimeUnavailableError,
+    SessionState,
 )
+from connector.runtime_protocol.errors import RuntimeInvalidRequestError
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
+from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.discovery import (
     OpenCodeDiscoveryError,
@@ -31,6 +35,7 @@ from connector.runtimes.opencode.identity import (
     VerifiedSource,
 )
 from connector.runtimes.opencode.provider_config import logical_source
+from connector.runtimes.opencode.read_sync import ReadOnlySync
 
 
 class OpenCodeRuntime(AgentRuntime):
@@ -47,6 +52,7 @@ class OpenCodeRuntime(AgentRuntime):
         self._client_factory = client_factory
         self._environment = environment
         self._client: OpenCodeClient | None = None
+        self._sync: ReadOnlySync | None = None
         self._close_task: asyncio.Task[None] | None = None
         self._verified: VerifiedSource | None = None
         self._identity_store = SourceIdentityStore(
@@ -54,6 +60,17 @@ class OpenCodeRuntime(AgentRuntime):
         )
         self._lifecycle_lock = asyncio.Lock()
         self._lifecycle_epoch = 0
+        self._loop = asyncio.get_running_loop()
+
+    def _check_loop(self) -> None:
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeUnavailableError(
+                "OpenCode runtime belongs to its original loop"
+            )
+
+    @property
+    def sync_mode(self) -> str:
+        return "events"
 
     @property
     def identity(self) -> RuntimeIdentity:
@@ -76,6 +93,7 @@ class OpenCodeRuntime(AgentRuntime):
         )
 
     async def start(self) -> None:
+        self._check_loop()
         epoch = self._lifecycle_epoch
         async with self._lifecycle_lock:
             if epoch != self._lifecycle_epoch:
@@ -124,6 +142,17 @@ class OpenCodeRuntime(AgentRuntime):
                 )
                 if epoch != self._lifecycle_epoch:
                     raise RuntimeUnavailableError("OpenCode attach was stopped")
+                # Unscoped Host is an attach-only diagnostic surface. The real
+                # supervisor supplies an instance-bound Host; no legacy fallback.
+                if isinstance(self._host, RuntimeInstanceHost):
+                    self._sync = ReadOnlySync(
+                        client=client,
+                        host=self._host,
+                        identity=self._identity_store,
+                        source=self._verified,
+                        runtime_id=self._config.runtime_id,
+                    )
+                    self._sync.start()
             except BaseException:
                 self._identity_store.fence()
                 self._verified = None
@@ -157,6 +186,7 @@ class OpenCodeRuntime(AgentRuntime):
         return response["data"]
 
     async def stop(self) -> None:
+        self._check_loop()
         # Invalidate ongoing probes/ACKs before waiting for lifecycle I/O.
         self._lifecycle_epoch += 1
         self._identity_store.fence()
@@ -172,18 +202,65 @@ class OpenCodeRuntime(AgentRuntime):
             client = self._client
             if client is None:
                 return
-            task = asyncio.create_task(self._close_owned_client(client))
+            task = asyncio.create_task(self._close_owned_client(client, self._sync))
             self._close_task = task
             task.add_done_callback(_observe_cleanup)
         await asyncio.shield(task)
 
-    async def _close_owned_client(self, client: OpenCodeClient) -> None:
+    async def _close_owned_client(
+        self, client: OpenCodeClient, sync: ReadOnlySync | None
+    ) -> None:
+        await asyncio.sleep(0)  # Register cleanup ownership under eager factories.
         try:
-            await client.aclose()
+            try:
+                if sync is not None:
+                    await sync.close()
+            finally:
+                await client.aclose()
         finally:
+            if self._sync is sync:
+                self._sync = None
             if self._client is client:
                 self._client = None
             self._close_task = None
+
+    def _read_sync(self) -> ReadOnlySync:
+        self._check_loop()
+        if self._sync is None or self._verified is None:
+            raise RuntimeUnavailableError(
+                "OpenCode read synchronization is unavailable"
+            )
+        self._identity_store.assert_current(self._verified)
+        return self._sync
+
+    async def resynchronize(
+        self, session_id: str | None = None, external_session_id: str | None = None
+    ) -> None:
+        sync = self._read_sync()
+        if session_id is None:
+            if external_session_id is not None:
+                raise RuntimeInvalidRequestError(
+                    "OpenCode native session requires its AA session"
+                )
+            sync.request()
+        else:
+            sync.request(sync.resolve(session_id, external_session_id))
+
+    async def get_session_state(
+        self, session_id: str, external_session_id: str | None = None
+    ) -> SessionState | None:
+        sync = self._read_sync()
+        try:
+            native_id = sync.resolve(session_id, external_session_id)
+        except NoticeSnapshotNotReady:
+            return None
+        return sync.state(native_id)
+
+    async def get_session_notice_snapshot(
+        self, session_id: str, external_session_id: str | None = None
+    ) -> dict[str, Any]:
+        sync = self._read_sync()
+        return sync.snapshot(sync.resolve(session_id, external_session_id))
 
 
 def _observe_cleanup(task: asyncio.Task[None]) -> None:
