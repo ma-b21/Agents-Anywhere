@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。历史/notice、整message缺失布局、专用隐藏wire/ledger与有界批次/回执已提交；两遍历史读取后的整message隐藏发布及恢复接线已通过扩大测试和独立审阅，接下来推进同原ticket的整体校准与恢复调度。各单元提交与证据见13.12–13.38。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。历史/notice、整message缺失隐藏发布及恢复b7726ce6已提交；同原ticket的状态/通知来源护栏通过扩大测试和独立审阅，接下来推进整体校准owner与恢复调度。各单元提交与证据见13.12–13.39。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -943,3 +943,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 首次旧三模块135 passed/1 failed来自旧用例假设“整message缺失暂不隐藏”，已更新为分别验证part墓碑与removedMessage墓碑；新增恢复用例首跑109 passed/1 failed将本来隐藏的message根节点误断言为可见，已改为逐ID比较原hidden值，未放松生产逻辑。最新版四模块143 passed；新增Server双向鉴权桥接4 passed（含新增whole missing/restore正反例，原两例保持），均exit0。零parts额外revision、二遍坏尾零hide、原client/endpoint/limits等值换对象和closed状态在ACK前拒绝、缺失计数、部分ACK、压缩上限边界、最后skip/发送yield失效和取消重读均已正式化；继续扩大回归/最终独立审阅。
 - 最终主代理扩大Connector1934 passed、Server14模块529 passed（19项跨解释器桥接均执行，无skip）；独立最新版39模块1954 passed、真实Server strict桥接4 passed及8组额外来源/恢复/分页探针通过。专用publisher正式用例38项，包含native/missing两条路径的Host五字段矩阵和双journal释放断言；六Connector文件及Server桥接Ruff check/format、限定diff与两文档最终审阅通过，无剩余阻断。与143/1949等重叠组合不相加。
 - 本单元只实现合成REST二遍历史→实际strict Host/Server回执→本地checkpoint闭环，不等于原生E2E、整体session clean或实时恢复调度。仍不清dirty、不注册Provider/RPC、不push/部署/操作真实服务；独立本地提交后继续原ticket整体校准前置护栏。
+
+### 13.39 P2c-3 同一原ticket的状态/通知读取护栏完成记录
+
+- 前置历史隐藏发布已提交b7726ce6。整体校准仍不能简单把现有三个result拼接：SessionReconciler目前自行begin_session，会废掉调用方原ticket，且meta/state发布未共享runtime publication锁；PendingNoticeReader/notice ACK边界也尚未固定原client/endpoint/limits对象。先补这些前置条件，再独立实现整体owner/clean证据与恢复调度，不跳过快照、库存或dirty门禁。
+- SessionReconciler新增可选原ticket与同步guard、runtime publication锁；省略ticket保留已有单独校准行为，传入后必须原对象current且native session匹配，锁等待后不换新ticket。完整meta/source/state intent准备及strict发送/ACK处于共享publication锁内，读阶段不占该锁；内部会话读锁→publication，调用方不能反向持锁。guard锁前/后、每个native await后、Host返回且ACK前、anchor await后和返回前执行，拒绝非callable/async/非None，并在回调后重检fence。
+- 固定SessionReconciler构造时的client/endpoint/limits和Host，原来源/endpoint、8MiB响应预算、closed状态及matching scoped Host五字段在各边界复核；既有通用Host测试入口保留，但不冒称其具有运行实例绑定，未来整体owner必须用匹配scoped Host。PendingNoticeReader同样固定原三对象与closed检查，从而NoticeReconciler在permission→form读取之间及HTTP回执→outbox checkpoint之前拒绝换对象，不等后续snapshot才发现。
+- 测试既有单独调用兼容、传原ticket贯穿/错误session/伪造与锁等待失效、publication互斥与取消、read/Host/anchor期间原对象或Host五字段变化零后续GET/零ACK、同步guard与post-guard复验、pending/notice旧回执不checkpoint；完整扩大Connector/Server回归、独立审阅、两文档更新后单独commit。仍不清dirty、不注册Provider/业务写/RPC、不使用真实服务、不push/部署。
+- 独立设计审阅通过，无新增用户决策。同步guard必须显式传原ticket，非法guard在begin_session/首次GET之前拒绝；publication锁省略时仅standalone局部串行，不称runtime-wide。锁序明确为Session读锁→publication→identity anchor；整体owner将要求matching scoped Host+显式共享锁。anchor沿用“此前strict accepted的不可变creation事实”语义：等identity锁期间窗口/对象变旧可能仍落anchor，但后续三项checkpoint一概不得ACK，不承诺整段原子；真实锁等待和取消已补回归。
+- Session原ticket/publication护栏与PendingNoticeReader原对象/closed/sync-guard均已实现；既有状态/历史三模块172 passed，本单元四模块首轮306 passed（均exit0），新增guard不返回None/误传协程先关闭后拒绝、两把锁等待/取消、原client三对象/Host五字段/closed、旧accepted保真和notice admit/reset/upsert零checkpoint均已正式化。随后补共享publication互斥/原standalone坏预算与closed不换ticket等回归，继续扩大测试与独立最终审阅。
+- 最终四模块310 passed、主代理扩大Connector2015 passed、Server14模块529 passed（19项跨解释器桥接全部执行，无skip）；独立稳定最新版40模块2035 passed、Server notice+timeline实际HTTP/strict回执桥接6 passed及8组Session探针通过。五文件Ruff check/format、限定diff和两文档最终审阅通过，无阻断；与306/188/131等重叠组合不相加。独立审阅发现读锁测试create_task后立即失效未证明确实排队，已改entered guard事件等待后再触发change/cancel并重新验证。
+- 本单元仍只提供各组件共享原ticket/来源/发布锁的前置护栏，不实现整体owner、清session dirty、长期snapshot或恢复调度；默认Provider、真实服务/模型、push/部署继续关闭。独立本地提交后继续整体校准及订阅生命周期接线。

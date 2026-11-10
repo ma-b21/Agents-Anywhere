@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import gc
+import inspect
 import weakref
 from dataclasses import FrozenInstanceError, replace
 
@@ -72,6 +73,148 @@ async def setup(*, values=None, hook=None, limits=None):
         runtime_id="rti_fixture",
     )
     return kv, identity, source, window, client, reader, requests
+
+
+async def change_reader_connection(reader, kind, replacements, unexpected_requests):
+    client = reader._client
+    if kind == "client":
+
+        async def unexpected(request):
+            unexpected_requests.append(request.url.path)
+            return httpx.Response(200, json={"data": []})
+
+        replacement = OpenCodeClient(
+            client.endpoint,
+            limits=client.limits,
+            transport=httpx.MockTransport(unexpected),
+        )
+        replacements.append(replacement)
+        reader._client = replacement
+    elif kind == "endpoint":
+        reader._client._endpoint = replace(client.endpoint)
+    elif kind == "limits":
+        reader._client.limits = replace(client.limits)
+    else:
+        await client.aclose()
+
+
+@pytest.mark.parametrize("stage", ["before", "permission", "form", "yield"])
+@pytest.mark.parametrize("kind", ["client", "endpoint", "limits", "closed"])
+def test_original_connection_objects_and_open_state_are_checked_at_every_read_boundary(
+    monkeypatch, stage, kind
+):
+    async def run():
+        replacements, unexpected_requests = [], []
+        reader = None
+
+        async def change():
+            await change_reader_connection(
+                reader, kind, replacements, unexpected_requests
+            )
+
+        async def hook(index, _identity, _window):
+            if stage == ("permission", "form")[index]:
+                await change()
+
+        kv, _, _, window, client, reader, requests = await setup(hook=hook)
+        before = copy.deepcopy(kv.values)
+        ticket = window.begin_session(NATIVE)
+        try:
+            if stage == "before":
+                await change()
+            elif stage == "yield":
+
+                async def changed_yield(_):
+                    await change()
+
+                monkeypatch.setattr(module.asyncio, "sleep", changed_yield)
+            with pytest.raises(OpenCodeCalibrationChanged) as caught:
+                await reader.read(NATIVE, ticket=ticket)
+            assert caught.value.__context__ is None and caught.value.__cause__ is None
+            expected = [] if stage == "before" else list(PATHS[:1])
+            if stage in {"form", "yield"}:
+                expected = list(PATHS)
+            assert requests == expected and unexpected_requests == []
+            assert kv.values == before and window.is_current(ticket)
+        finally:
+            for resource in (client, *replacements):
+                await resource.aclose()
+                assert resource._closed and not resource._responses
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "kind", ["noncallable", "async", "coroutine", "future", "false"]
+)
+def test_pending_read_guard_requires_synchronous_none_before_any_get(kind):
+    async def run():
+        kv, _, _, window, client, reader, requests = await setup()
+        before = copy.deepcopy(kv.values)
+        coroutines = []
+        future = asyncio.get_running_loop().create_future()
+
+        async def async_guard():
+            return None
+
+        def coroutine_guard():
+            result = async_guard()
+            coroutines.append(result)
+            return result
+
+        guard = {
+            "noncallable": "complete",
+            "async": async_guard,
+            "coroutine": coroutine_guard,
+            "future": lambda: future,
+            "false": lambda: False,
+        }[kind]
+        try:
+            with pytest.raises(TypeError if kind == "noncallable" else ValueError):
+                await reader.read(
+                    NATIVE, ticket=window.begin_session(NATIVE), guard=guard
+                )
+            assert requests == [] and kv.values == before
+            assert all(
+                inspect.getcoroutinestate(result) == inspect.CORO_CLOSED
+                for result in coroutines
+            )
+        finally:
+            future.cancel()
+            await client.aclose()
+            assert client._closed and not client._responses
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["endpoint", "limits", "ticket", "source"])
+def test_pending_guard_returning_none_is_rechecked_before_first_get(kind):
+    async def run():
+        kv, identity, _, window, client, reader, requests = await setup()
+        before = copy.deepcopy(kv.values)
+        ticket = window.begin_session(NATIVE)
+
+        def guard():
+            if kind == "endpoint":
+                client._endpoint = replace(client.endpoint)
+            elif kind == "limits":
+                client.limits = replace(client.limits)
+            elif kind == "ticket":
+                window.require_runtime_reconcile()
+            else:
+                identity.fence()
+
+        try:
+            with pytest.raises(
+                SourceIdentityError if kind == "source" else OpenCodeCalibrationChanged
+            ):
+                await reader.read(NATIVE, ticket=ticket, guard=guard)
+            assert requests == [] and kv.values == before
+        finally:
+            await client.aclose()
+            assert client._closed and not client._responses
+
+    asyncio.run(run())
 
 
 def test_pinned_fixtures_project_safe_fixed_wire_without_writes_or_ack():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -14,8 +15,9 @@ from connector.runtime_protocol.ingest_receipt import (
     IngestUnitReceipt,
     strict_ingest_request,
 )
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.checkpoints import ProjectionCheckpointStore
-from connector.runtimes.opencode.client import OpenCodeClient
+from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
 from connector.runtimes.opencode.errors import OpenCodeProtocolError
 from connector.runtimes.opencode.identity import SourceIdentityStore, VerifiedSource
 from connector.runtimes.opencode.sessions import (
@@ -172,6 +174,11 @@ class SessionReconciler:
     Does not clear the window session ticket: timeline and reliable notice ACKs
     still have to join this result. Caller owns subscription, retry/backoff and
     the number of tasks waiting for this object's lock.
+
+    Overall runtime calibration must pass its original ticket and shared
+    publication_lock. Omitting them preserves standalone diagnostic behavior,
+    not runtime-wide serialization. A guard requires an explicit original
+    ticket. Lock order is session read -> publication -> identity anchor.
     """
 
     def __init__(
@@ -183,6 +190,7 @@ class SessionReconciler:
         source: VerifiedSource,
         window: LiveEventWindow,
         runtime_id: str,
+        publication_lock: asyncio.Lock | None = None,
     ) -> None:
         self._client = client
         self._host = host
@@ -190,47 +198,129 @@ class SessionReconciler:
         self._source = source
         self._window = window
         self._runtime_id = _text(runtime_id, limit=128)
+        if publication_lock is not None and not isinstance(
+            publication_lock, asyncio.Lock
+        ):
+            raise TypeError(
+                "OpenCode session publication requires a runtime-owned lock"
+            )
+        self._publication_lock = (
+            publication_lock if publication_lock is not None else asyncio.Lock()
+        )
+        self._check_client()
+        self._original_client = client
+        self._original_endpoint = client.endpoint
+        self._original_limits = client.limits
+        self._original_host = host
+        self._host_scope = self._host_binding()
         self._checkpoints = ProjectionCheckpointStore(host.runtime_kv, identity)
         self._lock = asyncio.Lock()
 
-    def _check(self, ticket: WindowTicket) -> None:
+    def _check_client(self):
+        if not isinstance(self._client, OpenCodeClient):
+            raise TypeError("OpenCode session reads require the bounded native client")
+        if (
+            not isinstance(self._client.limits, OpenCodeClientLimits)
+            or self._client.limits.max_json_bytes > 8 * 1024 * 1024
+        ):
+            raise ValueError("OpenCode session client exceeds the bounded read budget")
+
+    def _host_binding(self):
+        host = self._host
+        if isinstance(host, RuntimeInstanceHost):
+            if (
+                host.instance.runtime_type != "opencode"
+                or host.instance.runtime_id != self._runtime_id
+            ):
+                raise ValueError("OpenCode session requires its matching scoped Host")
+            return (
+                host.connector_id,
+                host.instance.runtime_type,
+                host.instance.runtime_id,
+                host.source_key,
+                host.session_namespace,
+            )
+        # Retain the pre-existing generic Host API for standalone diagnostics.
+        # A future runtime owner must use a matching RuntimeInstanceHost.
+        return (host.connector_id, None, None, None, host.session_namespace)
+
+    def _check_scope(self) -> None:
         self._identity.assert_current(self._source)
-        if not self._window.is_current(ticket):
+        self._check_client()
+        self._identity.assert_endpoint(self._source, self._client.endpoint.url)
+        if (
+            self._client is not self._original_client
+            or self._client.endpoint is not self._original_endpoint
+            or self._client.limits is not self._original_limits
+            or self._client._closed
+            or self._host is not self._original_host
+            or self._host_binding() != self._host_scope
+        ):
             raise OpenCodeCalibrationChanged()
 
-    async def reconcile(self, native_id: str) -> SessionReadResult:
+    def _check(self, ticket: WindowTicket, native_id: str, guard=None) -> None:
+        self._check_scope()
+        if (
+            not isinstance(ticket, WindowTicket)
+            or ticket.session_id != native_id
+            or not self._window.is_current(ticket)
+        ):
+            raise OpenCodeCalibrationChanged()
+        if guard is not None:
+            if not callable(guard):
+                raise TypeError("OpenCode session requires a synchronous read guard")
+            result = guard()
+            if result is not None:
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise ValueError("OpenCode session requires a synchronous read guard")
+            self._check(ticket, native_id)
+
+    async def reconcile(
+        self, native_id: str, *, ticket: WindowTicket | None = None, guard=None
+    ) -> SessionReadResult:
+        OpenCodeClient._session_path(native_id)
+        if guard is not None and not callable(guard):
+            raise TypeError("OpenCode session requires a synchronous read guard")
+        if guard is not None and ticket is None:
+            raise ValueError("OpenCode session guard requires its original read ticket")
+        self._check_scope()
+        if ticket is not None:
+            self._check(ticket, native_id, guard)
         async with self._lock:
-            self._identity.assert_current(self._source)
-            ticket = self._window.begin_session(native_id)
+            self._check_scope()
+            if ticket is None:
+                ticket = self._window.begin_session(native_id)
+            self._check(ticket, native_id, guard)
             native = parse_native_session(
                 _data(await self._client.session_detail(native_id), dict),
                 expected_id=native_id,
             )
-            self._check(ticket)
+            self._check(ticket, native_id, guard)
             self._identity.assert_anchor(self._source, native_id, native.stamp.created)
             active = _active(await self._client.active(), native_id)
-            self._check(ticket)
+            self._check(ticket, native_id, guard)
             inbox = _pending_count(
                 await self._client.inbox(native_id),
                 native_id,
                 prefix="msg_",
                 limit=100000,
             )
-            self._check(ticket)
+            self._check(ticket, native_id, guard)
             permissions = _pending_count(
                 await self._client.pending_permissions(native_id),
                 native_id,
                 prefix="per",
                 limit=512,
             )
-            self._check(ticket)
+            self._check(ticket, native_id, guard)
             forms = _pending_count(
                 await self._client.pending_forms(native_id),
                 native_id,
                 prefix="frm_",
                 limit=512,
             )
-            self._check(ticket)
+            self._check(ticket, native_id, guard)
             options = {
                 "identity": self._identity,
                 "source": self._source,
@@ -251,26 +341,34 @@ class SessionReconciler:
                 ).hexdigest()
                 for key, item in zip(_UNITS, frozen, strict=True)
             }
-            self._check(ticket)
-            attempt = self._checkpoints.prepare(self._source, meta.session_id, digests)
-            self._check(ticket)
-            failed = False
-            try:
-                receipts = await self._host.publish_runtime_notifications_strict(
-                    "opencode", frozen, runtime_id=self._runtime_id
+            self._check(ticket, native_id, guard)
+            async with self._publication_lock:
+                return await self._publish(
+                    native, meta, state, ticket, guard, frozen, digests
                 )
-            except Exception:  # noqa: BLE001
-                failed = True
-            if failed:
-                raise OpenCodeProjectionUnavailable()
-            self._check(ticket)
-            accepted = _accepted(receipts)  # Validate every row before any commit.
-            if "meta" in accepted:
-                await self._identity.record_anchor_after_ack(
-                    self._source, native_id, native.stamp.created
-                )
-                self._check(ticket)
-            if not self._checkpoints.acknowledge(self._source, attempt, accepted):
-                raise OpenCodeCalibrationChanged()
-            self._check(ticket)
-            return SessionReadResult(native, meta, state, ticket, accepted)
+
+    async def _publish(self, native, meta, state, ticket, guard, frozen, digests):
+        native_id = native.native_id
+        self._check(ticket, native_id, guard)
+        attempt = self._checkpoints.prepare(self._source, meta.session_id, digests)
+        self._check(ticket, native_id, guard)
+        failed = False
+        try:
+            receipts = await self._host.publish_runtime_notifications_strict(
+                "opencode", frozen, runtime_id=self._runtime_id
+            )
+        except Exception:  # noqa: BLE001
+            failed = True
+        self._check(ticket, native_id, guard)
+        if failed:
+            raise OpenCodeProjectionUnavailable()
+        accepted = _accepted(receipts)  # Validate every row before any commit.
+        if "meta" in accepted:
+            await self._identity.record_anchor_after_ack(
+                self._source, native_id, native.stamp.created
+            )
+            self._check(ticket, native_id, guard)
+        if not self._checkpoints.acknowledge(self._source, attempt, accepted):
+            raise OpenCodeCalibrationChanged()
+        self._check(ticket, native_id, guard)
+        return SessionReadResult(native, meta, state, ticket, accepted)

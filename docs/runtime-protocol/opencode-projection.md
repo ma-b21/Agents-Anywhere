@@ -59,6 +59,24 @@ permission/form lists are capped at 512 each. Unknown, malformed, foreign/global
 or oversized results fail rather than becoming a false empty list. A native 404
 alone does not publish a missing/deleted session or complete an inventory.
 
+For combined calibration, `reconcile(native_id, ticket=original_ticket,
+guard=...)` uses the exact supplied registered ticket; it never replaces it while
+waiting for its read or publication locks. Copied, stale, wrong-session or
+inventory tickets are rejected. Omitting the ticket retains standalone behavior
+that begins its own ticket, not authority to join earlier history/notice reads.
+A guard requires an explicit original ticket, must be synchronous and return
+`None`; invalid/asynchronous guards cannot start a GET or revoke another ticket.
+The source/client/Host/ticket fence is rechecked after each callback too.
+
+The coordinator retains its construction-time client, endpoint, limits and Host
+objects, rejects a closed client or raw JSON budget above 8 MiB, and rechecks
+normalized endpoint authorization at each boundary. Equal-valued object swaps do
+not authorize old reads or receipts. A scoped Host must match runtime type/id;
+its connector/type/id/sourceKey/namespace fingerprint is fixed as well. Legacy
+generic Host diagnostics retain only original-object and connector/namespace
+protection, not an assertion of scoped-instance authority. The future overall
+runtime owner must construct this helper with its matching scoped Host.
+
 Once reads are stable, it projects meta/source/state and publishes a frozen batch
 of three units through `RuntimeHostClient.publish_runtime_notifications_strict`.
 The metadata wire timestamp is `lastActivityAt`, not the RPC view's `orderingTime`.
@@ -67,6 +85,22 @@ receipt advances only its accepted units. A meta ACK may record a continuity
 anchor. Known anchors are also checked **before** publication, without recording
 unacknowledged facts: a changed native created timestamp fences the source before
 overwriting the old AA session. No turn end is invented.
+
+The caller supplies the same `publication_lock` used by its history and notice
+publishers. Native reading does not hold it; checkpoint preparation, strict Host
+send, accepted-meta anchor update and projection checkpoint ACK do. Lock order is
+session read -> publication -> identity anchor. Checks run before/after acquiring
+publication, after Host return **before** any local accepted progress, after the
+anchor await and before returning. The omitted-lock compatibility path creates
+only a local lock, never runtime-wide serialization. Callers must not invoke the
+helper while holding publication or hold the identity lock while waiting for it.
+
+Anchor recording is not atomic with event-window validation or the digest
+checkpoint. If an event/object change occurs while waiting for the identity lock,
+an anchor for the **previously strict-accepted immutable creation fact** may still
+persist; the post-await fence rejects all projection checkpoint ACKs. An anchor
+is neither current-ticket readiness nor a clean session certificate. Cancellation
+and later failures leave pending intent and preserve prior accepted digests.
 
 One runtime-owned coordinator serializes its native reads and publication; the
 scheduler must separately bound queued callers and own cancellation/cleanup.
@@ -823,7 +857,13 @@ delivered by this isolated helper. No real service subscription is run by tests.
 bounded native client's permission and form GETs sequentially. It checks the
 original source, normalized endpoint and session ticket before reading, after
 each HTTP await and after its final scheduling yield. It never issues a fresh
-ticket to certify an older read. The two GETs are not an atomic native snapshot.
+ticket to certify an older read. It also retains the original client, endpoint and
+limits objects, rejecting equal-valued swaps and a closed client. Its optional
+owner guard must be callable, synchronous and return `None`; an accidental
+coroutine is closed and rejected, not interpreted as executed authorization.
+After the callback it rechecks the original source/objects/ticket, so synchronous
+callback invalidation cannot permit the next GET. The two GETs are not an atomic
+native snapshot.
 
 Each response must be exactly `{data: list}`. All entries must have the requested
 session scope, valid bounded permission/form IDs and no duplicates within kind.
@@ -873,7 +913,10 @@ retry queue, owner cache or runtime. The future runtime must bound owner count,
 waiting tasks and persisted key lifecycle, and use exactly one owner per key.
 Keys hash a tuple of Host namespace, runtime ID, source generation and AA session;
 scope fields match the Host's real binding. Full Host binding, original source,
-normalized endpoint and original session ticket are checked, not re-created.
+normalized endpoint, original client/endpoint/limits objects, open-client state
+and original session ticket are checked, not re-created. These checks also run
+after every actual delivery Host await, before returning receipts for checkpoint;
+admit/reset/upsert responses from changed clients cannot advance outbox state.
 
 The caller provides distinct locks. Ordering is session/reconcile -> outbox
 internal send -> runtime-wide publication. Callers must never hold publication
@@ -914,7 +957,8 @@ not native GETs or individual acknowledgement entries.
 `snapshot_ready` requires a complete baseline and all current intents ACKed.
 `snapshot()` additionally requires the last successful run's original registered
 ticket and matching attempt/source/Host. It accepts no new ticket to legitimize
-old state. It returns a detached authoritative pending/settled outbox snapshot;
+old state, and rejects closed/replaced native clients without erasing accepted
+disk facts. It returns a detached authoritative pending/settled outbox snapshot;
 it does not clear window/session dirty or prove history/meta/inventory readiness.
 Clearing the ticket also revokes this helper's snapshot access. Long-lived RPC
 snapshot authorization after whole-session clean, task/owner eviction and Server

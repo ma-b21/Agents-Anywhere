@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -82,6 +83,9 @@ class PendingNoticeReader:
         self._window = window
         self._runtime_id = _text(runtime_id, limit=128)
         self._check_client()
+        self._original_client = client
+        self._original_endpoint = client.endpoint
+        self._original_limits = client.limits
 
     def _check_client(self):
         if not isinstance(self._client, OpenCodeClient):
@@ -96,6 +100,13 @@ class PendingNoticeReader:
         self._identity.assert_current(self._source)
         self._check_client()
         self._identity.assert_endpoint(self._source, self._client.endpoint.url)
+        if (
+            self._client is not self._original_client
+            or self._client.endpoint is not self._original_endpoint
+            or self._client.limits is not self._original_limits
+            or self._client._closed
+        ):
+            raise OpenCodeCalibrationChanged()
         if (
             not isinstance(ticket, WindowTicket)
             or ticket.session_id != native_session_id
@@ -192,7 +203,18 @@ class PendingNoticeReader:
         def check():
             self._check(native_session_id, ticket)
             if guard is not None:
-                guard()
+                if not callable(guard):
+                    raise TypeError(
+                        "OpenCode pending reads require a synchronous read guard"
+                    )
+                result = guard()
+                if result is not None:
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    raise ValueError(
+                        "OpenCode pending reads require a synchronous read guard"
+                    )
+                self._check(native_session_id, ticket)
 
         OpenCodeClient._session_path(native_session_id)
         check()

@@ -10,7 +10,12 @@ from unittest.mock import AsyncMock
 import pytest
 from test_notice_delivery import receipt
 from test_opencode_identity import TARGET, MemoryKV, challenge, never_fetch
-from test_opencode_pending_notices import NATIVE, PATHS, responses
+from test_opencode_pending_notices import (
+    NATIVE,
+    PATHS,
+    change_reader_connection,
+    responses,
+)
 from test_opencode_pending_notices import setup as read_setup
 
 from connector.core.json_kv import JsonKeyValueStore
@@ -127,12 +132,15 @@ def test_actual_client_outbox_scoped_host_receipts_and_snapshot_without_cleaning
         async with s.client:
             ticket = s.window.begin_session(NATIVE)
             result = await s.sync.reconcile(ticket=ticket)
+            snapshot = s.sync.snapshot()
+            snapshot["notices"].clear()
+            snapshot = s.sync.snapshot()
+            assert len(snapshot["notices"]) == 2
         assert result.snapshot_ready
         assert result.delivery_requests == 3 and result.checkpointed_notices == 2
         assert result.permission_count == result.form_count == 1
         assert result.rejected_notices == result.superseded_notices == 0
         assert s.events == ["admit", "reset", *PATHS, "upsert"]
-        snapshot = s.sync.snapshot()
         assert snapshot["complete"] and len(snapshot["notices"]) == 2
         assert snapshot["scope"] == {
             "runtime": "opencode",
@@ -147,8 +155,6 @@ def test_actual_client_outbox_scoped_host_receipts_and_snapshot_without_cleaning
         assert "fields" not in json.dumps(s.sent) and "resources" not in json.dumps(
             s.sent
         )
-        snapshot["notices"].clear()
-        assert len(s.sync.snapshot()["notices"]) == 2
         s.notifier.assert_not_awaited()
         s.fallback.assert_not_awaited()
 
@@ -193,10 +199,11 @@ def test_bounded_batches_and_request_counts(count):
         s = await setup(values=values)
         async with s.client:
             result = await s.sync.reconcile(ticket=s.window.begin_session(NATIVE))
+            snapshot = s.sync.snapshot()
         assert result.snapshot_ready and result.checkpointed_notices == count
         assert result.delivery_requests == 2 + (count + 63) // 64
         assert all(len(batch) <= 64 for batch in s.sent)
-        assert len(s.sync.snapshot()["notices"]) == count
+        assert len(snapshot["notices"]) == count
 
     asyncio.run(run())
 
@@ -282,6 +289,92 @@ def test_delivery_await_fences_before_checkpoint_and_further_network(stage, chan
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("stage", ["admit", "reset", "upsert"])
+@pytest.mark.parametrize("kind", ["client", "endpoint", "limits", "closed"])
+def test_connection_change_during_host_await_does_not_checkpoint_old_receipt(
+    stage, kind
+):
+    async def run():
+        state = await setup()
+        replacements, unexpected_requests = [], []
+        persisted = None
+        writes = None
+
+        async def hook(items):
+            nonlocal persisted, writes
+            if items[0]["operation"] != stage:
+                return
+            persisted = copy.deepcopy(state.kv.values[state.sync._key])
+            writes = state.kv.writes
+            await change_reader_connection(
+                state.sync._reader, kind, replacements, unexpected_requests
+            )
+
+        state.state.hook = hook
+        try:
+            with pytest.raises(OpenCodeCalibrationChanged) as caught:
+                await state.sync.reconcile(ticket=state.window.begin_session(NATIVE))
+            assert caught.value.__context__ is None and caught.value.__cause__ is None
+            assert persisted is not None
+            assert state.kv.values[state.sync._key] == persisted
+            assert state.kv.writes == writes
+            operations = ["admit", "reset", "upsert"]
+            assert [batch[0]["operation"] for batch in state.sent] == operations[
+                : operations.index(stage) + 1
+            ]
+            assert state.requests == (list(PATHS) if stage == "upsert" else [])
+            assert unexpected_requests == []
+            if stage == "upsert":
+                assert len(persisted["entries"]) == 2
+                assert all(entry["dirty"] for entry in persisted["entries"].values())
+            else:
+                assert persisted["leaseId"] is None and persisted["entries"] == {}
+            assert state.sync._attempt is None and state.sync._outbox.needs_resync
+            with pytest.raises(NoticeSnapshotNotReady):
+                state.sync.snapshot()
+            assert not state.args["session_lock"].locked()
+            assert not state.args["publication_lock"].locked()
+        finally:
+            for resource in (state.client, *replacements):
+                await resource.aclose()
+                assert resource._closed and not resource._responses
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["client", "endpoint", "limits", "closed"])
+def test_completed_snapshot_is_revoked_when_original_connection_changes(kind):
+    async def run():
+        state = await setup()
+        replacements, unexpected_requests = [], []
+        try:
+            result = await state.sync.reconcile(
+                ticket=state.window.begin_session(NATIVE)
+            )
+            assert result.snapshot_ready
+            before = copy.deepcopy(state.kv.values)
+            writes = state.kv.writes
+            await change_reader_connection(
+                state.sync._reader, kind, replacements, unexpected_requests
+            )
+            with pytest.raises(OpenCodeCalibrationChanged):
+                state.sync.snapshot()
+            with pytest.raises(NoticeSnapshotNotReady):
+                state.sync.snapshot()
+            assert state.kv.values == before and state.kv.writes == writes
+            assert all(
+                not entry["dirty"]
+                for entry in state.kv.values[state.sync._key]["entries"].values()
+            )
+            assert len(state.sent) == 3 and unexpected_requests == []
+        finally:
+            for resource in (state.client, *replacements):
+                await resource.aclose()
+                assert resource._closed and not resource._responses
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("index", [0, 1])
 def test_owner_invalidate_during_get_blocks_following_native_or_delivery_requests(
     index,
@@ -336,27 +429,31 @@ def test_snapshot_requires_original_completed_attempt_and_full_host_scope(change
         ticket = s.window.begin_session(NATIVE)
         async with s.client:
             await s.sync.reconcile(ticket=ticket)
-        if change == "invalidate":
-            s.sync.invalidate()
-        elif change == "event":
-            s.window.require_runtime_reconcile()
-        elif change == "source":
-            s.identity.fence()
-        elif change == "clear_ticket":
-            assert s.window.mark_session_reconciled(ticket)
-        elif change == "new_ticket":
-            s.window.begin_session(NATIVE)
-        else:
-            s.sync._host = replace(
-                s.sync._host,
-                instance=RuntimeInstanceSpec("rti_other", "opencode", "Other"),
-            )
-        with pytest.raises(
-            (NoticeSnapshotNotReady, SourceIdentityError, OpenCodeCalibrationChanged)
-        ):
-            s.sync.snapshot()
-        with pytest.raises(NoticeSnapshotNotReady):
-            s.sync.snapshot()
+            if change == "invalidate":
+                s.sync.invalidate()
+            elif change == "event":
+                s.window.require_runtime_reconcile()
+            elif change == "source":
+                s.identity.fence()
+            elif change == "clear_ticket":
+                assert s.window.mark_session_reconciled(ticket)
+            elif change == "new_ticket":
+                s.window.begin_session(NATIVE)
+            else:
+                s.sync._host = replace(
+                    s.sync._host,
+                    instance=RuntimeInstanceSpec("rti_other", "opencode", "Other"),
+                )
+            with pytest.raises(
+                (
+                    NoticeSnapshotNotReady,
+                    SourceIdentityError,
+                    OpenCodeCalibrationChanged,
+                )
+            ):
+                s.sync.snapshot()
+            with pytest.raises(NoticeSnapshotNotReady):
+                s.sync.snapshot()
 
     asyncio.run(run())
 
@@ -445,9 +542,10 @@ def test_restart_reloads_intent_but_requires_new_native_reconcile(tmp_path):
             with pytest.raises(NoticeSnapshotNotReady):
                 s.sync.snapshot()
             result = await s.sync.reconcile(ticket=s.window.begin_session(NATIVE))
+            snapshot = s.sync.snapshot()
         assert result.snapshot_ready and result.checkpointed_notices == 2
-        assert {n["noticeId"] for n in s.sync.snapshot()["notices"]} == old_ids
-        assert all(n["revision"] == 1 for n in s.sync.snapshot()["notices"])
+        assert {n["noticeId"] for n in snapshot["notices"]} == old_ids
+        assert all(n["revision"] == 1 for n in snapshot["notices"])
 
     asyncio.run(run())
 
@@ -526,9 +624,10 @@ def test_new_source_uses_distinct_storage_and_never_inherits_old_identity():
             assert s.sync._key != old_sync._key
             assert s.sync._outbox.needs_resync
             result = await s.sync.reconcile(ticket=s.window.begin_session(NATIVE))
+            snapshot = s.sync.snapshot()
         assert result.snapshot_ready
         assert result.session_id != old_snapshot["scope"]["sessionId"]
-        assert {n["noticeId"] for n in s.sync.snapshot()["notices"]}.isdisjoint(
+        assert {n["noticeId"] for n in snapshot["notices"]}.isdisjoint(
             n["noticeId"] for n in old_snapshot["notices"]
         )
         assert s.kv.values[old_sync._key] == old_state
