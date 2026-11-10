@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c收尾测试/审阅通过，P1协议与Server阶段完成。接下来P2只读Connector，尚未实现OpenCode Provider或宣称可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a只读发现/传输测试及独立审阅通过，接下来P2b Provider与来源身份，尚未实现完整只读同步或宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -393,6 +393,9 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P2：Connector Provider + 只读同步
 
+- [x] P2a：实现可独立验证的loopback endpoint、注册文件读取、认证/版本探针与有界GET/SSE传输；不注册Provider、不导入会话、不开放写能力，见13.12。
+- [ ] P2b：Provider注册/非秘密配置、资源声明、持久来源generation与连续性隔离、可取消生命周期；不把连接世代当数据身份。
+- [ ] P2c：库存/历史/状态投影、事件窗口与恢复、严格分单位ingest ACK、notice权威pending baseline与故障注入；P2全部门禁通过才称只读运行时完成。
 - [ ] 实现attach发现、版本/认证、Provider注册、资源声明、可取消生命周期。
 - [ ] 实现REST/SSE fake覆盖、库存/历史/active/pending、稳定ID、分单位ACK checkpoint及notice同步白名单/校验、短stamp终态恢复和重连补偿。
 - [ ] 只广告已验证的只读能力；写操作继续unsupported。
@@ -491,8 +494,9 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
-| P1 | 协议与Server阶段完成，P1c测试/独立复核通过 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
-| P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
+| P1 | 协议与Server阶段完成，P1c已提交7367a938 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
+| P2 | P2a测试/审阅通过，随后P2b | 只读发现/传输完成，Provider/来源与同步投影待完成；见13.12 |
+| P0b、P3–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
 
@@ -601,3 +605,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立审阅review_opencode_p1b_gate通过，无剩余阻断；独立目录+门禁135、管理统计9、旧目录/selection API11通过。审阅发现的上下文协议文档漂移已修正并复核；无cwd session/Connector额外边界建议留P4上下文实现测试。
 - 静态检查：新测试Ruff和限定diff检查通过；API/旧服务文件仍有HEAD已有的FastAPI B008、sessions I001/BLE001/UP041及dashboard FURB162告警，不宣称全文件零告警、不捎带清理。使用工作区解释器与独立临时测试数据，清空外部DB/Redis；主代理扩大合跑显式设置工作区TEMP/TMP，独立审阅部分模板数据库仍用系统私有临时目录，均非生产数据库。没有uv、主力环境修改、真实服务/模型、UI构建、部署或推送。
 - P1协议与Server收尾完成后继续P2只读Provider；OpenCode原生接管执行/三端UI和D4限制保持上述边界。
+
+### 13.12 P2a完成记录（2026-11-10）
+
+- 拆分原因：P2涉及发现/传输、身份/Provider、同步三组独立风险，先交付未注册的只读薄客户端，再逐步接入；每个子单元仍实现→测试→独立审阅→文档→提交，不以P2a通过冒充整个P2。
+- P2a：按固定官方Service契约有界读取指定注册文件（默认XDG_STATE_HOME/opencode/service.json或用户.local/state），只允许本机回环HTTP(S)，不猜端口；注册password仅本地短期使用，公开配置仅passwordEnv引用。用/api/info匹配pid/声明版本，精确2.2.5才允许后续导入，其他仅诊断；不执行ensure/stop或进程信号。
+- REST/SSE：只读GET、禁环境代理/重定向、origin固定、响应/错误/帧上限、结构化脱敏错误；验证真实序列化的路由/游标、逐字节Unicode/CRLF、断开/取消/超限与关闭资源。测试用注入transport，不访问用户服务或模型。
+- 后续P2b必须将持久source generation参与AA session/条目身份，Host绑定sourceNamespace只用于可靠notice实际scope，不拿注册id/pid/port当持久数据库指纹；P2c先补OpenCode opt-in严格ingest回执，旧宽松2xx不能直接推进meta/state/timeline/inventory checkpoint。以上是实施约束，尚未实现或验收。
+- 交付：新增opencode/endpoint、discovery、client、events、errors模块，包含指定注册文件读取、环境secret引用、健康匹配、分页GET和live SSE；公开行为/实际预算见runtime-protocol/opencode-transport.md。默认JSON8MiB、SSE帧2MiB、JSON深度128、URL64KiB/128查询项、1000页/100000项；历史按页yield不累计全文。
+- 验证：主代理及独立审阅P0+P2a四模块269项通过（本阶段新增236）；6模块/3测试Ruff通过。实际客户端序列化对照固定OpenAPI及14条GET fixture；包含分页失败/循环/预算、逐字节Unicode/CRLF、EOF/取消、响应关闭OSError/HTTP异常、代理/重定向、错误体零读取及异常链检查。UNC/device预拒绝与stat→opened-handle替换不read/关闭已补正式测试。
+- 审阅修正：review_opencode_p1b_gate发现并复核修正非法authority后缀、异常上下文保留密码、凭据lone surrogate、UNC/device文件路径、查询编码预算、下一cursor非法/超限、分页中途失败及close错误回收。最终实现与增量测试均通过，无剩余阻断。旧核心四模块35通过；另一个含旧CodexProvider组合52通过/1跳过/4失败，为P1a已记录的Windows shell执行/权限/symlink/大小写基线，相关旧Provider/默认注册相对HEAD零差异。
+- 边界：未注册Provider、未发布库存/状态、未读取用户真实注册/密钥、未运行真实OpenCode/模型/uv，未构建UI/部署/推送。session分页结束仅证明传输完整，原生archived/parentID默认过滤和完整库存ACK仍由P2c核验；未把fake通过写成原生兼容性结论。保留用户既有改动及未归属临时目录，不混入提交。
