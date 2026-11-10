@@ -1408,6 +1408,85 @@ original sealed owner/source/layout/step guards, bounded ACKed templates, one
 publication lock, separate content/preview semantics and strict receipts. No
 runtime or publisher calls this new entry point yet.
 
+## Provisional preview marker codec (not wired; publication forbidden)
+
+`live_preview.py` operates on canonical `RuntimeTimelineItem` text/reasoning
+parts only. It is not a native projection converter, publisher, freshness or
+source proof, ACK, generation gate or timer. Root/tool, hidden and partial
+items are refused. The original pure converter and part-ledger input contracts
+are not relaxed. No runtime/publisher calls this codec. Default registration
+and `synchronizationReady` remain disabled.
+
+The separately labelled preview is a full provisional prefix under
+`content.opencodeProjection.livePreview`:
+
+```json
+{"version":1,"provisional":true,"previewId":"opaque_Gen-1","keyVersion":1,"text":"prefix"}
+```
+
+Exactly these fields are allowed. Version is exactly integer 1, provisional
+exactly true; previewId is 1–128 ASCII letters/digits/underscores/hyphens;
+keyVersion is an exact positive integer up to JS safe integer (no booleans or
+float coercion). Text may be empty and must be strict UTF-8, at most 64 KiB.
+`LivePreview` is immutable and omits text from its repr; malformed data produces
+sanitized errors without retaining exception chains or bodies. Wire dictionaries
+and the shared `RuntimeTimelineItem` still contain bodies and must not be logged.
+
+Attach/replace/strip deep-detach the item and change only the marker and its
+contentHash. Canonical text, other content/flags, status/type/role, source,
+order, metadata and the caller-supplied revision remain unchanged. Future
+durable publication still requires a new ledger-allocated revision; this codec
+does not authorize sending with the old one. Removing an attached marker
+restores the normalized baseline and original hash. Replacing a marker is not
+an ordering/freshness check: the caller still owns generation/version policy.
+Malformed items/markers are refused, not silently repaired. Combined content
+must fit the final JSON-escaped 96 KiB budget and the whole item 128 KiB;
+overflow returns the complete detached, unmarked baseline, never a truncated
+prefix or old marker. Invalid/oversized marker bodies are protocol errors.
+The codec owns no retained cache, tasks or I/O; message 2 MiB and strict batch
+budgets remain additional caller obligations.
+
+The reviewed future transport is restricted option A: markers use existing
+durable timeline writes, **not** an in-memory-only/ephemeral channel. They affect
+hashes, ledger digests/revisions, Server changed/updatedSeq and activity/read
+side effects. Prefixes can remain in the database/backups after display expiry;
+expiry is not erasure. The marker must never replace canonical text or be used
+as canonical copy/search/export/title/status data. It does not establish that
+SSE content is newer than REST. These side effects are not wired by this unit.
+
+All three clients' activation/expiry gates must be implemented and verified
+before any marker publication. Their future contract is:
+
+- Only strict new events on the current WS connection after
+  `session.subscribed` can activate. Event sequence equals item.updatedSeq and
+  exceeds both subscription highwater and the item's **pre-event** seen seq;
+  canonical merge and preview consideration occur in one reducer action.
+  REST/disk/cold-start/recovery/reconnect snapshots never activate; stale REST
+  must not lower seen seq or revive markers.
+- Local monotonic display lifetime is at most 30 seconds from first reception
+  of the new version, not a guarantee about native content age. Same-version
+  duplicates/revision bumps cannot renew it; genuinely higher keyVersion may
+  start a new display lifetime after simple TTL expiry.
+- Seen state is bounded by 64 `(partId, previewId)` keys, storing maxVersion,
+  retired state and required sequence only, not body/per-version history.
+  Full without marker, generation switch, source/owner/ended retirement makes
+  that previewId permanently retired within the physical WS connection, including higher
+  versions (A→B→late A cannot revive). TTL expiry alone does not retire an ID.
+- Disconnect, foreground resume and scope switch clear display immediately.
+  A new connection requires fresh subscription/highwaters. Seen overflow clears
+  all previews and disables them for the physical connection. Reset requires a
+  new physical WS object followed by its own `session.subscribed`; a second
+  subscribed message on the same WS never clears seen state or re-enables it.
+  Foreground resume/scope switch likewise need a new physical connection to
+  readmit previews. Old connection callbacks cannot mutate its successor.
+
+Server same-content revision bumps do not refresh time/seq, and its broker can
+drop old events when a subscriber queue fills. Consequently `updatedAt` plus
+client wall time and delivery of a clear marker are not reliable expiry gates.
+Full/live still need one publication lock, current ACKed baseline templates,
+sealed source/owner/layout/step guards, only-existing slots and bounded strict
+ACK handling. No canonical body overwrite is authorized by this design.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete
