@@ -60,10 +60,75 @@ from a single step event. The later engine must invalidate these facts on a
 disconnect/window change and must not let a stale projection overwrite newer
 events or pending work.
 
+## Timeline identity and representation
+
+`project_native_message` projects one native message without caching history or
+performing I/O. The caller supplies a source-verified scope, first ordering slot
+and positive monotonic revision. `message_item_id` is shared with the later live
+adapter: scope/session + native message ID + part kind + part key, never text
+deduplication or a fabricated execution ID.
+
+In the pinned normal writer, text and reasoning have **independent** ordinal
+counters starting at zero per assistant. Tools have native IDs and do not consume
+either counter. History `content` interleaves all three kinds; its global array
+index (and the database part ordinal) is not the event ordinal. For example,
+`[reasoning, tool, text, reasoning, text]` maps to
+`reasoning:0, tool:id, text:0, reasoning:1, text:1`.
+
+The fixed source paths/blobs are recorded in the protocol sources manifest:
+`runner/publish-llm-event.ts` L146–168/231–276 creates the independent counters;
+`message-updater.ts` L291–317/382–394 interleaves the parts; `projector.ts`
+L271–300 and `history.ts` L93–122 store/read a global part ordering. This is a
+normal pinned-writer rule, not an unconditional guarantee for arbitrarily
+rewritten legacy history. Publisher duplicate-tool checks do not make tool IDs
+unique by REST schema or database constraint. Duplicate IDs in one projected
+assistant are rejected explicitly, not silently merged.
+
+User, assistant text, reasoning, generic tool lifecycle, system/synthetic/skill
+text, idle/selection markers and compaction use canonical AA items. Idle/step
+markers never alter current session status or manufacture `turn.end`. Tool names,
+inputs and text output are detached; arbitrary native metadata and raw provider
+error bodies/messages are not forwarded. Tool failures use fixed safe summaries.
+An assistant root is explicitly hidden when there is no error/gap; its stable ID
+allows a newer retry projection to hide an old failure card instead of leaving it
+permanently visible. Reasoning can be complete while later assistant text streams.
+`time.streamed` ends the response text/reasoning but does not settle tools or end
+the session: the pinned runner flushes fragments and records streamed before
+joining outstanding tools. It is validated separately from `time.completed`.
+
+Representation budgets:
+
+- 1,024 parts per message, plus one reconciled root.
+- 96 KiB detached content, 128 KiB complete serialized item.
+- 2 MiB serialized items per projected message, including metadata/source overhead.
+- JSON depth 128 and 65,536 visited nodes per detached content.
+- At most 128 user attachment descriptors; no base64, source paths or file URI is
+  exported or fetched. Actual attachment transfer belongs to P4.
+
+Oversized items get an explicit partial placeholder at the same stable item ID.
+Aggregate/count overflow or unknown types produce a partial root, never a
+supposedly complete truncation. Tool file output remains native-only. Native shell
+messages currently get `unsupported_message_type`, not an invented command result.
+Attachment count overflow with empty text has a visible fixed notice, not an
+empty message. Callers/UI must also preserve and display all partial metadata;
+attachment descriptors alone are not completed file transfer or preview support.
+`complete` means **representation only**: it is not pagination completion, a
+stable event window, execution completion, an ACK, or permission to delete older
+items. Partial gaps must survive publication and must not trigger a retry storm.
+
+Callers must persist stable order slots and monotonic revisions, fence around
+publication/ACK, reconcile stale roots/parts after authoritative native changes,
+and apply oversize cooldown/explicit refresh. A raw array index cannot serve as a
+cross-message append cursor while earlier streamed messages are still growing.
+The helper provides no such scheduler, checkpoint or cache on its own.
+Text parts have no per-part completion timestamp in history. Before a streamed
+or completed fact exists, the live adapter must preserve stronger observed part
+terminal facts rather than blindly overwrite them with a weaker history status.
+
 ## Remaining integration requirements
 
-No history, notice projection or complete synchronization is delivered here.
-The runtime still needs bounded timeline/event projection, receipt-specific
+No runtime history API, live adapter, notice projection or complete synchronization
+is delivered here. The runtime still needs bounded event projection, receipt-specific
 checkpointing, source-generation isolation on persistence, pending reconciliation,
 recovery scheduling and default registration gates.
 

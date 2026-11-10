@@ -27,6 +27,8 @@
       "assistantMessageID",
       "id"
     ],
+    "textReasoningOrdinals": "independent counters by type within each assistant message, not the global history content index",
+    "toolIdUniqueness": "normal pinned publisher rejects duplicate IDs within an assistant; REST schema and legacy rewritten history do not guarantee uniqueness",
     "messageIdPrefix": "msg_",
     "sseIsReplayable": false
   },

@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646，锚点时间戳/时间线/只读同步仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480，时间线纯投影本提交交付；事件/只读同步仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -677,3 +677,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - KV version2明确扩展数值类型；合法v1整型anchor读取不写，下一次正常生命周期持久化时迁移，保留generation/库存ACK/原锚点/来源确认事实。v1夹带fractional仍非法；迁移写失败fence并保持旧落盘数据，不授权后续发布。旧版本回滚读不懂v2时保持原有fail-closed来源确认流程，不自动导入旧namespace。
 - 主代理新增20项：真实JsonKV fractional冷启往返、细小差异/整数截断不匹配、整数与等值float、v1无构造写迁移/失败/非法值、PID整数约束；18模块739 passed，3文件Ruff通过。opencode_source_identity独立3模块145 passed、3文件Ruff check/format通过；额外核验float边界、v1待确认challenge/未ACK回执迁移兼容，最终审阅无阻断。本提交交付；两组不合计为唯一总数。
 - 仅来源连续性基础修正，未接timeline/发布/默认Provider，不是原生服务兼容性证明。时间线前置源码核验还发现text/reasoning ordinal是按类型独立计数，不能直接用history全局数组index；将在下一单元记录固定证据并测试混合顺序，避免历史与实时消息重复。
+
+### 13.19 P2c-3时间线纯投影完成记录
+
+- 新增timeline.py和测试，不接Runtime/事件消费/网络/ACK/checkpoint/cache；按AA session（含来源generation）+native messageID+kind+按类型ordinal/toolID生成条目，不按文本去重、不伪造turn/execution。显式隐藏assistant根卡，支持新revision重试后清旧错误卡。
+- 固定源码复核：publish-llm-event的text/reasoning各自fragments计数；message-updater共同push，projector/history使用全局数据库part顺序。两种ordinal不是一回事。主代理与reviewer只读核验6份固定blob并录sources/facts；重复toolID虽被正常publisher拒绝，但REST/旧改写历史无唯一约束，投影明确报错而非折叠覆盖。
+- 交付文本/思考/通用工具四态、system/synthetic/skill正文、idle/选择/compact标记；步骤/历史idle不推导当前会话终态。只保留业务正文/工具输入与文本输出，不传native metadata/原始错误body；文件仅有限描述，不输出base64/source路径/工具URI，不自动抓取。shell目前明确partial降级，未谎称完整command结果。
+- 预算：1024parts+1根；content96KiB、完整item128KiB、完整message2MiB（含source/metadata开销）、depth128/65536 JSON节点、128附件描述。超大单项同ID占位；aggregate/count/未知类型显式partial根，不截断成complete、不生成同批重复root。complete只代表表示完整，不代表分页/原生执行/校准/ACK或删除许可。
+- 审阅修正：time.streamed只代表response text结束，早于工具settlement；验证该时间并将text/reasoning投影done，工具仍按自身state独立运行，绝不结束会话。补固定runner/step.ts blob及streamed+running-tool/非法时间用例。更早的单独text.ended比未streamed历史状态更强，后续live adapter须保留该事实，不盲目以弱快照回退。
+- review_opencode_p1b_gate最终审阅通过，独立最终17模块782 passed、2文件Ruff通过，另核验streamed=0和128/129附件边界。按提醒补正式附件计数边界测试；超量附件且正文为空时给可见固定占位，避免仅机器gap被空正文过滤丢失。所有partial仍须后续发布/UI保留展示，不等于文件传输已完成。
+- 主代理最终新增56项（混合part身份、错误恢复、预算、身份键/损坏JSON/depth/节点/streamed/附件边界），19模块795 passed、2文件Ruff通过；独立与主代理测试重叠，不合计为唯一总数。本提交交付纯投影，不标完整P2c-3或原生验收。
+- 后续接线必须持久稳定order槽位/单调revision，不能把变长旧message的数组index当跨message游标；发布前/ACK后fence、旧root/part回收、超限冷却及显式刷新仍由调度器实现。本单元不以partial函数通过代替完整只读同步或原生验收。

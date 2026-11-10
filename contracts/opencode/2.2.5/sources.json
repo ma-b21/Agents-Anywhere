@@ -72,6 +72,34 @@
     {
       "path": "packages/core/src/session.ts",
       "blob": "8660a673c9b08fad65a4b1f6b8d5f50247d73f09"
+    },
+    {
+      "path": "packages/core/src/session/runner/publish-llm-event.ts",
+      "blob": "a4fabb1f0dbae6c348899e48f890159b3777032d"
+    },
+    {
+      "path": "packages/core/src/session/message-updater.ts",
+      "blob": "24d9ce3528091dc5ffc467680719336bedded278"
+    },
+    {
+      "path": "packages/core/src/session/history.ts",
+      "blob": "3c85d5e8d904016bc0de5806f4a61e623f308831"
+    },
+    {
+      "path": "packages/core/src/session/projector.ts",
+      "blob": "0f0136c1768d106fafe60ef9a2277fd7124b316d"
+    },
+    {
+      "path": "packages/schema/src/session-message.ts",
+      "blob": "639ad0472eafddc7358c526064bd22748c370aa9"
+    },
+    {
+      "path": "packages/core/src/session/sql.ts",
+      "blob": "8684925220d9edeecdb066ca1b2d82afe4f46359"
+    },
+    {
+      "path": "packages/core/src/session/runner/step.ts",
+      "blob": "8d1a6c0762776a649c1ada0d5f601b2080560b30"
     }
   ]
 }
