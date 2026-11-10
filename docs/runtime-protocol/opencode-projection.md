@@ -4,6 +4,47 @@ The adapter targets the pinned 2.2.5 schema. These are internal, pure projection
 they do not subscribe, publish, commit checkpoints, register a Provider, or enable
 writes. Transport completion alone is not a reconciled inventory.
 
+## Live calibration window
+
+`LiveEventWindow` is a synchronous, single-event-loop ownership/fencing helper,
+not the synchronization engine. Call `open()` only after the real SSE subscription
+is established. Heartbeat/connection control events are handled by the caller;
+other admitted events are strict-parser JSON maps with a verified native session
+hint, or `None` for global/unknown changes. Admission detaches event bytes and
+`pop()` returns a fresh decodable value without clearing dirty state.
+
+Hard defaults are 2,048 events / 16 MiB total, 2 MiB per event, 1,024 dirty session
+IDs and 32 registered session tickets. Limits may be lowered, not raised. A second
+read of a session replaces its ticket; oldest registered tickets are evicted
+without erasing dirty sessions. Clean sessions leave no historical version table.
+Tickets match by object identity, not reconstructed epoch/serial values.
+The ticket cap does not cancel evicted reads or bound external I/O tasks; the
+scheduler must enforce its own concurrency and task/resource ownership budgets.
+
+A session event invalidates that session's ticket and the inventory ticket, not
+unrelated session work. Global/unknown events, dirty overflow, disconnect, Server
+reconnect or source reset invalidate all tickets and require full native rebase.
+Queue or byte overflow returns `False`, discards buffered events and also requires
+full rebase; it is never a clean drop. A global/dirty overflow can retain the
+current event after fencing older work. Invalid JSON/scope fences then raises a
+fixed error, without retaining a raw-payload exception chain.
+
+After all native reads, matching publication receipts and source/KV checks,
+`mark_session_reconciled(ticket)` may clear only that session's dirty bit. New
+events while reads/publication are awaited make the ticket stale. Inventory
+completion additionally requires a current inventory ticket and no dirty sessions
+or session tickets. It releases remaining buffered bytes and clears runtime dirty.
+An event window epoch is **not** a source generation, native replay cursor or ACK.
+The caller must still fence the persistent source before publication and after
+ACK, and must not interpret window completion as a business-complete inventory.
+There is no background task, I/O, checkpoint or Provider registration here.
+`runtime_dirty` means a **full** runtime rebase is required; `False` does not mean
+`dirty_sessions` is empty or an individual session is calibrated. A popped event
+and decoded maps are now owned by the consumer, not the window's byte budget.
+Before asynchronously processing a popped event, capture the window epoch and
+recheck it alongside the source before publication and after ACK. A disconnect
+can invalidate old work even when the persistent source generation is unchanged.
+
 ## Session facts and metadata
 
 `parse_native_session` consumes an **inner** `Session.Info`, not `{data: Info}`.

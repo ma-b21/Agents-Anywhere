@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480，时间线纯投影本提交交付；事件/只读同步仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471，有界校准窗口本提交交付；只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -688,3 +688,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - review_opencode_p1b_gate最终审阅通过，独立最终17模块782 passed、2文件Ruff通过，另核验streamed=0和128/129附件边界。按提醒补正式附件计数边界测试；超量附件且正文为空时给可见固定占位，避免仅机器gap被空正文过滤丢失。所有partial仍须后续发布/UI保留展示，不等于文件传输已完成。
 - 主代理最终新增56项（混合part身份、错误恢复、预算、身份键/损坏JSON/depth/节点/streamed/附件边界），19模块795 passed、2文件Ruff通过；独立与主代理测试重叠，不合计为唯一总数。本提交交付纯投影，不标完整P2c-3或原生验收。
 - 后续接线必须持久稳定order槽位/单调revision，不能把变长旧message的数组index当跨message游标；发布前/ACK后fence、旧root/part回收、超限冷却及显式刷新仍由调度器实现。本单元不以partial函数通过代替完整只读同步或原生验收。
+
+### 13.20 P2c-3有界事件校准窗口完成记录
+
+- 目标：同步引擎接线前先交付可独立故障注入的live-only窗口；单runtime最多2048事件/16MiB，每事件2MiB，dirty会话1024、在途会话校准ticket最多32。只保留有界事件与dirty提示，不造replay游标或无限会话版本表。
+- 生命周期：建立订阅后才允许取校准ticket；断线/重连/来源重置使旧ticket全部失效。每会话ticket在该会话新事件、同scope新读取或ticket LRU驱逐后无效；库存ticket在任意事件后无效，不能用旧快照或迟到ACK清掉新dirty。消费队列不代表同步完成。
+- 超限/未知全局事件：清受影响窗口并提升为runtime级重新校准，不能静默丢终态再标complete。不同会话事件不无故废弃另一会话ticket；不为已清会话留下无限版本/tombstone。完成方法只清窗口dirty，仍须调用方先完成原生读取、receipt ACK与持久fence。
+- 测试门禁：事件数/字节/单项上限、dirty折叠/最多32ticket、会话局部与库存全局失效、旧ticket ABA/重连/消费不清dirty、坏JSON脱敏、队列可回收；完成后独立审阅及提交。本单元不接真实SSE/Provider、不宣称ACK/checkpoint闭环。
+- 实现：window.py同步类按对象identity匹配ticket；同scope读取替换及LRU驱逐使旧ACK无效，不保留clean会话无限版本表。队列和dirty溢出明确提升full rebase，pop只释放window拥有的字节，不清dirty；坏JSON/scope清窗口并固定异常脱敏。详见runtime-protocol/opencode-projection.md的调用契约。
+- 主代理窗口新增75项，扩大20模块870 passed，2文件Ruff通过。独立review_opencode_p1b_gate首轮18模块857 passed、2文件Ruff通过，未发现迟到ACK/预算/资源回收阻断；两组不合计唯一总数。审阅补清调用责任：runtime_dirty只表示full rebase，False不证明会话clean；32ticket不限制已驱逐ticket对应外部I/O，调度器另设并发；pop出的对象由consumer拥有，异步处理须同时捕获并复核window epoch和source，不能仅查持久generation。
+- 窗口不是receipt、replay或完整库存证明；发布前/ACK后及KV提交前仍须校验source和窗口。无后台任务/网络/Provider注册，不影响旧Runtime。下一步接单会话原生读取→strict publication→分单位checkpoint，之后再补全量库存/实时恢复调度及pending notice；未部署/推送/启动真实服务或模型。
+- 独立最终确认无剩余阻断；新增local dirty断言后的75项与Ruff再次通过。额外固定种子20,000步交错状态机探针通过，仅为补充证据，不当作新增20,000项正式用例。本提交交付窗口单元。
