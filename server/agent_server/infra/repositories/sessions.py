@@ -365,7 +365,13 @@ class SessionRepositoryMixin:
                     select(sessions_t.c.id).where(sessions_t.c.id == session_id)
                 )
             ).first()
-            if existing is None and external_session_id is not None:
+            # OpenCode AA IDs include the persistent source generation. A bare
+            # native ID may be reused by a new source and is not a safe alias.
+            if (
+                existing is None
+                and external_session_id is not None
+                and str(identity.runtime_type) != "opencode"
+            ):
                 existing = (
                     await conn.execute(
                         select(sessions_t.c.id)
@@ -583,6 +589,7 @@ class SessionRepositoryMixin:
         async with self._engine.connect() as conn:
             explicit_query = select(
                 sessions_t.c.id,
+                sessions_t.c.runtime,
                 sessions_t.c.origin,
                 sessions_t.c.takeover,
             ).where(
@@ -599,7 +606,11 @@ class SessionRepositoryMixin:
                 explicit.takeover == 1 or explicit.origin == "platform"
             ):
                 return str(explicit.id)
-            if external_session_id:
+            resolved_type = (
+                str(identity.runtime_type) if identity is not None
+                else str(explicit.runtime) if explicit is not None else None
+            )
+            if external_session_id and resolved_type != "opencode":
                 external_query = select(sessions_t.c.id).where(
                     sessions_t.c.connector_id == connector_id,
                     sessions_t.c.external_session_id == external_session_id,
@@ -608,6 +619,12 @@ class SessionRepositoryMixin:
                     external_query = external_query.where(
                         sessions_t.c.runtime == str(identity.runtime_type),
                         sessions_t.c.runtime_id == str(identity.runtime_id),
+                    )
+                else:
+                    # An untyped legacy request must not infer OpenCode source
+                    # identity from a native external ID alone either.
+                    external_query = external_query.where(
+                        sessions_t.c.runtime != "opencode"
                     )
                 row = (
                     await conn.execute(
@@ -638,8 +655,9 @@ class SessionRepositoryMixin:
 
         The streaming ingest path used to make three separate pooled round trips
         for this (runtime identity, canonical session, enabled check). The
-        policy is unchanged: a platform or taken-over explicit row wins, then an
-        external-session match, otherwise the explicit row.
+        Legacy policy: a platform or taken-over explicit row wins, then an
+        external-session match, otherwise the explicit row. OpenCode uses only
+        the full explicit AA ID because native IDs are not source-scoped.
         """
 
         async with self._engine.connect() as conn:
@@ -679,7 +697,7 @@ class SessionRepositoryMixin:
                     runtimeId=resolved_runtime_id,
                 )
 
-            if external_session_id:
+            if external_session_id and resolved_runtime != "opencode":
                 external_query = select(sessions_t.c.id).where(
                     sessions_t.c.connector_id == connector_id,
                     sessions_t.c.external_session_id == external_session_id,
@@ -897,7 +915,11 @@ class SessionRepositoryMixin:
         for entry in entries:
             row = by_id.get(str(entry["session_id"]))
             external_session_id = entry.get("external_session_id")
-            if row is None and external_session_id is not None:
+            if (
+                row is None
+                and external_session_id is not None
+                and runtime != "opencode"
+            ):
                 row = by_external_id.get(external_session_id)
             if row is None or row["source_scan_token"] != scan_token:
                 continue

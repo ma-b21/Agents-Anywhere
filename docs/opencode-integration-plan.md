@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471，有界校准窗口本提交交付；只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471、有界窗口已提交bc284ce1、单会话读取/ACK已提交8b51e354，本提交补Server来源隔离；只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -711,3 +711,13 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 交付SessionReconciler与ProjectionCheckpointStore，接固定HTTP只读事实→window/source fence→冻结3项strict Host发布→完整receipt校验→accepted digest落盘。meta ACK后记锚点；新assert_anchor在发布前检查已有anchor，不存未ACK事实，发现同ID创建时间变化先隔离。原生schema明确msg_/frm_/per前缀；未使用表单正文不冒充完整schema校验。
 - 主代理新增125项，22模块995 passed，5文件Ruff check/format通过；独立review_opencode_p1b_gate 19模块1068 passed、5文件Ruff通过，额外5个锁等待/取消/真实null KV字节不变探针通过。组合不同且有重叠，不相加为唯一总数。独立最终无代码阻断；按读者审阅收窄文档开头纯函数范围，明确coordinator有发布/落盘但尚未接Runtime启动。详见runtime-protocol/opencode-projection.md。
 - 审阅修正：真实JsonKV的owned null与缺失用sentinel区分，不覆盖坏entry；msg_/frm_按固定schema收紧。ACK后等anchor锁期间若窗口改变，只可保留已ACK的连续性锚点，不能提交投影checkpoint或清dirty。journal不存正文、Server失败不自动重发，完全拒绝不伪成功。本单元本地提交，未部署/推送或启动真实服务/模型；默认注册仍关闭。
+
+### 13.22 P2c-3 Server OpenCode来源身份隔离完成记录
+
+- 原因：已核实upsert_connector_session、resolve_connector_session_id、resolve_connector_session_binding三入口及complete_session_inventory库存fallback均有external ID回找路径，会绕过Connector按source generation派生的AA ID；新来源复用native ID可污染旧会话。须先补Server实际绑定，不能把哈希/fixture验证当全链隔离。
+- 规则：仅OpenCode禁用按native external ID跨AA ID别名合并；显式AA ID继续验证connector/runtime/runtimeId不可变，未知ID在resolve不回绑旧会话，upsert可按新ID建独立行。不改Codex/Claude/Dsh的既有platform/takeover/别名规则。未指定runtime的旧解析也不应仅凭external ID隐式选中OpenCode会话。
+- AA创建边界：未来P3创建须由Provider持久化source generation+nativeID→实际平台AA ID的明确映射，并在同步时发送实际AA ID；不能依赖Server裸native别名把新generation误绑旧平台会话。不对已有数据库做批量迁移、删除或重写，不实现尚未授权的原生写操作。
+- 验证：隔离SQLite证明四入口同native ID/不同AA ID不折叠；覆盖同ID幂等、缺失/不提供runtime/sourceRuntime推断、旧平台或takeover不能吸走新来源、跨Connector/Runtime绑定拒绝；真实库存handler的partial/full、未知新ID不能改旧行、仅新ID被观察、旧Runtime库存别名兼容；真实HTTP ingest meta/source/state/timeline路由，审阅后独立提交。
+- 主代理新增31项，11模块230 passed；独立review_opencode_p1b_gate最终14模块499 passed、14 skipped、exit 0，新测试Ruff check/format通过。两组重叠不合计唯一总数。repository的RUF100:1、TRY004:141与HEAD基线相同，未顺带更改旧lint。
+- 独立审阅复现并修正第4库存路径，最终确认四入口无剩余阻断；只改OpenCode，不迁移数据库，不改变旧Runtime别名规则。不部署、推送或启动真实服务/模型，本地提交后继续P2c-3。
+- 下一接线门禁：Server旧增量timeline路径忽略低于max的新orderSeq、保留existing顺序，unchanged仅看contentHash，且incoming revision不是防旧屏障。仅Connector预留message槽位不能保证全链排序/防回退；须先交付OpenCode专用严格时间线策略并保留旧Runtime行为，再接持久槽位/修订与历史发布。

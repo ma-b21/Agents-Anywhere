@@ -117,6 +117,18 @@ metadata and in the identity derivation; an old calibration cannot project into
 the current source. Callers must still fence **before publication and after ACK**;
 the pure function's check does not guard a later asynchronous operation.
 
+Server resolution/upsert and inventory observations for OpenCode use the explicit full AA session ID,
+never a native external ID alias across AA IDs. Native IDs may be reused by a
+new persistent source generation; an older imported, platform or taken-over row
+must not absorb the new source. Untyped legacy resolution cannot discover an
+OpenCode session from external ID alone. Existing Codex/Claude/Dsh alias policy
+is unchanged, including inventory aliases. Unknown new-generation inventory IDs
+do not observe old rows with the same native ID; a complete scan can mark those
+unobserved old rows missing, while a partial scan leaves them unchanged.
+No database rows are migrated or deleted. Future AA-created
+OpenCode sessions must use a Provider-persisted, source-scoped mapping to their
+actual platform AA IDs, not depend on implicit Server native-ID coalescing.
+
 The revision is a deterministic content digest of projected facts. It is not
 sortable, not a native execution ID, and not an ACK/checkpoint. Parent and archived
 sessions are retained. `ordering_time` is derived from native updated, in UTC,
