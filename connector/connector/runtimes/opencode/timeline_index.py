@@ -1,0 +1,559 @@
+"""Source-bound, bounded ordering index. No message bodies or payload replay."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import uuid
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from connector.core.json_kv import JsonKeyValueStore
+from connector.runtime_protocol.errors import RuntimeUnavailableError
+from connector.runtimes.opencode.identity import (
+    MAX_SAFE_INTEGER,
+    SourceIdentityStore,
+    VerifiedSource,
+)
+from connector.runtimes.opencode.timeline import MAX_MESSAGE_PARTS
+
+INDEX_BINDING_KEY = "opencode.timelineIndexBinding"
+MESSAGE_SLOT_WIDTH = MAX_MESSAGE_PARTS + 2
+MAX_ORDER_SEQ = 2_147_483_647  # Server's PostgreSQL INTEGER column.
+_HEX = re.compile(r"[0-9a-f]{64}\Z")
+_TOKEN = re.compile(r"[0-9a-f]{32}\Z")
+_SESSION = re.compile(r"opencode-[0-9a-f]{64}\Z")
+_SCHEMA = {
+    "header": "CREATE TABLE header(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER, "
+    "generation TEXT, incarnation TEXT, revision INTEGER, scan TEXT, scan_session TEXT)",
+    "sessions": "CREATE TABLE sessions(id TEXT PRIMARY KEY)",
+    "messages": "CREATE TABLE messages(session TEXT, native TEXT, slot INTEGER, "
+    "PRIMARY KEY(session,native), UNIQUE(session,slot))",
+    "staging": "CREATE TABLE staging(position INTEGER PRIMARY KEY, native TEXT UNIQUE)",
+}
+
+
+class OpenCodeIndexError(RuntimeUnavailableError):
+    code = "opencode_timeline_index_unavailable"
+
+    def __init__(self, reason="storage"):
+        super().__init__(
+            {
+                "storage": "OpenCode timeline index is unavailable; repair and restart",
+                "capacity": "OpenCode timeline index reached its bounded capacity",
+                "busy": "OpenCode timeline index is busy; reconcile after backoff",
+                "layout": "OpenCode history layout is incomplete or changed; native reconciliation is required",
+            }[reason]
+        )
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class IndexLimits:
+    max_sessions: int = 1024
+    max_messages: int = 100000
+    max_staged: int = 100000
+    # Leave 1 MiB for rollback-journal framing within its separate 64 MiB cap.
+    max_main_bytes: int = 63 * 1024 * 1024
+
+    def __post_init__(self):
+        for value, ceiling in (
+            (self.max_sessions, 1024),
+            (self.max_messages, 100000),
+            (self.max_staged, 100000),
+            (self.max_main_bytes, 63 * 1024 * 1024),
+        ):
+            if type(value) is not int or not 1 <= value <= ceiling:
+                raise ValueError("Invalid OpenCode timeline index budget")
+        if self.max_main_bytes < 32768 or self.max_main_bytes % 4096:
+            raise ValueError("Invalid OpenCode timeline index page budget")
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutScan:
+    generation: str
+    session_id: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutCommit:
+    session_id: str
+    observed_messages: int
+    revision: int
+
+
+def _uuid(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = uuid.UUID(value)
+        return parsed.version == 4 and str(parsed) == value
+    except ValueError:
+        return False
+
+
+def _native_id(value, prefix):
+    if (
+        not isinstance(value, str)
+        or not value.startswith(prefix)
+        or len(value) > 512
+        or len(value) <= len(prefix)
+        or any(ord(char) < 33 or ord(char) == 127 for char in value)
+    ):
+        raise OpenCodeIndexError("layout")
+    invalid = False
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        invalid = True
+    if invalid:
+        raise OpenCodeIndexError("layout")
+    return value
+
+
+def _native_hash(value):
+    value = _native_id(value, "msg_")
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+class TimelineIndex:
+    """One synchronous owner on the runtime loop; transactions are short/bounded.
+
+    Construction does no I/O. initialize() is explicit and requires a verified
+    source. The caller owns stream/window fences around every async operation.
+    This index does not acknowledge Server receipts or make history complete.
+    """
+
+    def __init__(
+        self,
+        kv: JsonKeyValueStore,
+        identity: SourceIdentityStore,
+        path: Path,
+        *,
+        limits=None,
+    ):
+        self._kv = kv
+        self._identity = identity
+        self.path = Path(path).resolve(strict=False)
+        self.limits = limits or IndexLimits()
+        self._binding: dict[str, Any] | None = None
+        self._failed = False
+
+    def _fail(self):
+        self._failed = True
+        self._identity.fence()
+        raise OpenCodeIndexError()
+
+    def _check(self, source):
+        if self._failed:
+            raise OpenCodeIndexError()
+        self._identity.assert_current(source)
+
+    def _read_binding(self):
+        missing = object()
+        failed = False
+        try:
+            value = (
+                self._kv.read_document()["values"].get(INDEX_BINDING_KEY, missing)
+                if isinstance(self._kv, JsonKeyValueStore)
+                else self._kv.get(INDEX_BINDING_KEY)
+            )
+            if not isinstance(self._kv, JsonKeyValueStore) and value is None:
+                value = missing
+        except Exception:  # noqa: BLE001
+            failed = True
+        if failed:
+            self._fail()
+        if value is missing:
+            return None
+        if (
+            not isinstance(value, dict)
+            or value.keys() != {"version", "generation", "incarnation", "revisionFloor"}
+            or type(value["version"]) is not int
+            or value["version"] != 1
+            or not _uuid(value["generation"])
+            or not _uuid(value["incarnation"])
+            or type(value["revisionFloor"]) is not int
+            or not 0 <= value["revisionFloor"] <= MAX_SAFE_INTEGER
+        ):
+            self._fail()
+        return dict(value)
+
+    def _persist_binding(self, source, binding, *, expected):
+        self._check(source)
+        if self._read_binding() != expected:
+            self._fail()
+        failed = False
+        try:
+            self._kv.set(INDEX_BINDING_KEY, binding)
+        except Exception:  # noqa: BLE001
+            failed = True
+        if failed:
+            self._fail()
+        self._check(source)
+        self._binding = dict(binding)
+
+    def _connect(self):
+        if self.path.stat().st_size > self.limits.max_main_bytes:
+            raise OpenCodeIndexError("capacity")
+        journal = Path(str(self.path) + "-journal")
+        if journal.exists() and journal.stat().st_size > 64 * 1024 * 1024:
+            raise OpenCodeIndexError("capacity")
+        conn = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=0.25)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("PRAGMA synchronous=FULL")
+            if conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+                raise OpenCodeIndexError()
+            if conn.execute("PRAGMA page_size").fetchone()[0] != 4096:
+                raise OpenCodeIndexError()
+            conn.execute(f"PRAGMA max_page_count={self.limits.max_main_bytes // 4096}")
+            return conn
+        except BaseException:
+            conn.close()
+            raise
+
+    @staticmethod
+    def _header(conn):
+        row = conn.execute("SELECT * FROM header WHERE id=1").fetchone()
+        if (
+            row is None
+            or type(row["version"]) is not int
+            or row["version"] != 1
+            or not _uuid(row["generation"])
+            or not _uuid(row["incarnation"])
+            or type(row["revision"]) is not int
+            or not 0 <= row["revision"] <= MAX_SAFE_INTEGER
+            or (row["scan"] is None) != (row["scan_session"] is None)
+            or (
+                row["scan"] is not None
+                and (
+                    not isinstance(row["scan"], str)
+                    or not _TOKEN.fullmatch(row["scan"])
+                    or not isinstance(row["scan_session"], str)
+                    or not _SESSION.fullmatch(row["scan_session"])
+                )
+            )
+        ):
+            raise OpenCodeIndexError()
+        return row
+
+    def _execute(self, source, action, *, binding=None):
+        self._check(source)
+        if (
+            binding is None
+            and self._binding is not None
+            and self._binding["generation"] != source.generation
+        ):
+            raise OpenCodeIndexError()
+        binding = binding or self._binding
+        if binding is None:
+            raise OpenCodeIndexError()
+        if self._read_binding() != binding:
+            self._fail()
+        failure = None
+        result = None
+        try:
+            with closing(self._connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                head = self._header(conn)
+                if (
+                    head["generation"] != binding["generation"]
+                    or head["incarnation"] != binding["incarnation"]
+                    or head["revision"] < binding["revisionFloor"]
+                ):
+                    raise OpenCodeIndexError()
+                result = action(conn, head)
+        except OpenCodeIndexError as exc:
+            failure = exc.reason
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            failure = (
+                "busy"
+                if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                else ("capacity" if code == sqlite3.SQLITE_FULL else "storage")
+            )
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            failure = "storage"
+        if failure == "storage":
+            self._fail()
+        if failure is not None:
+            raise OpenCodeIndexError(failure)
+        self._check(source)
+        return result
+
+    def initialize(self, source: VerifiedSource):
+        self._check(source)
+        binding = self._read_binding()
+        failed = False
+        try:
+            exists = self.path.exists()
+        except OSError:
+            failed = True
+        if failed or (binding is None) != (not exists):
+            self._fail()
+        if binding is None:
+            binding = {
+                "version": 1,
+                "generation": source.generation,
+                "incarnation": str(uuid.uuid4()),
+                "revisionFloor": 0,
+            }
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(fd)
+                with closing(self._connect()) as conn, conn:
+                    for statement in _SCHEMA.values():
+                        conn.execute(statement)
+                    conn.execute("PRAGMA user_version=1")
+                    conn.execute(
+                        "INSERT INTO header VALUES(1,1,?,?,0,NULL,NULL)",
+                        (source.generation, binding["incarnation"]),
+                    )
+            except (OSError, sqlite3.Error, OpenCodeIndexError):
+                failed = True
+            if failed:
+                self._fail()  # Preserve a half-initialized file; never reset it.
+            self._persist_binding(source, binding, expected=None)
+
+        def validate(conn, head):
+            objects = conn.execute(
+                "SELECT name,type,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
+            ).fetchall()
+            if (
+                len(objects) != len(_SCHEMA)
+                or {row["name"] for row in objects} != set(_SCHEMA)
+                or any(
+                    row["type"] != "table" or row["sql"] != _SCHEMA[row["name"]]
+                    for row in objects
+                )
+            ):
+                raise OpenCodeIndexError()
+            if (
+                conn.execute("PRAGMA user_version").fetchone()[0] != 1
+                or conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+            ):
+                raise OpenCodeIndexError()
+            for table, ceiling in (
+                ("sessions", 1024),
+                ("messages", 100000),
+                ("staging", 100000),
+            ):
+                if (
+                    conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    > ceiling
+                ):
+                    raise OpenCodeIndexError()
+            if conn.execute("SELECT COUNT(*) FROM header").fetchone()[0] != 1:
+                raise OpenCodeIndexError()
+            for row in conn.execute("SELECT id FROM sessions"):
+                if not isinstance(row[0], str) or not _SESSION.fullmatch(row[0]):
+                    raise OpenCodeIndexError()
+            for row in conn.execute(
+                "SELECT m.native,m.slot,s.id FROM messages m LEFT JOIN sessions s ON s.id=m.session"
+            ):
+                if (
+                    row["id"] is None
+                    or not isinstance(row["native"], str)
+                    or not _HEX.fullmatch(row["native"])
+                    or type(row["slot"]) is not int
+                    or row["slot"] < 0
+                    or (row["slot"] + 1) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
+                ):
+                    raise OpenCodeIndexError()
+            for position, row in enumerate(
+                conn.execute("SELECT position,native FROM staging ORDER BY position")
+            ):
+                if (
+                    head["scan"] is None
+                    or row["position"] != position
+                    or not isinstance(row["native"], str)
+                    or not _HEX.fullmatch(row["native"])
+                ):
+                    raise OpenCodeIndexError()
+            if binding["generation"] != source.generation:
+                # A verified NEW generation changes all AA IDs. Reset only this
+                # owned index, after validating its old binding/incarnation.
+                for table in ("messages", "sessions", "staging"):
+                    conn.execute(f"DELETE FROM {table}")
+                fresh = {
+                    "version": 1,
+                    "generation": source.generation,
+                    "incarnation": str(uuid.uuid4()),
+                    "revisionFloor": 0,
+                }
+                conn.execute(
+                    "UPDATE header SET generation=?,incarnation=?,revision=0,scan=NULL,scan_session=NULL WHERE id=1",
+                    (source.generation, fresh["incarnation"]),
+                )
+                return fresh
+            return {**binding, "revisionFloor": head["revision"]}
+
+        previous = binding
+        binding = self._execute(source, validate, binding=binding)
+        # Repairs only a DB-ahead-of-KV crash gap, never a DB-below-floor rollback.
+        self._persist_binding(source, binding, expected=previous)
+
+    def _session(self, source, native_id):
+        _native_id(native_id, "ses")
+        return self._identity.session_id(source, native_id)
+
+    @staticmethod
+    def _scan(head, source, scan):
+        if (
+            not isinstance(scan, LayoutScan)
+            or scan.generation != source.generation
+            or not isinstance(scan.token, str)
+            or not _TOKEN.fullmatch(scan.token)
+            or not isinstance(scan.session_id, str)
+            or not _SESSION.fullmatch(scan.session_id)
+            or head["scan"] is None
+            or head["scan"] != scan.token
+            or head["scan_session"] != scan.session_id
+        ):
+            raise OpenCodeIndexError("layout")
+
+    def begin_layout(self, source, native_id):
+        session_id = self._session(source, native_id)
+        scan = LayoutScan(source.generation, session_id, secrets.token_hex(16))
+
+        def begin(conn, _head):
+            conn.execute("DELETE FROM staging")
+            conn.execute(
+                "UPDATE header SET scan=?,scan_session=? WHERE id=1",
+                (scan.token, session_id),
+            )
+
+        self._execute(source, begin)
+        return scan
+
+    def append_layout_page(self, source, scan, message_ids):
+        if not isinstance(message_ids, (list, tuple)) or len(message_ids) > 100:
+            raise OpenCodeIndexError("layout")
+        hashes = [_native_hash(value) for value in message_ids]
+        if len(hashes) != len(set(hashes)):
+            raise OpenCodeIndexError("layout")
+
+        def append(conn, head):
+            self._scan(head, source, scan)
+            count = conn.execute("SELECT COUNT(*) FROM staging").fetchone()[0]
+            if count + len(hashes) > self.limits.max_staged:
+                raise OpenCodeIndexError("capacity")
+            if (
+                hashes
+                and conn.execute(
+                    f"SELECT 1 FROM staging WHERE native IN ({','.join('?' for _ in hashes)}) LIMIT 1",
+                    hashes,
+                ).fetchone()
+            ):
+                raise OpenCodeIndexError("layout")
+            conn.executemany(
+                "INSERT INTO staging VALUES(?,?)",
+                ((count + i, value) for i, value in enumerate(hashes)),
+            )
+
+        self._execute(source, append)
+
+    @staticmethod
+    def _next_revision(conn, head):
+        if head["revision"] >= MAX_SAFE_INTEGER:
+            raise OpenCodeIndexError("capacity")
+        revision = head["revision"] + 1
+        conn.execute("UPDATE header SET revision=? WHERE id=1", (revision,))
+        return revision
+
+    def _floor(self, source, revision):
+        self._persist_binding(
+            source, {**self._binding, "revisionFloor": revision}, expected=self._binding
+        )
+
+    def finish_layout(self, source, scan, *, complete):
+        if complete is not True:
+            raise OpenCodeIndexError("layout")
+
+        def finish(conn, head):
+            self._scan(head, source, scan)
+            tail = conn.execute(
+                "SELECT COALESCE(MAX(slot),-1) FROM messages WHERE session=?",
+                (scan.session_id,),
+            ).fetchone()[0]
+            prior = -1
+            first_new = None
+            observed = 0
+            for row in conn.execute(
+                "SELECT s.position,m.slot FROM staging s LEFT JOIN messages m ON m.session=? AND m.native=s.native ORDER BY s.position",
+                (scan.session_id,),
+            ):
+                observed += 1
+                if row["slot"] is None:
+                    first_new = row["position"] if first_new is None else first_new
+                elif first_new is not None or row["slot"] <= prior:
+                    raise OpenCodeIndexError("layout")
+                else:
+                    prior = row["slot"]
+            added = 0 if first_new is None else observed - first_new
+            total = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            exists = conn.execute(
+                "SELECT 1 FROM sessions WHERE id=?", (scan.session_id,)
+            ).fetchone()
+            if added and (
+                total + added > self.limits.max_messages
+                or (tail + added + 1) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
+                or (
+                    exists is None
+                    and conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+                    >= self.limits.max_sessions
+                )
+            ):
+                raise OpenCodeIndexError("capacity")
+            if added:
+                conn.execute(
+                    "INSERT OR IGNORE INTO sessions VALUES(?)", (scan.session_id,)
+                )
+                conn.execute(
+                    "INSERT INTO messages SELECT ?,native,?+position-?+1 FROM staging WHERE position>=?",
+                    (scan.session_id, tail, first_new, first_new),
+                )
+            revision = self._next_revision(conn, head)
+            conn.execute("DELETE FROM staging")
+            conn.execute("UPDATE header SET scan=NULL,scan_session=NULL WHERE id=1")
+            return LayoutCommit(scan.session_id, observed, revision)
+
+        result = self._execute(source, finish)
+        self._floor(source, result.revision)
+        return result
+
+    def message_slot(self, source, native_id, message_id):
+        session_id = self._session(source, native_id)
+        native_hash = _native_hash(message_id)
+
+        def read(conn, _head):
+            row = conn.execute(
+                "SELECT slot FROM messages WHERE session=? AND native=?",
+                (session_id, native_hash),
+            ).fetchone()
+            if row is None:
+                raise OpenCodeIndexError("layout")
+            slot = row[0]
+            if (
+                type(slot) is not int
+                or not 0
+                <= slot * MESSAGE_SLOT_WIDTH
+                <= MAX_ORDER_SEQ - MESSAGE_SLOT_WIDTH + 1
+            ):
+                raise OpenCodeIndexError()
+            return slot * MESSAGE_SLOT_WIDTH
+
+        return self._execute(source, read)
+
+    def reserve_revision(self, source):
+        revision = self._execute(source, self._next_revision)
+        self._floor(source, revision)
+        return revision

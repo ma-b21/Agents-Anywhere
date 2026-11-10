@@ -268,6 +268,56 @@ Text parts have no per-part completion timestamp in history. Before a streamed
 or completed fact exists, the live adapter must preserve stronger observed part
 terminal facts rather than blindly overwrite them with a weaker history status.
 
+## Persistent message-block index
+
+`TimelineIndex` is an internal, explicit-path SQLite sidecar with one synchronous
+owner per runtime. Construction does no storage I/O. It is not registered in the
+runtime start path. `initialize(verified_source)` is required before normal use;
+only that method may rotate an already validated old generation to a verified new
+one. Normal operations reject a source generation different from the binding.
+Callers still own event-window/source fences before publishing and after ACKs;
+a persisted index revision is an allocation high-water mark, not an accepted
+Server receipt or proof of a complete native read.
+
+The small JsonKV binding carries version, source generation, random incarnation
+and revision floor. SQLite must match it. Missing one side, malformed owned null,
+schema/row corruption, incarnation mismatch or a database revision below the
+floor fences the source. The same namespace is never silently rebuilt empty.
+Every operation rechecks the persistent binding; a changed binding cannot be
+overwritten from the in-memory cache. This is not a multi-process CAS/ownership
+protocol: callers must enforce the single-owner lifecycle.
+
+Message slots/revisions commit to SQLite first, then the floor commits to JsonKV,
+then the API may return success. An interruption between those writes permits
+only a same-incarnation database-ahead floor repair on reinitialization, never a
+rollback. Failed bootstrap preserves its partial file. A generation rotation
+interrupted between the two stores fails closed; it is not automatically retried
+as a fresh empty index. No native files/history are changed by this module.
+
+`begin_layout` replaces the sole staged scan and issues a random scope ticket.
+`append_layout_page` stores at most 100 hashed native message IDs per call, not
+message bodies. `finish_layout(complete=True)` must be called only after a full
+ascending native traversal and caller fences. It allocates message blocks only
+after verifying that known IDs are an ordered subsequence of the saved layout
+and unknown IDs occur only as an observed suffix. Cross-page duplicates,
+reordering and middle insertions are explicit layout errors. Omissions do not
+delete mappings or reclaim slots; a returning message uses its old block.
+Start a new fenced scan after restart; do not resume a stored ticket as a native
+snapshot/replay cursor.
+
+Each block reserves 1,026 order positions, within Server's signed int32 range.
+The index is bounded to 1,024 sessions, 100,000 saved messages and 100,000 staged
+IDs, a 63 MiB main file and a separate 64 MiB DELETE rollback-journal allowance.
+There is no WAL or persistent-slot LRU. Capacity refuses new identities but keeps
+existing mapping reads and revisions usable where no further disk growth is
+needed; actual storage exhaustion can also prevent writes. Busy is retryable only
+with caller backoff; storage/corruption failures fence publication. Error strings
+and exception chains do not expose underlying paths or storage errors.
+
+This unit does not persist part slots/digests/tombstones, ACK journals or payloads,
+provide a wire adapter, reconcile removed items, publish history or clear dirty
+flags. Those are separate integration requirements below.
+
 ## Remaining integration requirements
 
 No runtime history API, live adapter, notice projection or complete synchronization

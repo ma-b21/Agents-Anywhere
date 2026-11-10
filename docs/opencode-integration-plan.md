@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471、有界窗口已提交bc284ce1、单会话读取/ACK已提交8b51e354，本提交补Server来源隔离；只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471、有界窗口已提交bc284ce1、单会话读取/ACK已提交8b51e354、Server来源隔离已提交ee342f30、严格增量时间线已提交1a3d55e1，本单元补Connector持久message块/全局revision索引；只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -733,3 +733,16 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 新增81项通过；主代理最终12模块311 passed，独立review_opencode_p1b_gate最终16模块581 passed、14 skipped、exit 0，另4个事务回滚/并发修订/批内交换槽/JSON类型探针通过；重叠不合计唯一总数。Server cwd六文件Ruff check与三新文件format通过，旧timeline.py的SIM117与HEAD静态基线相同，不顺带修复。仅隔离SQLite及静态PG范围/连接核验，未运行真实PostgreSQL。
 - 审阅修正lane锁内invalidate死锁、raw sessionId被legacy rewrite掩盖及额外items字段绕过、PG int32 order边界、事务内读避免第三checkout、typed JSON bool/number比较；均补正式负例。独立最终无剩余阻断，本地提交，不推送/部署/启动真实服务。
 - 完成边界：未解决内部hidden/inProgress状态与metadata到Server canonical模型的wire转换，也未交付稳定槽/修订持久ledger、历史rebase或完整同步；后续逐项接线，不把本Server门禁当OpenCode可用。
+
+### 13.24 P2c-3 Connector持久message块/全局revision索引完成记录
+
+- 目的：本单元固定message块、持久全局revision高水位；后续再补part槽/digest/tombstone，不能依赖LRU缓存或每次增长的part数组下标。采用runtime独享SQLite sidecar，不把全历史manifest写进每次都全量重写的JsonKV；当前只存来源generation/incarnation、AA会话/native message哈希、message槽、分页票据和revision，不存正文、路径、凭据或事件。
+- 身份/崩溃：JsonKV保存小型索引绑定（版本、generation、incarnation、revision floor），SQLite header必须匹配；初始化独占创建、落索引后才写KV绑定，任一半初始化/缺失/损坏/错incarnation fail closed，不空建同namespace复用槽与版本。先事务预留槽/版本，再更新KV floor，再允许发布；ACK事实另存，重启只读原生，不从索引重放payload。新source只允许在验证旧绑定后显式轮换自己的索引，不迁移/删除原生历史。
+- 布局：asc完整分页只将短ID逐页staging，不保留全文；完整终页并复核window/source后才接纳新message槽。已知顺序只能是旧布局subsequence，未知ID仅能在观察到的末尾追加；删除不复用槽，重排/中间插入明确partial+冷却，待受保护rebase，不静默重新编号。每message预留1026槽（1024parts+root+余量），跨message增长互不影响，并受Server PG int32上限约束。
+- 预算：当前最多1024会话、100000 message映射、100000 staging ID，每页最多100 ID；SQLite main上限63MiB（给rollback journal framing留余量），DELETE rollback journal最多再64MiB，不使用WAL，总预算小于128MiB。达到身份容量后拒绝新身份，但已有mapping读取/布局复核/revision预留仍可用，不LRU淘汰持久槽；磁盘真正无写入空间时不能保证任何写入，须退避/修复。活跃正文LRU32、part映射预算另由后续单元落实。busy/容量与损坏/I/O分开报固定脱敏错误，不无限重试。
+- 本单元先冻结并测试source-bound索引生命周期、逐页布局和单调revision预留；part tombstone/ACK journal、canonical wire adapter和调用调度按实际实现状态单列，不提前称完整同步或Provider可用。测试需覆盖半初始化、KV/SQLite任一点失败、删除索引但绑定仍在、错来源、超限、旧scan、跨页重复/重排、重启revision不退与既有身份容量恢复，独立审阅后提交。
+- 已交付timeline_index.py：严格schema/逐行哈希与归属校验、单owner短事务、每操作复核小KV绑定、expected floor防覆盖、来源切换仅initialize显式轮换；普通API不能把新generation写入旧header。无活动scan/伪造空字段票据拒绝，重启须从新订阅窗口重新begin，不把staging当replay游标。
+- 正式新增68项，主代理22模块1189 passed，2文件Ruff check/format通过。独立review_opencode_p1b_gate最终20模块952 passed、2 skipped、5 deselected、exit0，2文件Ruff通过；另固定种子300步布局/分页/重启/不回收槽探针通过，不按300项测试计数。组合重叠，不相加为唯一总数。
+- 独立首轮5个旧Provider用例因Windows平台限制失败（Codex两项Unix executable语义、Codex/Dsh两项symlink权限、一项Codex HOME大小写期望），最终明确排除这5项，不报告全套跨平台通过。未修改这些旧实现/测试；全部OpenCode正式用例均通过。
+- 审阅发现的跨generation漏校验、运行中owned-null被缓存覆盖及空scan票据均已修复并补负例；schema筛除改精确sqlite_前缀匹配，额外sqlitex表不能被通配符隐藏。真实临时SQLite BUSY/FULL、DB提交/KV失败、初始化/轮换中断均验证。两份契约经独立核对无阻断；本地提交，不推送/部署/启动真实服务。
+- 下一单元先处理canonical wire适配：内部hidden/inProgress与partial元数据目前不能直接送Server；必须保留同ID恢复/显式partial语义，再继续part槽/digest/tombstone和有界读取发布调度。索引本身不发布或确认历史，不清dirty、不默认注册Provider。
