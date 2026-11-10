@@ -1010,12 +1010,73 @@ snapshot authorization after whole-session clean, task/owner eviction and Server
 reconnect recovery remain runtime-enablement gates; this is current-calibration
 evidence only, not an enabled noticeSnapshot RPC or native end-to-end claim.
 
+## Whole-session read calibration owner
+
+`SessionCalibrationOwner` joins one native/AA session using one original live
+ticket: meta/source/state strict ACKs, complete two-pass history including missing
+message hides, and a complete reliably ACKed pending-notice snapshot. A caller
+supplies three distinct locks: overall session, index-wide history, and runtime
+publication. Notice uses a separate private read lock. The runtime must share the
+history/publication locks across all users and separately bound admitted owners,
+waiting tasks and aggregate memory. The owner starts no tasks or retries.
+
+The call captures its owner generation before waiting for the overall lock.
+Public IO-free `invalidate()` changes that generation and CAS-revokes only its
+original window ticket/proof, invalidates notice readiness and releases cached
+bytes. A cancelled waiter owns no attempt and cannot invalidate running work.
+Runtime eviction must still invalidate, cancel and **await** its own tasks. Old
+exception cleanup matches attempt identity and cannot discard replacement work.
+Previously accepted disk facts are not rolled back.
+
+History's original layout capability is captured immediately after its result,
+with matching AA scope, revision and count. It is checked at pending join
+boundaries, before sealing and on cache access against the same index and persistent
+layout header. A newer layout cannot certify an older read. Original source,
+client/endpoint/limits, open-client state and scoped Host object/five-field binding
+remain fences. Checkpoint handles may be per session only with the same identity
+and KV and common publication lock across prepare/send/anchor/ACK; they reload the
+runtime-owned document synchronously rather than caching it across an await.
+Notice's internal delivery ACKs do not carry an owner-layout guard: a layout
+change can retain accepted pending facts, but the owner then rejects the join
+before seal. This is not a promise of zero internal ACKs after a layout change.
+
+`ready` means these reads/ACKs are complete, not a native cross-REST transaction,
+zero event-delivery delay, runtime/inventory readiness, or write authorization.
+`state_calibrated` separately reports whether the native state projection could
+determine a status. A tied timestamp or unanchored outcome can retain an explicit
+uncertain/disconnected state while the complete read join is ready. Partial ACKs,
+incomplete history, representation gaps, incomplete notices, pending-count or
+blocking-state mismatches and cache capacity return structured not-ready reasons;
+there is no automatic hot retry. Known safe errors and cancellation are preserved;
+unknown local/Host failures are sanitized.
+
+Before seal, the full notice JSON snapshot must match all four scope fields and
+its pending count, and be at most 1 MiB of actual UTF-8 bytes (configurable only
+downwards). Scope, lease and all settled watermarks count even with no pending
+notices; over-capacity is not truncated. The final freeze/check/seal/cache tail has
+no await. Any failed tail revokes only this attempt's proof. Seal clears only this
+session's dirty ticket, not runtime dirty, buffered events or inventory work.
+
+`snapshot()` returns a detached JSON copy of those frozen bytes using this owner's
+original registered `SessionCleanProof` and all original fences. It never passes
+a fresh ticket to old data or invokes the child notice snapshot after seal has
+consumed its ticket. Event/ABA, proof FIFO eviction, disconnect, source/client/Host
+or layout changes revoke access. Nothing is restored across restart. The 1 MiB
+limit is one frozen notice value, **not** total owner memory: the notice outbox has
+its own bounded state (up to 4 MiB), and decoding has transient copies. The later
+runtime admission/recovery layer must budget all of these together.
+
+This helper is currently exercised only with synthetic native REST and offline
+real Host/Server HTTP receipts; it is not wired to a Provider or noticeSnapshot
+RPC, and does not establish live OpenCode end-to-end behavior.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live adapter or complete
 synchronization is delivered here. The bounded native history reader now joins
 the projection/index/journal/publisher helpers in isolated tests; the runtime still
-needs scheduling, whole-session reconciliation, recovery, shared-lock ownership and
+needs scheduling, runtime wiring of whole-session reconciliation, recovery,
+shared-lock ownership and
 default registration gates. Native end-to-end behavior is not yet validated.
 
 The session parser and source-identity anchors preserve fractional timestamps as

@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。历史/notice、整message缺失隐藏发布及恢复b7726ce6已提交；同原ticket的状态/通知来源护栏通过扩大测试和独立审阅，接下来推进整体校准owner与恢复调度。各单元提交与证据见13.12–13.39。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。同原ticket护栏5a222498、原对象clean证明5e6accf1已提交；单session整体只读校准owner通过扩大回归及最终独立审阅，接下来推进恢复调度/运行时接线。各单元提交与证据见13.12–13.41。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -966,3 +966,17 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 实现和首轮七模块354 passed，两个文件Ruff check/format通过；新正式测试含三组各300步有界状态机模型、真实ABA、原ticket消费后不能撤新proof、两个FIFO独立容量及inventory门禁。协议已同步，继续扩大回归与独立最终审阅；尚未在生产runtime调用seal清业务dirty。
 - 最终新模块27 passed、主代理扩大Connector2042 passed、Server实际HTTP/strict回执桥接6 passed（无skip）；独立稳定最新版41模块2062 passed、Server桥接6 passed、24 seeds×800共19200步公共合同模型与容量/生命周期/旧inventory重clean ABA探针全部通过。新默认32+32+1硬界和valid invalidate→同epoch再seal后旧inventory永不复活已正式化；两文件Ruff check/format、限定diff及两文档最终审阅通过，无代码阻断；与354等重叠组合不相加。
 - 本单元仅window受控capability API，没有整体owner调用、业务dirty清理、持久proof/RPC/Provider注册。缓存proof驱逐不等于Server事实失效；整体owner仍须独立固定source/Host/client/布局及冻结notice值。独立本地提交后直接实现三组件整体校准owner，不使用真实服务/模型、push或部署。
+
+### 13.41 P2c-3 单session整体只读校准owner完成记录
+
+- 前置clean能力已提交5e6accf1。新增SessionCalibrationOwner，绑定一个native/AA session、原source/client/endpoint/limits、matching scoped Host原对象/五字段、同TimelineIndex及其源；内部唯一持有Session/History/Notice三个reconciler。调用方必须提供不同的overall/session、index-wide history、runtime publication锁；Notice用私有独立锁，锁序overall→各子读取/内部锁→publication→identity，不能整体持publication再调用子模块。owner不创建任务或重试，未来runtime仍须先admit最多32 owner并限制等待/在途任务和聚合缓存字节。
+- 获overall锁后才能创建attempt nonce和唯一begin_session ticket，等待者取消/失效不得invalidate正在运行owner。按meta/source/state→两遍history含缺失→pending/notice顺序，以同一原ticket校准并在每个边界复核owner。owner.invalidate同步CAS撤其原ticket/proof、释放缓存并Notice.invalidate，不IO/造事件/开任务；runtime随后cancel并await自己的任务，旧异常finally仅凭attempt对象身份清理，不碰新owner。History暂不新增external guard：owner失效时CAS撤原ticket，其内部每await的原ticket门禁自然阻断ACK。
+- ready必须三个结果AA scope一致、meta三项严格ACK、history.read_complete且representation_complete、notice.snapshot_ready且当前snapshot成功，Session的blockingPending布尔还须与本轮notice完整pending数量是否非零一致；矛盾/partial/未ACK只返回结构化not-ready原因并保留dirty，不制造热重试。完整不等于原生跨REST事务、无SSE延迟、库存/runtime ready或写权限。
+- 原ticket仍current时取得并冻结已ACK notice snapshot，单owner缓存最多1MiB（可下调，不能上调，含空pending的scope/lease/watermark）。原对象/布局再复核后同一无await尾段seal并保存proof+冻结值；缓存超限明确not-ready，不静默截断或丢pending。owner.snapshot只凭自身原attempt、CleanProof、原client/Host/source和原layout能力返回新JSON副本，不接受新ticket、不调用清票后已失效的子Notice.snapshot；缓存不持久化/不跨重启，FIFO proof撤销必拒绝，不能因dirty=False恢复。
+- 测试实际合成REST→三个真实reconciler→scoped Host/strict/outbox→seal，空/非空pending、部分ACK/不完整history/representation gap/pending矛盾、缓存上限、每个锁与Host/最后yield取消、独立invalidate、来源/原对象/布局/ABA/FIFO与seal后失败精确回退；已有Server鉴权HTTP离线桥接扩整体owner正反例。独立设计与实现审阅、扩大回归、两文档后单独commit，不注册Provider/RPC/运行时订阅、不清runtime dirty/库存、不使用真实服务或push/部署。
+- 独立设计审阅通过，无新增用户决策。reconcile入口捕获generation，获overall锁后复核，public invalidate递增generation，防失效旧waiter重新begin；等待者取消本身不伤运行attempt。History返回后立即无await捕获原LayoutCommit，核对session/revision/count，后续notice、seal及snapshot均复核该原capability与持久头，不以尾部“最新layout”给旧读取背书。snapshot精确核对runtime/runtimeId/sessionId/sourceNamespace四字段、pending完整数量与blockingPending，不能只比较两个布尔。
+- ready仅表示这一原ticket的完整读取/严格ACK与完整通知缓存，不承诺原生状态确定；state_calibrated独立表达，时间戳tie或未锚定outcome仍保留原投影的disconnected/uncertain。冻结值按完整UTF-8 JSON计≤1MiB，含scope/lease/空notices/settled watermarks；这不是整个owner总内存预算，Notice outbox还有最多4MiB持久state及临时解码副本，未来runtime须综合限制聚合内存。checkpoint维持唯一runtime-owned key生命周期，各session可持同identity/KV的无缓存句柄；完整prepare→send→anchor→ACK共享publication锁，防丢失其他session行。
+- 实现已完成，首轮新模块94 passed，含14个真实native/Host await的cancel/invalidate矩阵、Host五字段四阶段与双owner checkpoint并发/交替/写盘失败fence。独立初审已落实seal后尾部任何异常均按completed标志撤销本attempt；更换owner.window时cleanup仍只撤原window的原token。Server整体HTTP桥接首跑3 passed/1 failed为负例预期错误：不可变runtime身份冲突是整批HTTP400，不是200逐条拒绝；现按safe ProjectionUnavailable、dirty保留、proof零校验，继续重跑/扩大回归与最终独立审阅。
+- 新模块稳定112 passed，补state_calibrated=false仍ready、三类seal后错误/精确UTF-8阈值、旧task/newproof、scope四字段/数量/最后notice返回失效及整message隐藏闭环。首次扩大2153 passed/1 failed采集了该测试修正前的断言，把仍存在msg_one自己的隐藏root也计入msg_two缺失hide；已限定原msg_two IDs，稳定文件重跑扩大中，未放宽生产校验。Server14模块531 passed（21跨解释器桥接全部执行，无skip），独立owner+timeline真实HTTP桥接8 passed。owner的layout护栏在整体join边界执行；Notice内部已接受的pending事实可保留，但布局变更后整体必拒绝seal，不承诺内部逐await零ACK。
+- 稳定文件主最终Connector2154 passed（exit0），六相关模块独立395 passed，同进程缺失hide用例重复10次均通过；未见fixture/patch泄漏。独立真实组件五组额外探针通过：seal后known/unknown/cancel精确撤proof且accepted KV不改，unknown无敏感context/cause；旧cleanup不脏新proof；generation旧waiter拒绝；UTF-8恰限接受/少1字节拒绝、合法>1MiB不截断；原window撤销与foreign window隔离。三Connector文件、Server桥接Ruff check/format和限定diff通过；扩大独立/两文档最终审阅收尾中，默认Provider/真实服务/模型/push/部署门禁不变。
+- 最终独立42模块2174 passed（含owner112）、Server真实鉴权HTTP/strict两模块8 passed无skip、五组额外探针、Ruff/format、根目录限定diff和两文档完整差异均通过，无剩余阻断；与主2154/首轮2156等重叠组合不相加。单独本地提交后继续runtime恢复/资源调度；本单元没有Provider/RPC/订阅接线，不等于P2c-3完成或原生E2E，不push/部署/操作真实服务。

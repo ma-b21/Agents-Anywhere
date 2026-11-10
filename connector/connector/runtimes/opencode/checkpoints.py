@@ -44,7 +44,11 @@ class CheckpointAttempt:
 
 
 class ProjectionCheckpointStore:
-    """One owner per runtime; all operations are synchronous on its event loop.
+    """One runtime-owned key lifecycle; synchronous operations on its event loop.
+
+    Multiple non-caching handles require the same identity/KV and the runtime's
+    common publication lock across prepare -> send -> anchor -> acknowledge.
+    Each operation reloads the document; no document survives an await here.
 
     Disk facts are not permissions to skip native calibration after a restart or
     Server reconnect. A new attempt supersedes pending digests, never replays an
