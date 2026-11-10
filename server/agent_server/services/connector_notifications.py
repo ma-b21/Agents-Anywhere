@@ -16,6 +16,7 @@ from agent_server.core.models import (
     SessionView,
     TimelineItemIn,
 )
+from agent_server.core.opencode_timeline import OpenCodeTimelineError
 from agent_server.core.protocol import (
     ProtocolCapability,
     ProtocolCapabilitySet,
@@ -794,6 +795,17 @@ class TimelineNotificationHandler:
         if await _session_disabled(self._store, session_id):
             return IngestEffect()
         items = [_timeline_item_for_session(item, session_id) for item in items]
+        if runtime == "opencode" or any(
+            item.source.runtime == "opencode" for item in items
+        ):
+            return await self._opencode_sync(
+                connector_id=connector_id,
+                runtime_id=runtime_id,
+                session_id=session_id,
+                items=items,
+                params=params,
+                raw_items=params.get("items", []),
+            )
         replace_snapshot = params.get("complete") is True
         try:
             if self._timeline_write_buffer is None:
@@ -882,6 +894,15 @@ class TimelineNotificationHandler:
             return IngestEffect()
         session_id = resolution.sessionId
         item = _timeline_item_for_session(item, session_id)
+        if resolution.runtime == "opencode" or item.source.runtime == "opencode":
+            return await self._opencode_sync(
+                connector_id=connector_id,
+                runtime_id=resolution.runtimeId or "",
+                session_id=session_id,
+                items=[item],
+                params=params,
+                raw_items=[params["item"]],
+            )
         if self._timeline_write_buffer is None:
             result = await self._store.upsert_timeline_item(
                 session_id=session_id,
@@ -907,6 +928,65 @@ class TimelineNotificationHandler:
                 result.changed and self._timeline_write_buffer is not None
             ),
             dashboard_changed=(result.changed and self._timeline_write_buffer is None),
+        )
+
+    async def _opencode_sync(
+        self,
+        *,
+        connector_id: str,
+        runtime_id: str,
+        session_id: str,
+        items: list[TimelineItemIn],
+        params: dict[str, Any],
+        raw_items: list[dict[str, Any]],
+    ) -> IngestEffect:
+        # A per-item revision cannot protect deletion of an absent item. Until a
+        # protected rebase exists, even an empty complete snapshot is rejected.
+        if params.get("complete", False) is not False:
+            raise OpenCodeTimelineError("snapshot")
+        for item in raw_items:
+            if (
+                item.get("sessionId") != session_id
+                or item.get("source", {}).get("runtimeId", runtime_id) != runtime_id
+            ):
+                raise OpenCodeTimelineError("scope")
+            if (
+                type(item.get("revision", 1)) is not int
+                or type(item.get("orderSeq")) is not int
+            ):
+                raise OpenCodeTimelineError("revision")
+
+        async def persist():
+            return await self._store.sync_opencode_timeline_items(
+                connector_id=connector_id,
+                runtime_id=runtime_id,
+                session_id=session_id,
+                items=items,
+                source_observed_at=params.get("sourceObservedAt"),
+                mark_read_on_change=True,
+            )
+
+        if self._timeline_write_buffer is None:
+            result = await persist()
+        else:
+            # Flush accepted legacy pending under the existing shared fence.
+            # OpenCode never enters the last-arrival-wins pending/cache path.
+            try:
+                async with self._timeline_write_buffer.session_fence(session_id):
+                    result = await persist()
+            finally:
+                await self._timeline_write_buffer.invalidate(session_id)
+        changed_items = list(result.items)
+        return IngestEffect(
+            session_id=session_id,
+            items=[item.model_dump(mode="json") for item in changed_items] or None,
+            timeline_published=(
+                result.changed and self._timeline_write_buffer is not None
+            ),
+            accepted_sequence=(
+                await self._store.get_session_seq(session_id) if result.changed else None
+            ),
+            dashboard_changed=result.changed,
         )
 
 

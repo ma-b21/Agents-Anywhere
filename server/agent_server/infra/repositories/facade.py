@@ -13,6 +13,9 @@ from agent_server.infra.repositories.instance_settings_facade import (
     InstanceSettingsRepositoryMixin,
 )
 from agent_server.infra.repositories.oauth import OAuthRepositoryMixin
+from agent_server.infra.repositories.opencode_timeline import (
+    OpenCodeTimelineRepositoryMixin,
+)
 from agent_server.infra.repositories.projects import ProjectRepositoryMixin
 from agent_server.infra.repositories.protocol_catalogs import (
     ProtocolCatalogRepositoryMixin,
@@ -40,6 +43,7 @@ class Store(
     AttachmentRepositoryMixin,
     ActiveRunRepositoryMixin,
     TimelineRepositoryMixin,
+    OpenCodeTimelineRepositoryMixin,
 ):
     def __init__(
         self,

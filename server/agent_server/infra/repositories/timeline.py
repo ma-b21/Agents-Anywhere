@@ -9,6 +9,7 @@ from sqlalchemy import case, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from agent_server.core.models import SessionView, TimelineItem, TimelineItemIn
+from agent_server.core.opencode_timeline import OpenCodeTimelineError
 from agent_server.core.protocol import PROTOCOL_MAX_REVISION
 from agent_server.core.timeline import (
     TimelineBatchWriteResult,
@@ -279,6 +280,8 @@ class TimelineRepositoryMixin:
 
         incoming_by_id = latest_timeline_items_by_id(items)
         async with self._timeline_lock(session_id):
+            if await self.get_session_runtime(session_id) == "opencode":
+                raise OpenCodeTimelineError("snapshot")
             current_items = await self.timeline.read(session_id)
             current_by_id = {item.id: item for item in current_items}
             if timeline_snapshot_is_unchanged(current_by_id, incoming_by_id):

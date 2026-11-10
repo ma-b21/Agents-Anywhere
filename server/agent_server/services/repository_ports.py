@@ -324,6 +324,17 @@ class ConnectorNotificationRepository(
         mark_read_on_change: bool = False,
     ) -> TimelineBatchWriteResult: ...
 
+    async def sync_opencode_timeline_items(
+        self,
+        *,
+        connector_id: str,
+        runtime_id: str,
+        session_id: str,
+        items: list[TimelineItemIn],
+        source_observed_at: str | None = None,
+        mark_read_on_change: bool = False,
+    ) -> TimelineBatchWriteResult: ...
+
     async def resolve_connector_session_id(
         self,
         *,

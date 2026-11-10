@@ -721,3 +721,15 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理新增31项，11模块230 passed；独立review_opencode_p1b_gate最终14模块499 passed、14 skipped、exit 0，新测试Ruff check/format通过。两组重叠不合计唯一总数。repository的RUF100:1、TRY004:141与HEAD基线相同，未顺带更改旧lint。
 - 独立审阅复现并修正第4库存路径，最终确认四入口无剩余阻断；只改OpenCode，不迁移数据库，不改变旧Runtime别名规则。不部署、推送或启动真实服务/模型，本地提交后继续P2c-3。
 - 下一接线门禁：Server旧增量timeline路径忽略低于max的新orderSeq、保留existing顺序，unchanged仅看contentHash，且incoming revision不是防旧屏障。仅Connector预留message槽位不能保证全链排序/防回退；须先交付OpenCode专用严格时间线策略并保留旧Runtime行为，再接持久槽位/修订与历史发布。
+
+### 13.23 P2c-3 Server OpenCode严格增量时间线完成记录
+
+- 保留现有timeline.sync/itemUpsert wire方法；通知handler按解析后的实际session绑定进入OpenCode专用持久增量方法，repository再次验证connector/runtimeId/native scope，不仅信item.source.runtime。旧Runtime仍走原缓冲/append路径，不改其排序或revision含义。
+- OpenCode专用路径尊重传入orderSeq；lower revision明确拒绝、equal且完整canonical状态相同可幂等、equal不同状态拒绝，更高revision的order/type/status/content/source/原生时间变化不能被contentHash-only去重。单通知先完整验证再原子落库；同内容更高revision只持久高水位，不制造新public session seq。
+- 为避免四处重写旧buffer热路径，OpenCode专用增量暂走有界批次的直接持久事务，在现有session fence内flush旧pending并invalidate lane；不进入accept/Redis pending，故ACK不依赖额外flush。Connector后续仍须100项/512KiB公平批与合并，不能每字节独立事务。
+- complete=True尚无会话级projection watermark保护“缺失项删除”，本单元显式拒绝OpenCode完整替换（包括空快照），不伪称逐item revision足以保护旧快照删除。后续须设计有界manifest/tombstone或受保护完整rebase；partial增量不删除任何缺失ID。
+- 测试门禁：低序号新part在旧message槽位、higher/equal/lower及同hash变化、混合批次原子拒绝、真实handler/HTTP和buffer旁路、重启恢复、scope伪装、完整/空快照拒绝；旧Runtime回归和独立审阅后提交。不启用Provider。
+- 实现为core/opencode_timeline.py决策/预算及独立repository mixin，由实际绑定后的两个通知入口接入。新路径500KiB/100items是每notification canonical投影预算，不是Server通用HTTP总量限制；Connector完整strict请求仍512KiB/100notifications。
+- 新增81项通过；主代理最终12模块311 passed，独立review_opencode_p1b_gate最终16模块581 passed、14 skipped、exit 0，另4个事务回滚/并发修订/批内交换槽/JSON类型探针通过；重叠不合计唯一总数。Server cwd六文件Ruff check与三新文件format通过，旧timeline.py的SIM117与HEAD静态基线相同，不顺带修复。仅隔离SQLite及静态PG范围/连接核验，未运行真实PostgreSQL。
+- 审阅修正lane锁内invalidate死锁、raw sessionId被legacy rewrite掩盖及额外items字段绕过、PG int32 order边界、事务内读避免第三checkout、typed JSON bool/number比较；均补正式负例。独立最终无剩余阻断，本地提交，不推送/部署/启动真实服务。
+- 完成边界：未解决内部hidden/inProgress状态与metadata到Server canonical模型的wire转换，也未交付稳定槽/修订持久ledger、历史rebase或完整同步；后续逐项接线，不把本Server门禁当OpenCode可用。

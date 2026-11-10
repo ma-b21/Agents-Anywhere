@@ -129,7 +129,45 @@ No database rows are migrated or deleted. Future AA-created
 OpenCode sessions must use a Provider-persisted, source-scoped mapping to their
 actual platform AA IDs, not depend on implicit Server native-ID coalescing.
 
-The revision is a deterministic content digest of projected facts. It is not
+### Server strict incremental timeline boundary
+
+OpenCode `timeline.sync` (partial) and `timeline.itemUpsert` use an isolated
+durable batch path. The repository rechecks the stored connector, OpenCode
+runtime instance and native session binding; raw item AA IDs and optional raw
+source runtime IDs are checked before legacy canonical rewriting can conceal a
+mismatch. Spoofing an OpenCode source on a legacy-bound session cannot enable
+the policy. The legacy Codex/Claude/Dsh append-order buffer remains unchanged.
+
+The OpenCode path preserves unique supplied ordering slots, including a newly
+discovered part before a later message. The SQL column is PostgreSQL INTEGER:
+orders are restricted to 0..2,147,483,647, while revisions use positive JS-safe
+integers. Lower revisions are rejected, equal revisions are idempotent only for
+equal canonical Runtime state, and equal conflicting values are rejected.
+Comparison includes typed JSON content (true is not 1), type/status/role/source,
+hash, order and supplied native timestamps, not Server-assigned sequence/clock
+fields. Higher same-state revisions persist their high water without creating a
+new public session sequence; restart cannot subsequently accept a lower value.
+
+The entire notification is validated before its projection writes, with at most
+100 items / 500 KiB canonical projection JSON. This is not a new total Server HTTP
+request limit; Connector strict transport still bounds the full request to 100
+notifications / 512 KiB. Old pending writes are drained under the existing
+session fence first; the OpenCode batch then commits directly, never enters
+legacy last-arrival pending/cache, and invalidates that cache after the fence.
+Already-accepted pending writes may therefore become durable even when the new
+OpenCode notification is rejected. The new rejected payload is not partly applied.
+No third pooled connection is acquired for the current-item read.
+
+OpenCode complete snapshots, including empty snapshots, are explicitly rejected
+at the notification and repository replacement boundaries. Per-item revisions
+cannot protect deletion of absent IDs. A protected session-level rebase or
+bounded manifest/tombstone protocol is still required; partial batches do not
+delete omitted items. This is not complete history synchronization or Provider
+activation. Canonical projection here is the existing Server model: it does not
+yet transport all internal native metadata or directly accept internal hidden /
+inProgress statuses. Their OpenCode wire adapter remains an integration task.
+
+Session metadata revision is a deterministic content digest of projected facts. It is not
 sortable, not a native execution ID, and not an ACK/checkpoint. Parent and archived
 sessions are retained. `ordering_time` is derived from native updated, in UTC,
 without using the local wall clock.
