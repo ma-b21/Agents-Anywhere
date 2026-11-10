@@ -1487,12 +1487,16 @@ Full/live still need one publication lock, current ACKed baseline templates,
 sealed source/owner/layout/step guards, only-existing slots and bounded strict
 ACK handling. No canonical body overwrite is authorized by this design.
 
-## Windows pure preview lifecycle gate (not wired)
+## Windows/Web pure preview lifecycle gates (not wired)
 
 `desktop-workbench/renderer/src/components/session/opencode-live-preview.ts`
-implements an in-memory **pure gate**, not the WS/reducer/timer/UI integration.
-Web and Android do not yet have this helper. No preview is activated in the
-actual application, and marker publication is still forbidden.
+and `web-next/src/components/session/opencode-live-preview.ts` implement the
+same in-memory **pure gate**, not the WS/reducer/timer/UI integration. Both
+applications keep local production modules; an offline parity test compares
+their helpers and 93-case contracts after line-ending normalization, without
+cross-application production imports. Android does not yet have this helper.
+No preview is activated in either actual application, and marker publication
+is still forbidden.
 
 One gate is permanently bound to the original physical connection object and
 copied session/runtime/source-generation scope. Foreign connection methods

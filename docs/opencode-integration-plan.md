@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算、完整库存strict ACK和内部只读runtime生命周期/恢复接线已分别提交d7a36563、a50f4beb、7994cc3b、2c5bf64c。13.45四类临时事件失效分流已提交8bcbf588，13.46纯有界候选累积器已提交90a98885，13.47 existing-only事务门禁已提交ca8af190；13.48纯预览codec已通过回归与独立审阅（三者尚无live runtime/发布接线）。合法片段持续到达时可校准，但durable/unknown变化仍保守失效，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.48。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算、完整库存strict ACK和内部只读runtime生命周期/恢复接线已分别提交d7a36563、a50f4beb、7994cc3b、2c5bf64c。13.45四类临时事件失效分流已提交8bcbf588，13.46纯有界候选累积器已提交90a98885，13.47 existing-only事务门禁已提交ca8af190；13.48纯预览codec已提交b3b22552，13.49 Windows纯生命周期gate已提交a468e420，13.50 Web同合同纯gate已实现并验证，待最终审阅提交。以上前置仍无live runtime/发布或客户端WS/UI接线。合法片段持续到达时可校准，但durable/unknown变化仍保守失效，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.50。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1081,3 +1081,11 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 已实现纯gate，首轮专项73 passed/0.145s，全renderer tsc --noEmit --incremental false通过。首次类型检查误指renderer/node_modules而找不到tsc，改用现有工作区提升路径desktop-workbench/node_modules后通过，未安装或改依赖。retire同步推进已有seen的sequence，5000个无marker part零新增记账；前端不重算contentHash或建立网络来源权威。独立代码预审发现constructor RegExp.test可能隐式接受身份对象，已补严格string/UTF-8检查，无效scope只保存空固定三字段且不调用toString；同类retire partId一并加固。身份/previewId另统一防御性全文匹配（exec结果等于输入）并测试5类行终止符后缀；独立探针确认Node22原无m正则本就拒这些后缀，不把新增防御写成已复现漏洞修复。最终主/独立93项专项通过，主0.143s，完整tsc通过；最终其余稳定renderer模块424 passed/3.598s，无skip。未修改聊天组件、WS/REST入口，未触碰无关文件链接改动。Web/Android与实际UI/生命周期接线尚未交付，仍禁发marker。
 - 首轮全renderer原始409 passed/1 failed/11.52s、87项版本全量423 passed/1 failed/3.57s，无skip；唯一失败为test/task-composer-preferences.test.mjs:229的既有sourceBetween字符串断言，单独不收集新gate也复现5 passed/1 failed。其自身及task-composer.tsx与HEAD无差异，生产代码没有导入gate；只读探针证明文件使用CRLF，测试查找的return LF标记不存在，而return CRLF与内存标准化后的标记均存在。主/独立复现一致，未改无关测试、不把原轮写成全绿。独立50,000次seeded混合live/snapshot/retire/TTL操作、另5,000轮foreign WS坏时钟/序列探针通过：记账始终有界、字节与Buffer UTF8一致、单part一个overlay、expiry精确、旧对象零副作用、close释放。独立文档读者APPROVE，无剩余歧义。
 - 最终独立代码正式APPROVE，无剩余阻断；额外18类坏scope零coercion、1,000轮合法身份/subscribe/live/retire循环通过，无正则状态问题，diff-check通过。APPROVE仅涵盖本单元纯gate，不涵盖网络owner/reducer/UI/timer或三端验收；单独本地commit后继续Web/Android同合同实现和实际接线，不push/部署/启动真实OpenCode。
+
+### 13.50 P2c-3 Web同合同预览纯门禁（已完成测试与独立审阅；无UI/WS接线）
+
+- Windows纯gate已提交a468e420。Web采用同一已审实现/93项合同，不引入第二套生命周期语义；生产文件保留各应用本地副本，不用跨应用相对import打破构建边界。新增离线parity检查比较两个helper和合同测试（仅换行规范化），防止今后静默漂移；跨应用读取仅在测试，不进入production bundle。
+- 仍是一物理连接一gate、严格pre-event/订阅/global水位、收到时monotonic寿命、snapshot绝不激活、有界seen/active及不可复活退役。只新增Web纯模块与离线测试，不改Next路由/配置、WS/reducer、UI、依赖或Provider。按现有Node22本地工具运行专项、全Web测试和tsc，再独立代码/读者审、更新两文档后单独本地commit；已知Windows CRLF基线不当Web结论。
+- 本阶段不等于Web实际门禁验收；Android纯实现、三端owner/reducer/显示/timer接线以及Connector发布门禁仍待完成，marker发布继续禁止，不push/部署/运行真实OpenCode。
+- 主/独立专项均95 passed（93项合同+2项副本parity），完整Web tsc --noEmit --incremental false通过。主全量448项：445 passed/3 failed，无skip；三个失败模块单独运行仍5 passed/3 failed，未导入新gate。onboarding-page与privacy-policy在Node22.21.1加载既有Next navigation时出现cjsCache exports TypeError；task-composer-preferences既有源码切片依赖LF，CRLF工作树找不到return标记。相关测试与既有生产文件无本阶段diff，未改无关故障。排除这三个模块后440 passed/3.526s，无skip，不将其称为全量全绿。
+- 独立代码与文档最终APPROVE：确认副本及parity路径正确、生产无引用，文档没有把纯helper当实际交付；仅本阶段5个文件单独本地提交，不push。
