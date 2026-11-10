@@ -6,6 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import math
 import re
 import secrets
 import uuid
@@ -106,6 +107,16 @@ def _token(value: Any) -> bool:
 
 def _created(value: Any) -> bool:
     return type(value) is int and 0 <= value <= MAX_SAFE_INTEGER
+
+
+def _anchor_created(value: Any) -> bool:
+    # Upstream timestamps are JSON numbers. Preserve fractional milliseconds;
+    # the integer-only predicate remains in use for process IDs and v1 storage.
+    return (
+        type(value) in (int, float)
+        and 0 <= value <= MAX_SAFE_INTEGER
+        and math.isfinite(value)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,7 +276,7 @@ class SourceIdentityStore:
                     not isinstance(observed, Mapping)
                     or not _text(observed.get("id"), 512)
                     or not isinstance(observed.get("time"), Mapping)
-                    or not _created(observed["time"].get("created"))
+                    or not _anchor_created(observed["time"].get("created"))
                 ):
                     failed = True
                     continue
@@ -297,11 +308,11 @@ class SourceIdentityStore:
             self._persist(state)
 
     async def record_anchor_after_ack(
-        self, verified: VerifiedSource, native_id: str, created: int
+        self, verified: VerifiedSource, native_id: str, created: float
     ) -> None:
         async with self._lock:
             self.assert_current(verified)
-            if not _text(native_id, 512) or not _created(created):
+            if not _text(native_id, 512) or not _anchor_created(created):
                 raise SourceIdentityError()
             state = copy.deepcopy(self._state)
             previous = next(
@@ -317,7 +328,7 @@ class SourceIdentityStore:
 
     def _empty_state(self) -> dict[str, Any]:
         return {
-            "version": 1,
+            "version": 2,
             "owner": self._owner,
             "generation": None,
             "logicalSource": None,
@@ -384,6 +395,9 @@ class SourceIdentityStore:
         return verified
 
     def _persist(self, state: dict[str, Any]) -> None:
+        # Valid v1 integer anchors migrate on a normal lifecycle write only.
+        # Construction/read alone never consumes confirmation or rewrites KV.
+        state["version"] = 2
         failed = False
         try:
             self._kv.set(SOURCE_IDENTITY_KEY, state)
@@ -418,7 +432,7 @@ class SourceIdentityStore:
             return False
         if (
             type(state["version"]) is not int
-            or state["version"] != 1
+            or state["version"] not in (1, 2)
             or state["owner"] != self._owner
             or type(state["inventoryAcked"]) is not bool
             or not isinstance(state["anchors"], list)
@@ -447,7 +461,11 @@ class SourceIdentityStore:
                 not isinstance(anchor, Mapping)
                 or set(anchor) != {"id", "created"}
                 or not _text(anchor["id"], 512)
-                or not _created(anchor["created"])
+                or not (
+                    _created(anchor["created"])
+                    if state["version"] == 1
+                    else _anchor_created(anchor["created"])
+                )
                 or anchor["id"] in ids
             ):
                 return False

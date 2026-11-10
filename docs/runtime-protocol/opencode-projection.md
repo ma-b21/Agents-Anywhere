@@ -67,8 +67,13 @@ The runtime still needs bounded timeline/event projection, receipt-specific
 checkpointing, source-generation isolation on persistence, pending reconciliation,
 recovery scheduling and default registration gates.
 
-The session parser accepts fractional timestamps as allowed by the upstream
-schema, while the current source-identity anchor store accepts integer `created`
-only. Integration must explicitly reconcile that difference without truncating
-the native timestamp and pretending it is the same anchor. Current source-only
-tests do not establish actual native timestamp behavior.
+The session parser and source-identity anchors preserve fractional timestamps as
+allowed by the upstream schema, without converting them to integers. Source
+identity KV version 2 accepts finite, nonnegative JSON numbers up to the JS safe
+integer ceiling; process IDs remain integer-only. Valid v1 integer anchors remain
+readable and migrate on the next normal lifecycle write, not on construction.
+The migration preserves generation, anchors and confirmation facts. Malformed
+v1 data cannot smuggle fractional anchors into the legacy shape. Migration write
+failure fences the source rather than granting continuity or discarding stored
+anchors. Exact numeric comparison is used; there is no epsilon or truncation.
+Actual native timestamp behavior still needs a source-continuity live probe.

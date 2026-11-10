@@ -356,7 +356,7 @@ def test_missing_identity_cannot_reuse_the_old_configuration_confirmation():
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("version", 2),
+        ("version", 99),
         ("version", True),
         ("owner", "other-owner"),
         ("generation", "startup-id"),

@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST边界修正本提交交付，投影/只读同步仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646，锚点时间戳/时间线/只读同步仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -670,3 +670,10 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理新增62项；连同全部OpenCode离线、notice/strict/实例/旧协议/Codex控制/目录/队列共17模块719 passed，3文件Ruff通过。独立review_opencode_p1b_gate 15模块706 passed及3文件Ruff通过，最终审阅无剩余阻断，文档调用方责任/限制已核验；两组不合计为唯一总数。本提交交付纯投影，不以单测代替同步或原生验收。
 - 后续接线约束：原生模型目录/actions必须复用无歧义tuple encoder，不把Agent当permission；parser按schema允许fractional时间，而来源anchor store目前只接受int created，接线前明确解决，不可int截断。投影前校验不代替发布前/ACK后fence。
 - 本单元未接运行时/网络/发布/checkpoint，未默认注册Provider、未调用模型；尚未完成时间线/事件恢复/原生pending可靠校准与只读闭环。继续按单元审阅提交，不宣称OpenCode已可用。
+
+### 13.18 P2c-3锚点number时间戳完成记录
+
+- 解决13.17明确的接线差异：来源anchor按官方number形状保留fractional created，有限非负且不超过JSsafe；不int截断、不epsilon比较，不把1000.125与1000/1000.126认作同锚点。PID仍用原整数校验，非finite/bool/巨大数明确拒绝，失败探针不当404或自动接续。
+- KV version2明确扩展数值类型；合法v1整型anchor读取不写，下一次正常生命周期持久化时迁移，保留generation/库存ACK/原锚点/来源确认事实。v1夹带fractional仍非法；迁移写失败fence并保持旧落盘数据，不授权后续发布。旧版本回滚读不懂v2时保持原有fail-closed来源确认流程，不自动导入旧namespace。
+- 主代理新增20项：真实JsonKV fractional冷启往返、细小差异/整数截断不匹配、整数与等值float、v1无构造写迁移/失败/非法值、PID整数约束；18模块739 passed，3文件Ruff通过。opencode_source_identity独立3模块145 passed、3文件Ruff check/format通过；额外核验float边界、v1待确认challenge/未ACK回执迁移兼容，最终审阅无阻断。本提交交付；两组不合计为唯一总数。
+- 仅来源连续性基础修正，未接timeline/发布/默认Provider，不是原生服务兼容性证明。时间线前置源码核验还发现text/reasoning ordinal是按类型独立计数，不能直接用history全局数组index；将在下一单元记录固定证据并测试混合顺序，避免历史与实时消息重复。
