@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算、完整库存strict ACK和内部只读runtime生命周期/恢复接线已分别提交d7a36563、a50f4beb、7994cc3b、2c5bf64c。13.45四类临时事件失效分流已提交8bcbf588，13.46纯有界候选累积器已通过回归与独立审阅（尚无runtime/发布接线）。合法片段持续到达时可校准，但durable/unknown变化仍保守失效，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.46。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算、完整库存strict ACK和内部只读runtime生命周期/恢复接线已分别提交d7a36563、a50f4beb、7994cc3b、2c5bf64c。13.45四类临时事件失效分流已提交8bcbf588，13.46纯有界候选累积器已提交90a98885，13.47 existing-only事务门禁已通过回归与独立审阅（两者尚无runtime/发布接线）。合法片段持续到达时可校准，但durable/unknown变化仍保守失效，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.47。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1048,3 +1048,13 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 测试计划：交错text/reasoning、逐类型ordinal、空与非prefix结束、中文UTF-8精确边界、全部预算及超限释放、坏值/旧handle/伪造handle/跨tracker/新step隔离、reset/release和长流回收；扩大OpenCode与相邻Codex/runtime回归，独立代码审阅与文档读者检查后提交。候选代失效后只能回durable baseline，临时预览允许降级消失，不承诺跨连接不回退。默认Provider、synchronizationReady及P0b/D4门禁保持不变。
 - 实现与主验证：新增live_candidates.py和147项离线测试，含默认1MiB/32768chunk精确边界、10000次seeded混合状态机记账、5000会话释放和快照weakref回收；专项147 passed，全部OpenCode+原14相邻2935 passed/76s，无skip；Server库存/时间线4桥接模块38 passed/51s，无skip；两Python文件Ruff check/format通过。独立文档APPROVE，已去掉过时设计中表述、区分preview与canonical权威及缺start不可凭Ended复活。
 - 独立正式代码审APPROVE，无剩余阻断：专项147 passed、稳定53模块2892 passed/74s（相邻组合不同、有重叠不累加），无skip。额外60模块原始3074 passed/19 failed/1 skipped保留；19项在不收集OpenCode/候选测试的单独调用中再次19 failed/1.42s，sys.modules探针确认未导入live_candidates，属于既有Windows chmod/CRLF/路径/假POSIX可执行文件/symlink基线，不改无关代码、不把该轮写成全绿。导入搜索确认新组件仅自身与专项测试引用。阶段本地commit后继续existing-only事务门禁与显式preview协议设计，未push/部署/运行真实OpenCode。
+
+### 13.47 P2c-3 existing-only part ledger事务门禁（完成；无发布接线）
+
+- 前置纯候选累积器已提交90a98885。独立设计审同意先实现纯ledger安全限制；不选择preview协议、不覆盖canonical新旧证明、不增加Runtime/Provider/live publisher入口。
+- 新增独立prepare_existing_message入口，复用既有canonical转换、scope/预算、index单owner事务与revision/floor规则；原prepare_message完整/partial历史语义保持不变。输入仍是既有MessageProjection且complete必须严格False（不是表示完整历史），必须含原稳定root第一项；允许省略其他已有part，省略项完全不变、不产生tombstone，不允许新槽。入口仅说明本地slots安全，不提供ACK、sealed proof、fresh/owner/layout或正文authority；未来caller须另外复核这些条件。
+- 事务内、分配新revision或写任何part之前，所有incoming ID必须已存在于原source/session/message的part rows，order_seq严格等于base+保存slot、incoming顺序递增。root允许保持原hidden值（正常assistant root本就是hidden），但规范化后去revision的canonical digest须与保存root完全相同，不能生成/改写root、隐藏错误卡或去掉gap。其他part要求保存行和incoming都非hidden，不复活已删除part、不隐藏现有part；未知message/part、缺root/重复/错scope/错序/根变化/complete伪装均原子拒绝。
+- 返回仍是PreparedMessage（representation_complete=False，tombstone_count=0），仅对所给既有项提升revision并存新digest，未见项保持原row完全不动，不缓存payload/不创建任务。拒绝不得推进header revision、KV revisionFloor或改变parts/receipts。持久storage故障仍沿原来源fence，不能把错误吞成成功。
+- 验证：hidden正常root与可见错误root保持；稀疏既有项更新/原顺序/第二message非零base；未知/已hidden part和根改写逐一拒绝，含混合合法+非法尾项全回滚；header/floor/全表无副作用；max_parts满额仍可更新；复开/旧source与坏index；原full可新增/隐藏/复活的回归不变。先专项后全OpenCode/相邻与Server桥接，子代理独立审阅、计划进度更新后本地commit，默认启用与原生测试门禁不变。
+- 实现已完成，专项42 passed/2.36s；包括真实pending/accepted receipt的成功/拒绝4类组合（成功也不修改receipt/layout/presence，不冒充新ACK）、全表快照与_next_revision零调用断言。独立预审发现热index合法整数hidden与root digest不一致可被误修复，已增加root hidden双端一致校验及hidden/visible双向反转测试。最初来源轮换测试误用不存在的便捷API，已按现有challenge→calibrate(new)→initialize→layout契约修正，不改生产身份逻辑。两Python文件Ruff check/format通过，最终扩大回归见下。
+- 最终主Connector全部OpenCode+14稳定相邻2977 passed/79s，Server15模块538 passed/155s，均无skip。独立正式代码APPROVE：54模块2934 passed/82s（组合不同、有重叠不累加）、4专项/相邻模块211 passed；独立隔离组合探针证明非零base+真稀疏/root-only、空正文、caller不同revision、合法项+未知尾项原子拒绝及source不误撤。独立文档指出digest只排除revision而另验hidden、允许遗漏其他part两处措辞，修正后最终APPROVE，无剩余阻断。原full行为保持，导入搜索仅新入口定义与专项测试，未接runtime/publisher；未push/部署或运行真实OpenCode。

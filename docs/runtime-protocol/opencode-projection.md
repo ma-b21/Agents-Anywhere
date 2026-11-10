@@ -1378,6 +1378,36 @@ Full and live publishing need one lock-time join and captured-version ACKs, not
 per-delta tasks or latest-version equality that starves slow ACKs. None of this
 wiring is delivered by the pure store. Native probes remain a separate gate.
 
+## Existing-only part preparation (not a live publisher)
+
+`PartLedger.prepare_existing_message` constrains the local part transaction. It
+accepts only the existing `MessageProjection` shape with `complete is False` and
+the stable root first. It does not accept `StepCandidate`, infer an ordinal's
+history identity, prove freshness, read native state, check sealed owner/layout
+authority or publish/ACK anything. The original full/partial `prepare_message`
+semantics are unchanged, including slot growth, removal and restoration.
+
+Before allocating a revision, the same index transaction resolves every input
+ID under its source/session/native message, requires it already exist and checks
+its exact saved order_seq (`message base + part slot`) and increasing order. The
+root's canonical digest (excluding only revision) and its saved hidden flag must
+both remain unchanged: a normal hidden assistant root stays hidden, a visible error
+or gap cannot be hidden/replaced. Every other included part must be non-hidden
+both in saved facts and input. Including an unknown/hidden non-root part, an
+unknown message, a changed/omitted root, wrong scope/order, duplicates or complete
+snapshots is refused. Other existing parts may be omitted and stay completely
+unchanged; no new slots, revival, tombstones or order normalization are allowed.
+
+Successful preparation stores newer local revisions/digests only for included
+existing items. Omitted rows, receipts, layouts and presence remain untouched;
+the result has `representation_complete=False` and zero tombstones. Semantic
+rejection does not advance the header/floor or mutate any table. Storage faults
+retain the existing rollback/sanitization/source-fence behavior. These are local
+slot invariants, not publication/cache authority. A future publisher still needs
+original sealed owner/source/layout/step guards, bounded ACKed templates, one
+publication lock, separate content/preview semantics and strict receipts. No
+runtime or publisher calls this new entry point yet.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete

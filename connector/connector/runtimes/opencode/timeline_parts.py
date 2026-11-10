@@ -85,6 +85,31 @@ class PartLedger:
         ).hexdigest()
 
     def prepare_message(self, source, native_session_id, native_message_id, projection):
+        return self._prepare_message(
+            source,
+            native_session_id,
+            native_message_id,
+            projection,
+            existing_only=False,
+        )
+
+    def prepare_existing_message(
+        self, source, native_session_id, native_message_id, projection
+    ):
+        """Constrain local slot updates, NOT authorize live/canonical publication.
+
+        Requires the existing unchanged root and exact saved ordering. Unknown
+        parts and hidden non-root rows are refused atomically; omissions never
+        tombstone. The caller still owns source/window/layout/owner fences,
+        content freshness and strict Server receipts. Nothing here proves ACK.
+        """
+        return self._prepare_message(
+            source, native_session_id, native_message_id, projection, existing_only=True
+        )
+
+    def _prepare_message(
+        self, source, native_session_id, native_message_id, projection, *, existing_only
+    ):
         session_id = self._index._session(source, native_session_id)
         native_hash = _native_hash(native_message_id)
         if (
@@ -92,6 +117,8 @@ class PartLedger:
             or type(projection.complete) is not bool
             or not isinstance(projection.items, tuple)
             or not 1 <= len(projection.items) <= MAX_MESSAGE_PARTS + 1
+            or existing_only
+            and projection.complete
         ):
             raise OpenCodeProtocolError()
         root_id = message_item_id(session_id, native_message_id, "message", 0)
@@ -180,6 +207,23 @@ class PartLedger:
             prior, added, new_seen = -1, 0, False
             for item in converted:
                 row = known.get(item.id.removeprefix("opencode-item-"))
+                if existing_only:
+                    if row is None or item.order_seq != base + row["slot"]:
+                        raise OpenCodeIndexError("layout")
+                    if item.id == root_id:
+                        # A normal assistant's root is deliberately hidden. It
+                        # must remain byte-for-byte the saved projection (except
+                        # revision), including a visible native error/gap root.
+                        if (
+                            self._digest(item) != row["digest"]
+                            or int(item.content[PROJECTION_CONTENT_KEY]["hidden"])
+                            != row["hidden"]
+                        ):
+                            raise OpenCodeIndexError("layout")
+                    elif (
+                        row["hidden"] or item.content[PROJECTION_CONTENT_KEY]["hidden"]
+                    ):
+                        raise OpenCodeIndexError("layout")
                 if row is None:
                     new_seen = True
                     added += 1
