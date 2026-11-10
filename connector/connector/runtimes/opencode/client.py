@@ -146,27 +146,54 @@ class OpenCodeClient:
         url = self._url(path)
         params = self._query(params, len(url))
         failure = None
+        primary = None
         try:
             async with self._http.stream(
                 "GET", url, params=params, headers={"Accept": "application/json"}
             ) as response:
                 self._responses.add(response)
                 try:
-                    self._validate_response(response, "application/json")
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        if len(body) + len(chunk) > self.limits.max_json_bytes:
-                            raise OpenCodeProtocolError()
-                        body.extend(chunk)
-                    return decode_json(bytes(body))
+                    try:
+                        self._validate_response(response, "application/json")
+                        value = await self._read_json_body(response)
+                    except BaseException as exc:
+                        # Preserve safe body/header errors and cancellation
+                        # before the HTTP context invokes response cleanup.
+                        primary = exc
+                        raise
                 finally:
                     self._responses.discard(response)
         except httpx.TimeoutException:
             failure = OpenCodeTransportError("timeout")
         except httpx.HTTPError:
             failure = OpenCodeTransportError()
+        except Exception:  # noqa: BLE001 -- sanitize arbitrary close failures
+            failure = OpenCodeTransportError()
         # Do not attach httpx exceptions: request headers may contain Basic
         # credentials and the URL/query can contain private directory names.
+        if primary is not None:
+            raise primary
+        if failure is not None:
+            raise failure
+        return value
+
+    async def _read_json_body(self, response):
+        # Sanitize before crossing HTTP cleanup; never preserve raw private
+        # httpx errors as the primary exception above.
+        failure = None
+        try:
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > self.limits.max_json_bytes:
+                    raise OpenCodeProtocolError()
+                body.extend(chunk)
+            return decode_json(bytes(body))
+        except OpenCodeProtocolError:
+            raise
+        except httpx.TimeoutException:
+            failure = OpenCodeTransportError("timeout")
+        except Exception:  # noqa: BLE001 -- no native response/credential echo
+            failure = OpenCodeTransportError()
         raise failure
 
     async def info(self) -> dict[str, Any]:

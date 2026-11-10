@@ -665,12 +665,60 @@ timeout; its old `connected=true` must never authorize new-source reads. This
 owner lifecycle and recovery/fair scheduling are still integration gates, not
 delivered by this isolated helper. No real service subscription is run by tests.
 
+## Read-only native pending projection
+
+`PendingNoticeReader.read(native_session_id, ticket=original_ticket)` uses the
+bounded native client's permission and form GETs sequentially. It checks the
+original source, normalized endpoint and session ticket before reading, after
+each HTTP await and after its final scheduling yield. It never issues a fresh
+ticket to certify an older read. The two GETs are not an atomic native snapshot.
+
+Each response must be exactly `{data: list}`. All entries must have the requested
+session scope, valid bounded permission/form IDs and no duplicates within kind.
+`global` forms cannot be bound to an arbitrary AA session. A malformed tail or
+cross-session entry rejects the entire result, not a silently filtered baseline.
+Native responses are capped at 8 MiB each, combined pending entries at 512 and
+combined resource/field components at 8192. Native action/title/resource strings
+and field key/type strings are valid UTF-8, at most 32768 bytes, and may be empty
+or multiline. Fields must be a nonempty list of objects with unique keys. This
+is basic bounded shape validation, not full interpretation of native schemas.
+The remaining combined notice budget is checked before projecting form entries,
+so the implementation does not temporarily construct 1024 notices then reject.
+Native REST body errors are sanitized before crossing HTTP cleanup. Cancellation
+and already-observed protocol/header errors take precedence over ordinary close
+failures, while normal-exit cleanup errors are fixed safe transport errors.
+HTTPX closes on EOF before JSON decoding; a not-yet-observed JSON error cannot
+take precedence over an earlier EOF close failure.
+
+The P2 fallback wire is fixed: `type=notification`, `status=open`, `actions=[]`,
+`responseRequired=false`, `blocking=null`, `interactionType=null`; source contains
+only `runtime` and `runtimeId`. Titles and instructions are static and ask the
+user to handle the pending request in native OpenCode. No native title, message,
+resource, metadata, URL, field definition or hidden/default value is forwarded,
+persisted or executed. Unknown/external field types remain read-only and no URL
+is fetched. Only bounded ID hashes and allowlisted kind/generation/readOnly flags
+are public. Permission raw data is released before the form GET; the result
+holds frozen public JSON bytes, omits them from repr and returns fresh values
+from `notices()`. Raw responses are not retained by the reader.
+
+`pending_notice_id` hashes an unambiguous tuple of AA session, kind and native
+request ID. Source generation is already part of the AA session identity. P4
+must share this encoder and upgrade only a still-pending/open notice at the same
+ID, using outbox-assigned revisions; a settled native identity reappearing is
+still an identity conflict, never permission to choose a new ID. The reader's
+revision 1 is a template, not a revision allocator or receipt.
+
+This helper does not send notice requests, create tasks, write KV, clear dirty
+or certify noticeSnapshot readiness. Reliable outbox admit/reset, fenced delivery
+and authoritative pending/settled snapshots remain the next integration unit.
+No typed form or native permission reply/cancel is enabled by this projection.
+
 ## Remaining integration requirements
 
-No enabled runtime history API, live adapter, notice projection or complete
+No enabled runtime history API, live adapter or complete
 synchronization is delivered here. The bounded native history reader now joins
 the projection/index/journal/publisher helpers in isolated tests; the runtime still
-needs scheduling, pending reconciliation, recovery, shared-lock ownership and
+needs scheduling, pending delivery reconciliation, recovery, shared-lock ownership and
 default registration gates. Native end-to-end behavior is not yet validated.
 
 The session parser and source-identity anchors preserve fractional timestamps as

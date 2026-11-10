@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b与有界历史读取ae1fbc72已提交；SSE订阅生命周期通过测试与独立审阅，接下来推进pending投影/恢复接线。各单元提交与证据见13.12–13.32。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72与SSE订阅ab34f56c已提交；只读pending投影通过测试与独立审阅，接下来推进可靠通知回执/恢复接线。各单元提交与证据见13.12–13.34。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -861,3 +861,28 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立复核再发现yield前HTTP/媒体校验失败叠加RuntimeError关闭异常可穿透私密错误；已扩展原始异常捕获到response校验至yield的整个body，并在parser cleanup前单独保留yield收到的原异常。取消、协议与握手拒绝均优先于cleanup普通Exception；无原始错误的关闭失败固定脱敏。新增4个status/media×关闭错误正式回归，subscriber59项；四模块274 passed。
 - 主代理最新版扩大Connector34模块1574 passed、三文件Ruff check/format与限定diff通过；Server10模块275 passed/13桥接全部执行，exit0（Server在后增仅SSE关闭组合4项前完成，未改Server/桥接代码）。不与此前1564/1570或小组重复相加。
 - 独立最终审阅通过，无剩余阻断：最新版Connector24模块1256 passed（含subscriber59）；三文件Ruff check/format、限定diff通过。额外12组合关闭错误/取消/握手拒绝私密链探针全通过，context/cause均None；map/parser及HTTPX内层response最终回收证据已区分记录。未接真实服务/模型，不声明完整同步或启用Provider；本单元独立提交后继续pending投影。
+
+### 13.33 P2c-3 只读pending notice原生读取与安全投影完成记录
+
+- 前置SSE生命周期已提交ab34f56c。P2仍是只读阶段，本单元只读取本会话permission/form pending并投影为“需在原生客户端处理”的只读notification，不提前开放P4的审批按钮/typedForm提交、不调用reply/cancel，不把只读fallback当完整交互适配。后续P4须复用同kind/native ID稳定notice身份并提高revision更新为有类型交互，不能另造重复卡片。
+- 新PendingNoticeReader使用真实OpenCodeClient的两条GET，传入包围原生读取的原WindowTicket，来源/规范化endpoint/会话scope在每次await前后和最终yield后复核；不新建ticket、不写KV、不发布、没有任务/重试或清dirty。构造及读边界硬限原生响应8MiB；按既有outbox限制，两类合计最多512个pending，超限拒绝整个结果，不截断冒充完整集合。
+- 严格验证{data:list}、同native session ID、原生permission/form ID前缀与UTF-8/长度、分类型唯一性和必要基本结构；permission的action/resources以及form的title/非空fields列表须有效，但不解释或执行表单字段、条件/regex/URL。未知字段类型仍可作为只读待处理notice，坏身份/跨会话/global/form坏基本形状拒绝完整读取，不静默丢掉后把旧notice误结算。原生没有快照事务，结果只说明两次有界GET与窗口检查通过。
+- 稳定notice ID由AA session（含source generation）+kind+native request ID的无歧义tuple哈希产生，不按标题/正文去重；同会话两类相同字符串也不能冲突。输出固定安全标题/说明、readOnly及kind/generation标志，无actions/responseRequired/blocking；不转发任何fields、hidden默认值、metadata、资源路径、外链或任意原生message。所有原生schema/敏感值都不进notice/Server或落盘；这不改变P4本地受限验证的设计。
+- 先把permission投影为小型安全值，释放其原生响应后才读form；只保留当前有界原生响应与最多512个固定大小notice，不累积正文。结果冻结JSON bytes且repr不含payload，notices()每次返回新list，可作为后续可靠outbox的authoritative callback输入；调用者仍须在admit/reset/drain等网络边界复核source/window，当前结果不是Server receipt或noticeSnapshot就绪。
+- 测试固定pending fixtures到实际Client、同ID稳定/来源轮换、空集合、坏尾/重复/跨scope/global/超限、隐藏值/URL/资源不外泄、每await失效、取消/错误脱敏、冻结结果/回收；独立审阅后实施和提交。可靠outbox接线、整体同步调度、整message删除、P4交互和三端门禁仍未完成。
+- 独立设计审阅通过，无新增用户决策。基本校验明确为action/title和每个resource是合法UTF-8字符串，允许空值、多行，不按显示语义限制；每字符串最多32768 UTF-8字节，两GET合计最多8192个resource/field。field至少dict+字符串key/type，同表key唯一；unknown/external只读fallback，不解释附加schema。这是有预算的基础结构检查，不是完整native schema验证。
+- 固定wire明确type=notification/status=open/actions=[]/responseRequired=false/blocking=null/interactionType=null；source仅runtime/runtimeId，原生可控ID/标题/说明不混入公共内容或repr。reader的revision=1只是公共值模板，实际revision与receipt由后续outbox分配。P4共用同一tuple编码器，只升级仍pending/open的同ID；已settled身份再出现必须保留native_identity_conflict，不能换ID重开。
+- 已实现PendingNoticeReader、冻结结果与共享ID编码，首轮65项/扩大35模块1639 passed。独立审阅发现REST关闭错误可覆盖取消/协议拒绝，RuntimeError还可能泄露私密文本；现read_json在body内部先脱敏网络错误，再保存已发生的primary异常跨HTTP cleanup，普通关闭失败统一脱敏。HTTPX在EOF会先关闭再decode，未发生的JSON协议错误不冒称保留；正式protocol组合使用关闭前chunk超限。另把两类总数检查提前到form投影前，最多构造512个固定notice。
+- 新增14个REST关闭错误组合、真实task取消与超限前零额外投影用例；pending81项，四模块340 passed。最终扩大回归与独立复核中，尚不记为完成；不把此前组合相加。
+- 主代理最新版扩大Connector35模块1655 passed，三文件Ruff check/format通过。独立最终审阅通过，无剩余阻断：27模块1450 passed（含pending81及notice delivery/snapshot），额外双GET×7类primary×2种cleanup异常28组合均保留安全context/cause；22节点原生树弱引用全部回收，permission在form GET前释放；真实来源换代及同ID升级/settled冲突探针通过。以上有重叠，不相加。
+- 本单元仅完成原生pending的安全只读读取/投影，不发通知或清dirty，默认Provider仍关闭。后续13.34接可靠outbox与实际scoped Host；不推送/部署或操作真实服务/模型。
+- Server10模块最新版275 passed，13项跨解释器桥接全部执行。首跑桥接因未传显式Connector隔离路径被安全门禁拒绝（零真实连接），补齐DATA_DIR/KV/ATTACHMENTS后重跑exit0；Server数据库/Redis环境始终清空。限定diff通过。
+
+### 13.34 P2c-3 pending可靠通知校准与回执接线（设计审阅中）
+
+- 下一单元新增单native session的NoticeReconciler，使用13.33 reader与既有ReliableNoticeOutbox，通过实际matching RuntimeInstanceHost.publish_notice_delivery接专用可靠通道，不走legacy ingest、fallback队列或普通通知。调用方传原WindowTicket与runtime共用publication lock，另提供该outbox/session唯一owner的reconcile lock，锁不同、顺序session→publication；不创建跨会话cache、任务、重连或无限等待队列，owner数量/等待者由后续runtime限流。
+- outbox key对Host namespace、runtime ID、source generation和AA session做tuple哈希，scope字段必须与scoped Host实际绑定一致；构造与每网络边界校验Host身份、source、endpoint、原session ticket，不拿新ticket给旧结果背书。新来源/新AA session不继承旧notice状态。一个storage key只能有一个owner，runtime须复用同一协调器，不能并发创建多个outbox实例。
+- 每次校准先admit/reset并取得回执，再调用reader完整读pending，回调仍保留原ticket。包装sender在获取publication lock后、实际HTTP前、返回后均检查门禁，过期回执不交给outbox checkpoint；正常网络异常固定脱敏，CancelledError透传。存储失败/取消/来源或窗口变化均令本owner内存ready失效，旧意图保留待下次原生重校准；为outbox补公开无IO invalidate方法，不在错误清理时写盘或遮盖原异常。
+- 校准后最多显式drain八个有界batch，每批后让出并复验；遇reject/superseded/needsResync或无进展立即返回未完成，不自动重试。既有outbox只对严格ACK单位CAS更新，旧open从完整pending消失才结算；坏尾读取不结算、已settled身份重现仍报native_identity_conflict。容量包括terminal/fact，不能为新pending静默驱逐旧open；容量不足显式失败，不宣称原生数据有误。
+- 结果仅含本轮读到的permission/form数、upsert checkpoint数、请求数、拒绝/取代数及snapshot_ready，不携带原生正文；snapshot方法每次检查原来源/窗口，再委托outbox.authoritative_snapshot，只有所有当前意图ACK且无重校准需求才能返回。仍不清session/window dirty，不把notice ready等同history/meta/inventory或整个P2完成。窗口稍后失效时本方法拒绝旧snapshot；空闲时不会主动推送失效，runtime仍须先invalidate window并取消/await旧owner。
+- 测试实际Client→reader→outbox→scoped Host→严格receipt（合成原生数据）：admit/reset先于两GET，空集合/消失结算/稳定ID升级，512分批、partial/坏尾/超时/拒绝/来源变化/锁等待/取消、KV失败与重启、snapshot门禁、无fallback/无隐私外泄；独立审阅、测试、文档更新后独立提交。默认Provider、真实服务/模型、部署与push仍关闭。
