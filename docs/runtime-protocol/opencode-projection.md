@@ -1487,6 +1487,61 @@ Full/live still need one publication lock, current ACKed baseline templates,
 sealed source/owner/layout/step guards, only-existing slots and bounded strict
 ACK handling. No canonical body overwrite is authorized by this design.
 
+## Windows pure preview lifecycle gate (not wired)
+
+`desktop-workbench/renderer/src/components/session/opencode-live-preview.ts`
+implements an in-memory **pure gate**, not the WS/reducer/timer/UI integration.
+Web and Android do not yet have this helper. No preview is activated in the
+actual application, and marker publication is still forbidden.
+
+One gate is permanently bound to the original physical connection object and
+copied session/runtime/source-generation scope. Foreign connection methods
+return before touching clock or state. It has no reset/rebind; close and any
+budget/clock failure release its bodies and permanently disable the gate.
+Only the first subscribe sets the highwater. A future WS owner must enforce
+exactly one gate per physical WS; constructing a pure gate is not proof of a
+network subscription. Repeated subscribed frames cannot reset state.
+
+`observeLive` is reserved for actual current-WS item-created/updated frames,
+not REST/replay/recovery. It requires event sequence equal to item.updatedSeq
+and strictly above subscription, **pre-event** item sequence and a bounded
+gate-global live highwater. Cross-part out-of-order frames are conservatively
+ignored; this is not a claim of out-of-order liveness. Actual integration must
+call the gate and merge canonical state within one reducer action. Shape checks
+validate preview fields/scope/type, not crypto hashes or native freshness.
+
+The future WS callback must capture monotonic receivedAt when receiving the
+frame, retain it through buffering, and separately pass processing now. Only
+processing now must never regress; an earlier buffered receivedAt is valid.
+Both clocks are finite/nonnegative and safely support adding 30000. A version
+expires when `receivedAt + 30000 <= now`. Even already-expired new versions
+advance seen/sequence and generation retirement without retaining text, so
+re-delivery cannot give them a new lifetime.
+
+`observeSnapshot` never activates; it remembers accepted marker versions and
+sequences so a later higher-revision/same-version frame cannot activate a cold
+prefix. Higher snapshot versions/IDs remove old display without copying text
+into active state. Same-version observations do not renew display. Unmarked,
+partial, hidden or malformed accepted observations retire that part's already
+seen IDs; stale snapshots/retire calls are ignored. Explicit `retirePart`
+requires a throughSequence at least the part's seen sequence and advances only
+existing seen records; an ordinary status done is not an ended/freshness proof.
+
+Seen state has at most 64 `(partId, previewId)` keys, with maxVersion, retired
+and sequence but no body/history. Active state has at most one overlay per
+part, at most 64 overlays, each at most 64 KiB strict UTF-8, 256 KiB body bytes
+in total. JSON wire/message budgets are separate. JS isolated surrogates are
+rejected, not silently replaced by TextEncoder. Replacement subtracts old bytes
+and sweep runs before admission; overflow disables the whole gate, not eviction
+or truncation. Unmarked unseen parts never create tombstone/sequence entries.
+Snapshot outputs detach/freeze metadata; consumer retention needs separate bounds.
+
+The helper has no I/O, timers or persistent storage. Snapshot/nextExpiry reads
+sweep expired bodies; a future UI must own one expiry timer and close on
+disconnect/background-resume/scope change. This helper alone does not deliver
+those lifecycle integrations, rendered labels, canonical copy/search/export
+separation, cross-client conformance or any authorization to publish markers.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete
