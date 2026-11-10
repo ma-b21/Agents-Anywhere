@@ -44,6 +44,7 @@ from connector.server.runtime_rpc_payloads import (
     server_payload_without_turn_data,
 )
 from connector.server.runtime_sync import RuntimeSyncRunner
+from connector.server.strict_ingest import ConnectorStrictIngestClient
 from connector.server.sync_state import JsonSyncStateStore, SyncStateStore
 from connector.server.terminal_relay import TerminalRelayRunner
 from connector.server.transfers import (
@@ -84,6 +85,7 @@ class BackendRpcClient:
             sync_state_store=self.sync_state_store,
             ingest_notifications=self.ingest_notifications,
             notice_delivery=self.deliver_notice_items,
+            strict_ingest_notifications=self.ingest_notifications_strict,
             defer_payload_projection=True,
         )
         if agent_runtime_providers is None:
@@ -117,6 +119,12 @@ class BackendRpcClient:
             http_client_factory=lambda timeout: self._new_http_client(timeout=timeout),
         )
         self._notice_delivery = ConnectorNoticeDeliveryClient(
+            server_url=config.server_url,
+            access_token_provider=self._auth.ensure_access_token,
+            http_client_getter=self._get_http_client,
+            http_client_factory=lambda timeout: self._new_http_client(timeout=timeout),
+        )
+        self._strict_ingest = ConnectorStrictIngestClient(
             server_url=config.server_url,
             access_token_provider=self._auth.ensure_access_token,
             http_client_getter=self._get_http_client,
@@ -247,6 +255,7 @@ class BackendRpcClient:
             except Exception:  # noqa: BLE001
                 logger.exception("final sync state flush failed")
             if self._http_client is not None:
+                await self._strict_ingest.aclose()
                 await self._http_client.aclose()
                 self._http_client = None
 
@@ -447,6 +456,9 @@ class BackendRpcClient:
 
     async def deliver_notice_items(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return await self._notice_delivery.deliver(items)
+
+    async def ingest_notifications_strict(self, notifications: list[dict[str, Any]]) -> dict[str, Any]:
+        return await self._strict_ingest.ingest(notifications)
 
     async def download_attachment(
         self, session_id: str, file_id: str

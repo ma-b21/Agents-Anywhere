@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from connector.runtime_protocol.host import RuntimeHostClient
+from connector.runtime_protocol.ingest_receipt import IngestUnitReceipt
 from connector.runtime_protocol.instance_models import (
     RuntimeInstanceSpec,
     RuntimeSourceKey,
@@ -211,6 +212,16 @@ class RuntimeInstanceHost(RuntimeHostClient):
         return await self.base.publish_notice_delivery(
             "opencode", items, runtime_id=self.instance.runtime_id,
             source_namespace=self.session_namespace,
+        )
+
+    async def publish_runtime_notifications_strict(
+        self, runtime: str, notifications: list[dict[str, Any]], *, runtime_id: str | None = None,
+    ) -> tuple[IngestUnitReceipt, ...]:
+        self._validate_native_runtime(runtime)
+        if self.instance.runtime_type != "opencode":
+            raise ValueError("Strict notification ingestion is OpenCode-only")
+        return await self.base.publish_runtime_notifications_strict(
+            "opencode", notifications, runtime_id=self.instance.runtime_id,
         )
 
     async def session_meta_upsert(

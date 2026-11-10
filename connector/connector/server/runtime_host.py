@@ -18,6 +18,11 @@ from connector.runtime_protocol import (
     SessionSourceObservation,
 )
 from connector.runtime_protocol.host import RuntimeHostClient
+from connector.runtime_protocol.ingest_receipt import (
+    IngestUnitReceipt,
+    strict_ingest_request,
+    validate_ingest_response,
+)
 from connector.runtime_protocol.notice_delivery import (
     delivery_request,
     validate_delivery_response,
@@ -55,6 +60,7 @@ class ConnectorRuntimeHost(RuntimeHostClient):
         *,
         defer_payload_projection: bool = False,
         notice_delivery: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None,
+        strict_ingest_notifications: Callable[[list[dict[str, Any]]], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self._connector_id = connector_id
         self._notifier = notifier
@@ -63,6 +69,7 @@ class ConnectorRuntimeHost(RuntimeHostClient):
         self._memory_sync_state: dict[str, Mapping[str, Any]] = {}
         self._ingest_notifications = ingest_notifications
         self._notice_delivery = notice_delivery
+        self._strict_ingest_notifications = strict_ingest_notifications
         self._defer_payload_projection = defer_payload_projection
         self._runtime_storage = RuntimeStorageManager(sync_state_store) if isinstance(sync_state_store, JsonSyncStateStore) else None
         self._runtime_kv = None
@@ -126,6 +133,29 @@ class ConnectorRuntimeHost(RuntimeHostClient):
         # Structural/custom callback implementations get the same strict receipt
         # boundary as HTTP; no caller can checkpoint a partially valid response.
         return validate_delivery_response({"deliveryVersion": 1, "results": results}, bound)
+
+    async def publish_runtime_notifications_strict(
+        self, runtime: str, notifications: list[dict[str, Any]], *, runtime_id: str | None = None,
+    ) -> tuple[IngestUnitReceipt, ...]:
+        if runtime != "opencode":
+            raise ValueError("Strict notification ingestion is OpenCode-only")
+        if self._strict_ingest_notifications is None:
+            raise RuntimeError("Strict notification ingestion is unavailable")
+        bound = []
+        for item in notifications:
+            if not isinstance(item, dict) or not isinstance(item.get("params"), dict):
+                raise TypeError("Invalid runtime notification")
+            bound.append({
+                "method": item.get("method"),
+                "params": {
+                    **item["params"], "runtime": "opencode", "runtimeId": runtime_id or runtime,
+                },
+            })
+        frozen = server_payload_without_turn_data(strict_ingest_request(bound)["notifications"])
+        # A custom callback must satisfy exactly the same complete receipt
+        # boundary as HTTP. Its mutation cannot alter index/method bindings.
+        receipt = await self._strict_ingest_notifications(copy.deepcopy(frozen))
+        return validate_ingest_response(receipt, frozen)
 
     @property
     def connector_id(self) -> str:

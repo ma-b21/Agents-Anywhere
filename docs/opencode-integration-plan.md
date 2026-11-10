@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已通过测试及独立审阅、本提交交付；P2c严格ACK/只读同步待完成，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK本提交交付；P2c权威notice baseline/只读同步待完成，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -495,7 +495,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
 | P1 | 协议与Server阶段完成，P1c已提交7367a938 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
-| P2 | P2a已提交14bec2a2；P2b本提交交付 | 发现/传输、内部Provider/来源完成；只读投影与默认注册待P2c；见13.12–13.13 |
+| P2 | P2a已提交14bec2a2；P2b已提交983d921a；P2c-1本提交交付 | 发现/传输、内部Provider/来源、严格ACK完成；notice baseline/只读投影与默认注册待P2c；见13.12–13.14 |
 | P0b、P3–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -629,3 +629,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理组合回归：P0/P2a、identity、Provider和Supervisor七模块397 passed；相关旧九模块233 passed /2 skipped /5 deselected。五项为既有Windows限制：两个POSIX shell可执行检查、两个无符号链接权限检查、一个Codex路径大小写精确断言，均在未修改Provider直接路径失败；未更改/掩盖其实现。身份模块63项，含原子写已落盘但本地回执丢失的恢复测试；新模块Ruff通过。
 - 独立审阅发现停止/启动失败的清理await若被取消会丢客户端所有权，已修正为runtime保有的shield关闭任务：调用方取消仍继续关闭，重试stop或新start先join同一清理，任务完成才释放引用，不记录可能敏感的关闭异常。两种取消路径均有新增测试；独立复核397项通过，最终审阅通过，本提交交付。
 - 边界：未默认注册OpenCode、未发布库存/会话/notice、未操作真实原生服务或模型；P2c正在另一个工作单元补严格ACK，不能以本提交验证替代完整同步或日用验收。
+
+### 13.14 P2c分解与进度（实施中）
+
+- P2c-1：独立可选strict ingest HTTP入口与Host回调，沿用Server已有accepted计数+rejected(index/method/code)响应，不改旧Codex/Claude/Dsh宽松队列语义。仅OpenCode使用、批次不合并不重排；完整校验分区后返回逐单位receipt。坏JSON/假200/计数不符/重复或错位index/method不得推进任何checkpoint；合法部分拒绝只允许推进被明确接受的单位。
+- 严格入口限制100项/512KiB/JSON深度128；请求在await前冻结，HTTP响应有界，401最多共用刷新一次后重试，网络/5xx/取消不自行重放。Host强制实例绑定，并对自定义callback再次验证回执；notice仍走已有独立lease通道，不能混入旧notice.upsert。
+- P2c-2：可选权威notice snapshot方法/RPC，保留scope+lease+完整pending列表（含空），不依赖首条upsert建立generation，也不在admit/reset时清旧卡；客户端原子消费留P5–P7。
+- P2c-3：库存/历史/状态投影与有界事件窗口/恢复调度，所有meta/state/timeline/inventory按strict receipt分单位ACK后更新generation隔离的checkpoint；pending notice先原生校准再通过可靠通道发布。完成断线/部分失败/超大项退化/资源预算测试并审阅后才默认注册Provider。
+- P2c-1已完成；P2c-2/3尚非完成或原生实测结论，不启动真实OpenCode、不调用模型、不部署/推送。
+- P2c-1最终验证：新增严格receipt/HTTP模块和Host/Backend接线，逐项假200/索引/部分拒绝/控制字段/预算/无自动重放/刷新/取消清理/回调复核用例73项通过；扩大到OpenCode全部离线、RuntimeControl、Codex notice、Dsh events、实例Host与旧队列共16模块638 passed。新增模块及Host/实例层Ruff通过；client.py有6条HEAD原有异常处理lint，已用git show HEAD管道对照，本单元不扩大改动修无关代码。
+- P2c-1独立审阅修正：拒绝非identity响应编码后再读取，防先解压大chunk；托管一次HTTP请求/响应的shield任务覆盖共享响应close，取消caller无ACK且不触发401刷新/重发，后续请求/Backend退出先join，不累积无限在途任务；原始stream/close/auth异常统一脱敏。明确HTTP60秒为现有分操作timeout，不冒充总时长上限。独立12模块515 passed及额外重复取消探针通过，最终审阅通过、本提交交付。Server wire与旧宽松队列未修改；ACK不等于每类数据已数据库提交。
+- P2c-2审阅前置：权威baseline除scope/lease/完整pending列表还需有界notice revision/settled水位，防同lease迟到open重开；须从同一持久校准视图原子生成，pending与非settled水位一一对应。settled sticky、超限拒绝而非截断，三端合并不得用迟到snapshot覆盖更高revision；旧方法默认None，失败不伪造complete空列表。

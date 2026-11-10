@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from connector.core.json_kv import JsonKeyValueStore
+from connector.runtime_protocol.ingest_receipt import IngestUnitReceipt
 from connector.runtime_protocol.models import (
     RuntimeAttachmentContent,
     RuntimeCapabilitySet,
@@ -40,6 +41,12 @@ class RuntimeHostClient(ABC):
     ) -> list[dict[str, Any]]:
         """Independent acknowledged OpenCode-only channel; never legacy ingest."""
         raise NotImplementedError("Reliable notice delivery is unavailable")
+
+    async def publish_runtime_notifications_strict(
+        self, runtime: str, notifications: list[dict[str, Any]], runtime_id: str | None = None,
+    ) -> tuple[IngestUnitReceipt, ...]:
+        """OpenCode-only per-unit application ACKs; never the legacy queue."""
+        raise NotImplementedError("Strict notification ingestion is unavailable")
 
     @property
     @abstractmethod
@@ -164,7 +171,7 @@ class RuntimeHostClient(ABC):
         it.
         """
 
-        return None
+        return
 
     async def attachment_download(
         self,
