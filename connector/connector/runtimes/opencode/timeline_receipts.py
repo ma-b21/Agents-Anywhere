@@ -154,7 +154,7 @@ class TimelineReceiptJournal:
         token = secrets.token_hex(16)
 
         def prepare(conn, head):
-            if head["version"] != 3:
+            if head["version"] not in (3, 4):
                 raise OpenCodeIndexError()
             attempt = TimelineReceiptAttempt(
                 source.generation,
@@ -216,7 +216,10 @@ class TimelineReceiptJournal:
         accepted = _accepted(receipts, batch)
 
         def acknowledge(conn, head):
-            if head["version"] != 3 or head["incarnation"] != attempt.incarnation:
+            if (
+                head["version"] not in (3, 4)
+                or head["incarnation"] != attempt.incarnation
+            ):
                 return None
             updates = []
             for i, (refs, unit) in enumerate(

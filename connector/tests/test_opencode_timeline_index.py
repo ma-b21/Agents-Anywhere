@@ -566,7 +566,7 @@ def test_kv_changed_between_db_commit_and_floor_is_not_replaced(tmp_path, monkey
 def test_real_sqlite_full_preserves_prior_slots_and_revision(tmp_path):
     async def run():
         _, _, source, index = await setup(
-            tmp_path, limits=IndexLimits(max_main_bytes=65536)
+            tmp_path, limits=IndexLimits(max_main_bytes=131072)
         )
         layout(index, source, ["msg_kept"])
         scan = index.begin_layout(source, "ses_one")
@@ -582,7 +582,7 @@ def test_real_sqlite_full_preserves_prior_slots_and_revision(tmp_path):
                 capacity = True
                 break
         assert capacity
-        assert index.path.stat().st_size <= 65536
+        assert index.path.stat().st_size <= 131072
         assert index.message_slot(source, "ses_one", "msg_kept") == 0
         assert index.reserve_revision(source) == 2
 

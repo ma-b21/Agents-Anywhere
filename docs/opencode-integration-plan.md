@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c与只读pending投影44c31645已提交；单会话可靠通知回执接线通过测试与独立审阅，接下来推进整message消失证据/恢复接线。各单元提交与证据见13.12–13.34。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c、只读pending投影44c31645与可靠通知回执a356b076已提交；整message缺失的hash-only布局证据通过测试与独立审阅，接下来推进专用隐藏wire/ledger及恢复接线。各单元提交与证据见13.12–13.35。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -894,3 +894,18 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立最终审阅通过，无剩余阻断：最新版四模块251 passed、四文件Ruff check/format与限定diff通过；此前独立扩大34模块1726 passed、桥接2 passed及额外15组真实取消/Host换代探针通过。不与重叠组合相加。构造载入持久outbox统一脱敏，只在reconcile保留已知identity/capacity/protocol类型；两文档已统一。
 - 本单元只提供当前校准原ticket上的notice证据，不清dirty、不注册RPC/Provider；长期snapshot、owner/持久key回收、整message消失和整体恢复调度仍是门禁。独立本地提交后继续下一单元，不推送/部署或使用真实OpenCode/模型。
 - 主代理最新版扩大Connector36模块1712 passed，四文件Ruff check/format通过，exit0；不与此前1698/1704或独立组合重复相加。
+
+### 13.35 P2c-3 整message缺失的hash-only布局证据完成记录
+
+- 前置可靠通知已提交a356b076。整message消失仍是Provider门禁；本单元先补完整布局中的present/absent证据，不发布删除、不存储原生message ID或正文，也不伪造可请求ID。后续隐藏wire/planner/journal及HistoryReconciler接线独立实现；这里不能声称消失卡片已被隐藏。
+- TimelineIndex显式升级SQLite v4，保留既有messages/parts/receipts及binding/incarnation/revisionFloor格式，新加layouts(session,revision,observed)与presence(session,native_hash,layout_revision,present)。两表只存AA session、固定hash、计数/revision/0或1；不额外持久化payload或Server回执。正常初始化在原DB校验后事务内从v1/v2/v3迁移，新表为空，不把历史旧布局猜作完整缺失证据；新来源清理仅限已有受控索引并保持先校验旧binding，后新generation规则。
+- 每次finish_layout只在合法终页/现有顺序与容量校验后，同事务提交本session新revision和全部已知message的presence：staging出现为present=1，其余为0；observed等于本轮staging计数。新空会话也记录完整空布局，因此应受1024 session硬限，不能靠空历史无限长layouts。原message/part槽永不重排或删掉，消失后回来仍用原槽；出现新message插在旧已知项前面继续拒绝，不绕过现有append-only约束。
+- begin_layout立即废止该session旧布局证书/presence（事务内），防失败/取消的新扫描后还读取旧缺失证据；其他session不受影响。index-wide history lock仍覆盖两遍读取与后续缺失发布。finish后的证据只证明第一遍完整布局：后续必须第二遍ID指纹/计数穷尽、原source/window仍current，才可用于隐藏。磁盘presence本身不是native事务、ACK或长期删除授权，重启须重新原生校准。
+- 新只读missing_message_page方法要求matching source/native session和完整LayoutCommit revision，使用固定hash keyset游标，每页最多1000条，返回hash+message槽及next游标；不还原原生ID，不一次加载全部缺失项。新扫描/更高完整布局使旧revision不可用；旧source、跨session、无布局、坏游标/超限、损坏presence或计数不一致一律拒绝。这里只枚举候选，不发墓碑或清dirty。
+- v4初始化校验精确schema、外键、两表行数/计数/revision/boolean和完整覆盖；受63MiB主DB/64MiB journal/总消息与session上限约束。迁移/写盘/KV失败沿既有typed脱敏/隔离策略，不删除或重建用户数据；PartLedger/ReceiptJournal仅把原version==3检查扩大为明确3或4，其余合同不放宽。
+- 测试：各旧schema真实迁移、原有part/receipt/floor保真、迁移失败与DB/KV crash gap、空会话容量、多session缺失/重现与稳定槽、失败扫描旧证书失效、分页/游标/旧revision/来源轮换、损坏表shape/覆盖/计数/foreign key/预算；全回归、独立审阅、文档后单独提交，不接真实服务或启用Provider。
+- LayoutCommit补source generation与DB incarnation，page同时比对它们和session/revision/observed，不只比较裸revision，防同revision不同索引实例混用。after游标必须是该当前布局的absent成员；返回固定hash与first_order_seq，既不恢复native ID，也不以其冒充可请求source。证书失效/无证据不是“空缺失页”，调用方必须重读，不能清dirty。
+- 独立设计审阅通过，无新增用户决策。另加本TimelineIndex实例内有界原对象能力registry（每session最多1个、总计最多1024），finish并成功落KV floor后才授予；begin立即撤销，initialize/新实例不恢复。即使持久字段相同，复制/重建的LayoutCommit或重启前对象也不得读取missing证据。完整覆盖只针对有layouts行的session；无layouts的迁移旧session必须零presence。保留V1/V2/V3精确schema，source清理先presence再layouts，其后旧表；旧迁移故障注入与新增v4步骤均须真实命中并验证rollback。
+- 实现及四模块首轮重新验证228 passed；上一轮进程最终结果已丢失，不引用中途输出。此前旧三模块首跑179 passed/1 failed：v4新增两表后64KiB测试预算不足以完成bootstrap，已仅将“填满后旧映射可读”测试预算调为128KiB，生产63MiB预算不变；另补真实64KiB bootstrap失败保留半成品、零capability且不自动重建的回归。协议已补v4迁移/能力/分页/后续删除门禁，扩大回归与独立实现审阅进行中。
+- 独立审阅复现nullable外键漏洞：NULL session/native的presence行会绕过SQLite外键检查且不属于任何被遍历的layout。已补全局LEFT JOIN确保每条presence匹配layout/message，新增三个真实NULL变体负例并复核；不只依赖foreign_key_check。
+- 最终主代理扩大Connector1772 passed，Server14模块525 passed（15跨解释器桥接均执行、无skip），七文件Ruff check/format和限定diff通过；独立最新版35模块1792 passed、七文件检查及协议/计划审阅通过，无剩余阻断。与此前228/1769/284等重叠组合不相加。本单元仅第一遍布局证据，默认Provider关闭，不发布删除、不清dirty；本地独立提交后继续专用hash-only隐藏wire/ledger，不推送或部署。

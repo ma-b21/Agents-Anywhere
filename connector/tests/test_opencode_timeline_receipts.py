@@ -528,6 +528,10 @@ def test_hidden_and_partial_facts_do_not_claim_native_completeness(tmp_path):
         "CREATE TABLE receipts",
         "UPDATE header SET version=3",
         "PRAGMA user_version=3",
+        "CREATE TABLE layouts",
+        "CREATE TABLE presence",
+        "UPDATE header SET version=4",
+        "PRAGMA user_version=4",
         "commit",
     ],
 )
@@ -536,6 +540,8 @@ def test_valid_v2_migration_is_atomic_preserves_parts_and_restarts(
 ):
     async def run():
         kv, index, _, args, value, _ = await setup(tmp_path)
+        edit(index, "DROP TABLE presence")
+        edit(index, "DROP TABLE layouts")
         edit(index, "DROP TABLE receipts")
         edit(index, "UPDATE header SET version=2")
         edit(index, "PRAGMA user_version=2")

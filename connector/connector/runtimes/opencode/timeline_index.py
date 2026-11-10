@@ -42,11 +42,20 @@ _SCHEMA_V2 = {
     "slot INTEGER, digest TEXT, revision INTEGER, hidden INTEGER, "
     "UNIQUE(session,native,slot), FOREIGN KEY(session,native) REFERENCES messages(session,native))",
 }
-_SCHEMA = {
+_SCHEMA_V3 = {
     **_SCHEMA_V2,
     "receipts": "CREATE TABLE receipts(item TEXT PRIMARY KEY, attempt TEXT, batch TEXT, "
     "pending_revision INTEGER, pending_digest TEXT, accepted_revision INTEGER, accepted_digest TEXT, "
     "FOREIGN KEY(item) REFERENCES parts(item))",
+}
+_SCHEMA = {
+    **_SCHEMA_V3,
+    "layouts": "CREATE TABLE layouts(session TEXT PRIMARY KEY, revision INTEGER UNIQUE, "
+    "observed INTEGER, FOREIGN KEY(session) REFERENCES sessions(id))",
+    "presence": "CREATE TABLE presence(session TEXT, native TEXT, layout_revision INTEGER, "
+    "present INTEGER, PRIMARY KEY(session,native), "
+    "FOREIGN KEY(session,native) REFERENCES messages(session,native), "
+    "FOREIGN KEY(session) REFERENCES layouts(session))",
 }
 
 
@@ -141,6 +150,20 @@ class LayoutCommit:
     session_id: str
     observed_messages: int
     revision: int
+    generation: str
+    incarnation: str
+
+
+@dataclass(frozen=True, slots=True)
+class MissingMessage:
+    native_hash: str
+    first_order_seq: int
+
+
+@dataclass(frozen=True, slots=True)
+class MissingMessagePage:
+    items: tuple[MissingMessage, ...]
+    next_cursor: str | None
 
 
 def _uuid(value):
@@ -200,9 +223,11 @@ class TimelineIndex:
         self.limits = limits or IndexLimits()
         self._binding: dict[str, Any] | None = None
         self._failed = False
+        self._layouts: dict[str, LayoutCommit] = {}
 
     def _fail(self):
         self._failed = True
+        self._layouts.clear()
         self._identity.fence()
         raise OpenCodeIndexError()
 
@@ -283,7 +308,7 @@ class TimelineIndex:
         if (
             row is None
             or type(row["version"]) is not int
-            or row["version"] not in (1, 2, 3)
+            or row["version"] not in (1, 2, 3, 4)
             or not _uuid(row["generation"])
             or not _uuid(row["incarnation"])
             or type(row["revision"]) is not int
@@ -347,6 +372,7 @@ class TimelineIndex:
         return result
 
     def initialize(self, source: VerifiedSource):
+        self._layouts.clear()
         self._check(source)
         binding = self._read_binding()
         failed = False
@@ -369,9 +395,9 @@ class TimelineIndex:
                 with closing(self._connect()) as conn, conn:
                     for statement in _SCHEMA.values():
                         conn.execute(statement)
-                    conn.execute("PRAGMA user_version=3")
+                    conn.execute("PRAGMA user_version=4")
                     conn.execute(
-                        "INSERT INTO header VALUES(1,3,?,?,0,NULL,NULL)",
+                        "INSERT INTO header VALUES(1,4,?,?,0,NULL,NULL)",
                         (source.generation, binding["incarnation"]),
                     )
             except (OSError, sqlite3.Error, OpenCodeIndexError):
@@ -381,7 +407,9 @@ class TimelineIndex:
             self._persist_binding(source, binding, expected=None)
 
         def validate(conn, head):
-            schema = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA}[head["version"]]
+            schema = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA}[
+                head["version"]
+            ]
             objects = conn.execute(
                 "SELECT name,type,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
             ).fetchall()
@@ -436,7 +464,7 @@ class TimelineIndex:
                         or row["hidden"] not in (0, 1)
                     ):
                         raise OpenCodeIndexError()
-            if head["version"] == 3:
+            if head["version"] in (3, 4):
                 if conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] > 250000:
                     raise OpenCodeIndexError()
                 for row in conn.execute(
@@ -444,6 +472,20 @@ class TimelineIndex:
                     "FROM receipts r LEFT JOIN parts p ON p.item=r.item"
                 ):
                     _validate_receipt_row(row, head)
+            if head["version"] == 4:
+                if (
+                    conn.execute("SELECT COUNT(*) FROM layouts").fetchone()[0] > 1024
+                    or conn.execute("SELECT COUNT(*) FROM presence").fetchone()[0]
+                    > 100000
+                    or conn.execute(
+                        "SELECT 1 FROM presence p LEFT JOIN layouts l ON l.session=p.session "
+                        "LEFT JOIN messages m ON m.session=p.session AND m.native=p.native "
+                        "WHERE l.session IS NULL OR m.native IS NULL LIMIT 1"
+                    ).fetchone()
+                ):
+                    raise OpenCodeIndexError()
+                for row in conn.execute("SELECT session FROM layouts"):
+                    self._validate_layout(conn, head, row[0])
             if conn.execute("SELECT COUNT(*) FROM header").fetchone()[0] != 1:
                 raise OpenCodeIndexError()
             for row in conn.execute("SELECT id FROM sessions"):
@@ -479,10 +521,23 @@ class TimelineIndex:
                 conn.execute(_SCHEMA["receipts"])
                 conn.execute("UPDATE header SET version=3 WHERE id=1")
                 conn.execute("PRAGMA user_version=3")
+            if head["version"] < 4:
+                conn.execute(_SCHEMA["layouts"])
+                conn.execute(_SCHEMA["presence"])
+                conn.execute("UPDATE header SET version=4 WHERE id=1")
+                conn.execute("PRAGMA user_version=4")
             if binding["generation"] != source.generation:
                 # A verified NEW generation changes all AA IDs. Reset only this
                 # owned index, after validating its old binding/incarnation.
-                for table in ("receipts", "parts", "messages", "sessions", "staging"):
+                for table in (
+                    "presence",
+                    "layouts",
+                    "receipts",
+                    "parts",
+                    "messages",
+                    "sessions",
+                    "staging",
+                ):
                     conn.execute(f"DELETE FROM {table}")
                 fresh = {
                     "version": 1,
@@ -523,9 +578,12 @@ class TimelineIndex:
 
     def begin_layout(self, source, native_id):
         session_id = self._session(source, native_id)
+        self._layouts.pop(session_id, None)
         scan = LayoutScan(source.generation, session_id, secrets.token_hex(16))
 
         def begin(conn, _head):
+            conn.execute("DELETE FROM presence WHERE session=?", (session_id,))
+            conn.execute("DELETE FROM layouts WHERE session=?", (session_id,))
             conn.execute("DELETE FROM staging")
             conn.execute(
                 "UPDATE header SET scan=?,scan_session=? WHERE id=1",
@@ -604,32 +662,153 @@ class TimelineIndex:
             exists = conn.execute(
                 "SELECT 1 FROM sessions WHERE id=?", (scan.session_id,)
             ).fetchone()
-            if added and (
-                total + added > self.limits.max_messages
-                or (tail + added + 1) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
-                or (
-                    exists is None
-                    and conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-                    >= self.limits.max_sessions
+            if (
+                added
+                and (
+                    total + added > self.limits.max_messages
+                    or (tail + added + 1) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
                 )
+            ) or (
+                exists is None
+                and conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+                >= self.limits.max_sessions
             ):
                 raise OpenCodeIndexError("capacity")
+            conn.execute("INSERT OR IGNORE INTO sessions VALUES(?)", (scan.session_id,))
             if added:
-                conn.execute(
-                    "INSERT OR IGNORE INTO sessions VALUES(?)", (scan.session_id,)
-                )
                 conn.execute(
                     "INSERT INTO messages SELECT ?,native,?+position-?+1 FROM staging WHERE position>=?",
                     (scan.session_id, tail, first_new, first_new),
                 )
             revision = self._next_revision(conn, head)
+            conn.execute(
+                "INSERT INTO layouts VALUES(?,?,?)",
+                (scan.session_id, revision, observed),
+            )
+            conn.execute(
+                "INSERT INTO presence SELECT m.session,m.native,?,"
+                "CASE WHEN s.native IS NULL THEN 0 ELSE 1 END FROM messages m "
+                "LEFT JOIN staging s ON s.native=m.native WHERE m.session=?",
+                (revision, scan.session_id),
+            )
             conn.execute("DELETE FROM staging")
             conn.execute("UPDATE header SET scan=NULL,scan_session=NULL WHERE id=1")
-            return LayoutCommit(scan.session_id, observed, revision)
+            return LayoutCommit(
+                scan.session_id,
+                observed,
+                revision,
+                source.generation,
+                head["incarnation"],
+            )
 
         result = self._execute(source, finish)
         self._floor(source, result.revision)
+        self._layouts[result.session_id] = result
         return result
+
+    @staticmethod
+    def _validate_layout(conn, head, session_id):
+        if not isinstance(session_id, str) or not _SESSION.fullmatch(session_id):
+            raise OpenCodeIndexError()
+        layout = conn.execute(
+            "SELECT * FROM layouts WHERE session=?", (session_id,)
+        ).fetchone()
+        if layout is None:
+            raise OpenCodeIndexError("layout")
+        if (
+            type(layout["revision"]) is not int
+            or not 1 <= layout["revision"] <= head["revision"]
+            or type(layout["observed"]) is not int
+            or not 0 <= layout["observed"] <= 100000
+        ):
+            raise OpenCodeIndexError()
+        count = present = 0
+        # Stream bounded hash-only rows; never fetch all missing IDs to memory.
+        for row in conn.execute(
+            "SELECT m.native,m.slot,p.layout_revision,p.present FROM messages m "
+            "LEFT JOIN presence p ON p.session=m.session AND p.native=m.native "
+            "WHERE m.session=?",
+            (session_id,),
+        ):
+            if (
+                not isinstance(row["native"], str)
+                or not _HEX.fullmatch(row["native"])
+                or type(row["slot"]) is not int
+                or not 0
+                <= row["slot"] * MESSAGE_SLOT_WIDTH
+                <= MAX_ORDER_SEQ - MESSAGE_SLOT_WIDTH + 1
+                or type(row["layout_revision"]) is not int
+                or row["layout_revision"] != layout["revision"]
+                or type(row["present"]) is not int
+                or row["present"] not in (0, 1)
+            ):
+                raise OpenCodeIndexError()
+            count += 1
+            if count > 100000:
+                raise OpenCodeIndexError()
+            present += row["present"]
+        if (
+            count > 100000
+            or present != layout["observed"]
+            or conn.execute(
+                "SELECT COUNT(*) FROM presence WHERE session=?", (session_id,)
+            ).fetchone()[0]
+            != count
+        ):
+            raise OpenCodeIndexError()
+        return layout
+
+    def missing_message_page(
+        self, source, native_session_id, layout, *, after=None, limit=1000
+    ):
+        session_id = self._session(source, native_session_id)
+        if (
+            not isinstance(layout, LayoutCommit)
+            or self._layouts.get(session_id) is not layout
+            or layout.session_id != session_id
+            or layout.generation != source.generation
+            or type(limit) is not int
+            or not 1 <= limit <= 1000
+            or (
+                after is not None
+                and (not isinstance(after, str) or not _HEX.fullmatch(after))
+            )
+        ):
+            raise OpenCodeIndexError("layout")
+
+        def read(conn, head):
+            if head["version"] != 4 or layout.incarnation != head["incarnation"]:
+                raise OpenCodeIndexError("layout")
+            current = self._validate_layout(conn, head, session_id)
+            if (
+                current["revision"] != layout.revision
+                or current["observed"] != layout.observed_messages
+            ):
+                raise OpenCodeIndexError("layout")
+            if (
+                after is not None
+                and conn.execute(
+                    "SELECT 1 FROM presence WHERE session=? AND native=? AND present=0",
+                    (session_id, after),
+                ).fetchone()
+                is None
+            ):
+                raise OpenCodeIndexError("layout")
+            rows = conn.execute(
+                "SELECT p.native,m.slot FROM presence p JOIN messages m "
+                "ON m.session=p.session AND m.native=p.native "
+                "WHERE p.session=? AND p.present=0 AND p.native>? ORDER BY p.native LIMIT ?",
+                (session_id, after or "", limit + 1),
+            ).fetchall()
+            items = tuple(
+                MissingMessage(row["native"], row["slot"] * MESSAGE_SLOT_WIDTH)
+                for row in rows[:limit]
+            )
+            return MissingMessagePage(
+                items, items[-1].native_hash if len(rows) > limit else None
+            )
+
+        return self._execute(source, read)
 
     def message_slot(self, source, native_id, message_id):
         session_id = self._session(source, native_id)

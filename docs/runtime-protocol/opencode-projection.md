@@ -324,6 +324,43 @@ rotation removes parts before message rows under enforced composite foreign keys
 `PartLedger` owns part preparation. Neither module publishes history, stores
 payloads or clears dirty flags.
 
+### Hash-only complete-layout absence evidence
+
+SQLite schema v4 adds `layouts` and `presence`. Exact v1/v2/v3 schemas are
+validated before transactional migration; old message, part and receipt facts
+remain unchanged, while the new tables start empty. A migrated session has no
+absence evidence until a fresh complete scan. The JsonKV binding format stays
+v1. Generation rotation deletes presence before layouts, then receipts/parts
+before messages and sessions. No original native message ID or body is stored.
+
+`begin_layout` immediately revokes this session's in-memory capability and
+transactionally removes its previous layout/presence, even if the new scan later
+fails. Other sessions keep their evidence. Successful `finish_layout` records
+every known message as present or absent in the new complete layout, without
+removing/reusing message or part slots. Empty complete sessions also occupy a
+session/layout entry and count toward the 1,024-session limit. Initialization
+checks exact schemas, foreign keys, bounded rows, revision/count/boolean values
+and full presence coverage for sessions with a layout; legacy sessions without
+one must have no presence rows.
+
+`missing_message_page` requires the current index instance's **original**
+`LayoutCommit` object, granted only after both the SQLite commit and KV floor
+write succeed. Generation, incarnation, AA session, revision and observed count
+must also match. Copies, previous-instance/restart objects, reinitialization and
+new scans cannot authorize reads. The registry has at most one capability per
+saved session. Failure is not interpreted as an empty page. Pages contain only
+native-message hashes and stable first order positions; hash-keyset pages have
+at most 1,000 rows, and an `after` cursor must be an absent member of this exact
+layout. Missing hashes are never fabricated into requestable `msg_*` IDs.
+
+This is first-pass layout evidence only, not permission to publish a deletion.
+The caller must still finish the second native traversal with the same ID
+fingerprint/count and retain the original source/window fence. A later
+ledger-backed hash-only hidden-item path, strict batch planner, receipt journal
+and history integration are required before whole-message disappearance can
+hide existing AA cards. Disk presence is neither Server acknowledgement nor a
+long-lived snapshot, and this unit does not publish tombstones or clear dirty.
+
 ## Persistent part slots and removal tombstones
 
 `PartLedger.prepare_message` requires a previously committed message block and a
