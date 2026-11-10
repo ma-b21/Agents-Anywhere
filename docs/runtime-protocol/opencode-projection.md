@@ -1,8 +1,10 @@
 # OpenCode read projections
 
-The adapter targets the pinned 2.2.5 schema. These are internal, pure projections;
-they do not subscribe, publish, commit checkpoints, register a Provider, or enable
-writes. Transport completion alone is not a reconciled inventory.
+The adapter targets the pinned 2.2.5 schema. The internal pure projection helpers
+perform no I/O; the separate receipt coordinator described below reads native
+facts, publishes and commits receipt digests. Neither is wired to Runtime startup
+or Provider registration yet, and neither enables writes. Transport completion
+alone is not a reconciled inventory.
 
 ## Live calibration window
 
@@ -44,6 +46,56 @@ and decoded maps are now owned by the consumer, not the window's byte budget.
 Before asynchronously processing a popped event, capture the window epoch and
 recheck it alongside the source before publication and after ACK. A disconnect
 can invalidate old work even when the persistent source generation is unchanged.
+
+## Single-session receipt coordinator
+
+`SessionReconciler` is the internal coordinator for native session detail,
+process active map, inbox, pending permissions and pending forms. It requires a
+verified source and an already-open window. Each read/publication await is fenced
+against both the session ticket and source. It checks ID prefixes, duplicate IDs,
+session scope, strict `data` envelopes, list budgets and the used active status;
+it does not claim full validation of unused form/permission bodies. Pending
+permission/form lists are capped at 512 each. Unknown, malformed, foreign/global
+or oversized results fail rather than becoming a false empty list. A native 404
+alone does not publish a missing/deleted session or complete an inventory.
+
+Once reads are stable, it projects meta/source/state and publishes a frozen batch
+of three units through `RuntimeHostClient.publish_runtime_notifications_strict`.
+The metadata wire timestamp is `lastActivityAt`, not the RPC view's `orderingTime`.
+All receipt rows must validate before any accepted unit progresses; a partial
+receipt advances only its accepted units. A meta ACK may record a continuity
+anchor. Known anchors are also checked **before** publication, without recording
+unacknowledged facts: a changed native created timestamp fences the source before
+overwriting the old AA session. No turn end is invented.
+
+One runtime-owned coordinator serializes its native reads and publication; the
+scheduler must separately bound queued callers and own cancellation/cleanup.
+Cancellation or transport failure does not launch a replay task. Failed/stale
+reads or ACKs leave pending work for native recalibration. A successful
+`projections_acknowledged` covers only these three units. It does not clear the
+window ticket, ACK timeline/notices, complete inventory or prove current
+execution state is unambiguous. Even a successful result can become stale before
+the caller consumes it; the caller must recheck the ticket/source.
+
+`ProjectionCheckpointStore` persists a versioned, generation-scoped digest
+journal before publication. Each row has an AA session hash, random attempt,
+pending digests and last accepted digests for meta/source/state. A new attempt
+supersedes pending digests; an older attempt cannot acknowledge the replacement.
+Only explicitly accepted matching digests leave pending. There is no payload,
+prompt, form body, event log or native request replay stored in this journal.
+
+The journal is bounded to 1,024 sessions and 1 MiB. New rows may reclaim the oldest
+row with no pending units, never silently evict pending work. When all rows are
+pending, capacity is explicit and existing rows can still reconcile. Corrupt
+owned entries (including JSON null), unreadable KV or failed writes fence source
+and store without treating corruption as an empty baseline. Byte/count capacity
+refusals do not change the source or partially write a row. A crash after remote
+acceptance but before local ACK persistence leaves retryable pending digests;
+restart/reconnect **always reads native facts again**, publishes current stable
+IDs and never skips native calibration based on this journal. It is not a
+durable Server database guarantee. No Runtime startup or Provider registration
+calls this coordinator yet; full event scheduling/timeline/notices are still
+required before enabling the Provider.
 
 ## Session facts and metadata
 

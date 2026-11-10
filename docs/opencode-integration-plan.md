@@ -699,3 +699,15 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理窗口新增75项，扩大20模块870 passed，2文件Ruff通过。独立review_opencode_p1b_gate首轮18模块857 passed、2文件Ruff通过，未发现迟到ACK/预算/资源回收阻断；两组不合计唯一总数。审阅补清调用责任：runtime_dirty只表示full rebase，False不证明会话clean；32ticket不限制已驱逐ticket对应外部I/O，调度器另设并发；pop出的对象由consumer拥有，异步处理须同时捕获并复核window epoch和source，不能仅查持久generation。
 - 窗口不是receipt、replay或完整库存证明；发布前/ACK后及KV提交前仍须校验source和窗口。无后台任务/网络/Provider注册，不影响旧Runtime。下一步接单会话原生读取→strict publication→分单位checkpoint，之后再补全量库存/实时恢复调度及pending notice；未部署/推送/启动真实服务或模型。
 - 独立最终确认无剩余阻断；新增local dirty断言后的75项与Ruff再次通过。额外固定种子20,000步交错状态机探针通过，仅为补充证据，不当作新增20,000项正式用例。本提交交付窗口单元。
+
+### 13.21 P2c-3单会话读取与严格ACK接线完成记录
+
+- 目标：内部SessionReconciler把既有client/window/source/meta/state接起来；在已建立的订阅窗口内读取detail→active→inbox→permission→form，任一await后的旧ticket/source不得继续发布或清dirty。只有完整且scope正确的读取才设置activityCalibrated；不假造HTTP多请求原子性，不把active空集当执行完成。
+- 发布：meta/source/state使用固定统一wire字段，经Host严格通道、冻结请求、完整逐项receipt验证；每runtime串行校准/发布，不借旧scanner的宽松队列。meta ACK可记source anchor，state拒绝不能被meta成功掩盖。不发turnEnded、不做写操作、不默认注册Provider。
+- 持久化：generation隔离的单文档journal先存当前待发送digest意图，完整receipt验证后只提交accepted单位的digest。最多1024会话、文档1MiB，仅保留方法/digest/随机attempt和AA会话哈希，不存正文/事件/凭据。只可LRU回收无pending的旧事实，pending满则明确拒绝；坏KV或落盘失败fence。重启/重连必须重新读原生并发布当前投影，不用旧ACK跳过校准或自动重放旧payload。
+- 完成边界：返回的ack只覆盖meta/source/state，不调用window.mark_session_reconciled；timeline和notice尚未接线，不能提前清整个会话dirty或宣称P2c-3完成。后续调度器再统一完成pending/timeline/库存、退化冷却和Provider注册门禁。
+- 测试：固定HTTP fixture与fake Host/KV，覆盖部分拒绝/坏receipt/网络取消/ACK与KV间崩溃、每个await处事件或source reset、跨scope/坏envelope/空集语义、pending预算/clean LRU与重启不重放；每单元独立审阅后提交。
+- 接线交叉核验发现下一门禁：Server目前按connector+runtimeId+external_session_id优先解析别名，来源generation派生的新AA ID仍可能因native ID复用而折叠进旧会话。当前Provider未启用，先完成本单元审阅；随后独立修正OpenCode的严格AA身份解析并保留旧Runtime的platform/takeover/别名规则，补跨generation回归后才允许启用。不能仅凭Connector身份哈希声称Server已隔离。
+- 交付SessionReconciler与ProjectionCheckpointStore，接固定HTTP只读事实→window/source fence→冻结3项strict Host发布→完整receipt校验→accepted digest落盘。meta ACK后记锚点；新assert_anchor在发布前检查已有anchor，不存未ACK事实，发现同ID创建时间变化先隔离。原生schema明确msg_/frm_/per前缀；未使用表单正文不冒充完整schema校验。
+- 主代理新增125项，22模块995 passed，5文件Ruff check/format通过；独立review_opencode_p1b_gate 19模块1068 passed、5文件Ruff通过，额外5个锁等待/取消/真实null KV字节不变探针通过。组合不同且有重叠，不相加为唯一总数。独立最终无代码阻断；按读者审阅收窄文档开头纯函数范围，明确coordinator有发布/落盘但尚未接Runtime启动。详见runtime-protocol/opencode-projection.md。
+- 审阅修正：真实JsonKV的owned null与缺失用sentinel区分，不覆盖坏entry；msg_/frm_按固定schema收紧。ACK后等anchor锁期间若窗口改变，只可保留已ACK的连续性锚点，不能提交投影checkpoint或清dirty。journal不存正文、Server失败不自动重发，完全拒绝不伪成功。本单元本地提交，未部署/推送或启动真实服务/模型；默认注册仍关闭。

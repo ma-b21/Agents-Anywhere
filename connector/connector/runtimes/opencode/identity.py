@@ -311,20 +311,26 @@ class SourceIdentityStore:
         self, verified: VerifiedSource, native_id: str, created: float
     ) -> None:
         async with self._lock:
-            self.assert_current(verified)
-            if not _text(native_id, 512) or not _anchor_created(created):
-                raise SourceIdentityError()
+            self.assert_anchor(verified, native_id, created)
             state = copy.deepcopy(self._state)
-            previous = next(
-                (item for item in state["anchors"] if item["id"] == native_id), None
-            )
-            if previous is not None and previous["created"] != created:
-                self.fence()
-                raise SourceIdentityError()
             anchors = [item for item in state["anchors"] if item["id"] != native_id]
             anchors.append({"id": native_id, "created": created})
             state["anchors"] = anchors[-MAX_SOURCE_ANCHORS:]
             self._persist(state)
+
+    def assert_anchor(
+        self, verified: VerifiedSource, native_id: str, created: float
+    ) -> None:
+        """Check a known anchor before publication, without recording unACKed facts."""
+        self.assert_current(verified)
+        if not _text(native_id, 512) or not _anchor_created(created):
+            raise SourceIdentityError()
+        previous = next(
+            (item for item in self._state["anchors"] if item["id"] == native_id), None
+        )
+        if previous is not None and previous["created"] != created:
+            self.fence()
+            raise SourceIdentityError()
 
     def _empty_state(self) -> dict[str, Any]:
         return {
