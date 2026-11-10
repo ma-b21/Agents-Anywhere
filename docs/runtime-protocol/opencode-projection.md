@@ -474,6 +474,45 @@ Separate tests cover real scoped Host→Server dispatcher/authenticated HTTP→S
 tool input and matching hash round trips. This closes that content-cleaning gate,
 not the remaining scheduler, native calibration or receipt-journal requirements.
 
+## Persistent timeline receipt journal
+
+`TimelineReceiptJournal` extends the owned `TimelineIndex` database to schema v3
+with a `receipts` row per existing part, foreign-keyed to its hashed item identity.
+It stores only pending attempt/batch hashes and pending/last-accepted item
+revision/digest pairs. It shares the existing part count, main-file limit,
+source generation, incarnation and DB-then-KV revision floor. Versions 1 and 2
+must be fully validated before an atomic migration; the KV binding stays v1.
+Pending fields are all present or all null, as are accepted fields. Revisions
+must not exceed the current part revision; equal revisions require equal digests.
+
+The journal plans one prepared message internally, verifies its entire map
+against the current ledger, persist all intents atomically and return one bounded,
+memory-only attempt with its frozen batches. Only the original active object in
+that journal instance may acknowledge a batch; a new prepare, restart or abandon
+invalidates the old capability. No payload or raw native identifier is stored.
+Restart recovery re-reads native facts rather than reconstructing network input
+from this journal. At most one attempt / 4 MiB of planned bytes is retained.
+
+All indexed receipt rows must validate before any item changes. Each accepted
+notification advances only its mapped items; rejected units remain pending.
+Before committing, the same transaction rechecks token/batch, scope and current
+ledger revision/digest/order. Stale responses cannot clear newer intents. A batch
+response is consumed once; the result identifies accepted notification indices,
+not whole-message/session readiness. Abandon only releases memory; it never
+converts pending disk rows to accepted facts. Source/window fences and network
+serialization remain the later coordinator's responsibility.
+
+Here **accepted means the existing strict Server handling/admission receipt**.
+The generic contract does not guarantee durable database commit, frontend
+delivery, native message completeness or deletion authority. The current
+OpenCode-specific timeline handler does await direct persistent writes rather
+than the legacy buffer; that path-specific implementation fact does not upgrade
+the generic receipt contract. In particular, persisted accepted digests
+must not suppress native re-read/republication after Server reconnect or restart.
+The journal neither clears a window ticket nor sends network requests or enables
+the Provider. The isolated journal implementation has passed tests and independent
+review; native reading and actual publication remain separate integration work.
+
 ## Remaining integration requirements
 
 No runtime history API, live adapter, notice projection or complete synchronization

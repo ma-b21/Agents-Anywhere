@@ -413,6 +413,7 @@ def test_part_corruption_fences_reopen(tmp_path, corrupt):
 
 def downgrade_fixture(index):
     with closing(sqlite3.connect(index.path)) as conn, conn:
+        conn.execute("DROP TABLE receipts")
         conn.execute("DROP TABLE parts")
         conn.execute("UPDATE header SET version=1")
         conn.execute("PRAGMA user_version=1")
@@ -445,8 +446,9 @@ def test_valid_v1_migrates_preserving_incarnation_slots_floor_and_empty_parts(tm
     "point",
     [
         "CREATE TABLE parts",
-        "UPDATE header SET version=2",
-        "PRAGMA user_version=2",
+        "CREATE TABLE receipts",
+        "UPDATE header SET version=3",
+        "PRAGMA user_version=3",
         "commit",
     ],
 )

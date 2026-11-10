@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba与有界批次规划2ab02a71已提交；Host/Server合法工具参数保真门禁已通过测试与独立审阅，接下来接receipt journal及历史/实时发布。各单元提交与证据见13.12–13.28。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71和Host/Server内容保真b27b2e2e已提交；持久receipt journal通过测试与独立审阅，接下来接严格发布coordinator及历史/实时读取。各单元提交与证据见13.12–13.30。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -796,3 +796,29 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理扩大Connector30模块1362 passed；Server9模块271 passed（含新增鉴权HTTP两项前的9桥接），均exit0。再补的实际Host输出→鉴权HTTP两项2 passed/9 deselected；首跑新fixture误把rti_open当provider类型，保留前缀校验正确拒绝，已改用opencode descriptor+正式create_device_runtime，仅固定随机实例ID，未修改请求或绕过准入。最终桥接共11项，独立全组结果待补。
 - 独立review_opencode_p1b_gate最终审阅通过：Connector22模块1161 passed、Server6模块204 passed（当时9桥接），最新版11桥接另行全量复跑11 passed、未skip；新增2项HTTP单跑也通过，不将重叠组合相加。原失败Host探针、Unicode/non-BMP/null/bool hash保真及content/source/metadata共享alias隔离探针通过；Connector三文件、Server三文件Ruff check、新测试三文件format及限定diff通过。
 - 无剩余代码/文档阻断。本单元仅关闭实际Host/Server路径的content清理门禁，不是receipt持久化、发布调度、原生E2E或三端UI验收；默认Provider仍关闭。独立本地提交后继续receipt journal，不推送、部署或操作真实服务。
+
+### 13.29 P2c-3 时间线持久receipt journal完成记录
+
+- 前置内容保真已提交b27b2e2e。本单元先完成可独立验证的journal，不提前接Runtime启动/网络调度。通用strict accepted承诺是既有处理/准入结果，不能普遍推断永久落库、前端已收到或原生读取完整；当前OpenCode专用timeline handler确实await直接持久写入而不走旧buffer，这是本路径实现事实，不升级通用协议保证。持久记录不能用来跳过重启/重连后的原生重读与重发。
+- 复用TimelineIndex的来源generation、数据库incarnation、事务和KV revision floor，SQLite schema升至v3；完整校验v1/v2后原子迁移，KV绑定格式仍v1。新receipts表每part最多一行，以parts.item外键限制来源/会话/消息scope，沿用250000part与63MiB主文件上限，不增无限日志或持久正文。
+- 每行只保存待发attempt token、batch digest、item revision/digest和最近accepted revision/digest；待发四字段、accepted两字段分别全空或全有效，revision不得超过对应part当前revision，同revision的digest必须相符。校验涵盖启动及热路径，坏尾项/超限/存储失败整个事务回滚，不自动丢弃损坏状态。
+- journal.prepare_message内部调用有界planner，逐项与当前ledger的scope/revision/digest核验，再以一次事务写全部请求意图；返回只在本次journal对象内有效的不可变attempt和内存批次。新prepare使旧attempt失效，重启不能拿磁盘意图重放payload；不接受调用方伪造的batch映射。
+- acknowledge按attempt对象身份、generation/incarnation、batch序号及全部indexed receipt验证完整响应，然后在同一事务复核待发token/batch与当前ledger。只推进accepted notification内的items；rejected保留pending，拒绝或过期ACK不清除新意图。一个batch回执只消费一次，晚到、复制、跨实例/来源或原生重新prepare后的ACK不得进度回退。
+- 意图/ACK变更均推进index全局revision并在DB commit后写KV floor；不改变条目本身revision。DB领先KV可恢复、DB低于floor拒绝。generation明确更换后按外键顺序清掉本索引旧receipt/part布局，不能继承旧accepted事实。
+- 验证覆盖完整/部分/rejected/坏尾receipt、发送前退出、accepted后本地提交前退出、KV失败恢复、旧attempt/重启/来源切换、同digest新revision、hidden/partial、迁移/磁盘满/热损坏及无正文落盘。独立审阅设计后实施，测试与最终独立审阅通过后单独本地提交；后续再接发布coordinator、分页读取与公平调度。
+- 设计独立审阅通过，无新增用户边界待确认。已实现TimelineReceiptJournal与SQLite v3原子迁移；accepted字段明确命名为Server receipt事实。每journal最多一个active attempt/4MiB计划；新prepare全部失效旧attempt，abandon只释放内存。ack结果为accepted通知索引frozenset，空表示全拒绝，None表示过期；部分回执也消费该batch一次，不宣称message完整。
+- 首组journal66项、原parts/index104项共170 passed、exit0；新增回执测试包含坏尾原子性、部分/全拒绝、复制/跨对象/重启、同digest新revision、热/冷损坏、v2迁移及存储/KV失败恢复。五个Connector文件Ruff check通过，三改文件format通过。扩大回归和最终独立审阅待完成，暂不记为阶段完成。
+- 后增真实SQLite页上限与accepted DB回滚低于KV floor测试，journal共68项通过；容量失败全事务回滚且不清来源，修复测试预算后可重试。KV/DB失败释放active内存计划，attempt repr不包含payload。新表与旧表共同消耗63MiB，可能远早于250000行就满额，不自动淘汰或提高生产预算。
+- 主代理扩大Connector31模块1431 passed；Server9模块273 passed，11桥接均执行，exit0。尚待独立最终结论，不将首组/扩大重叠组合相加。
+- 独立最终审阅通过，无剩余代码/文档阻断：最新版Connector21模块1105 passed（确认包含journal68项）、Server6模块226 passed/桥接未skip，均exit0；五文件Ruff check、三文件format及限定diff通过。额外多batch部分/复制ACK继续其他批、被拒项pending和坏尾token零推进探针通过。此前“采集时未包含新增两项”的推测已由实际重跑纠正，不重复计数。
+- 本单元仅完成有界持久意图/Server receipt事实，不发送网络、不清dirty、不提供原生E2E；本地独立提交后推进13.30，不推送、部署、启用Provider或操作真实服务。
+
+### 13.30 P2c-3 单message严格发布coordinator（下一单元设计）
+
+- 在已读原生事实与已提交完整message布局的前提下，接起MessageProjection→PartLedger→TimelineReceiptJournal→实际RuntimeHost strict发布→逐notification回执；本单元不做原生读取、SSE订阅或Runtime启动，不能据此称历史/实时同步完成。
+- 调用方传入包围原生读取的既有WindowTicket，必须与native session匹配；发布前、每次await返回和ACK提交后同时复核source/current ticket。publisher不自行创建一个新ticket来冒充此前读取稳定；事件、断线、同generation重新校准、来源更换或原生重新prepare使旧ACK失效，不能清dirty。
+- 调用方明确提供runtime级publication lock，单message内串行发一个有界strict请求、每批后让出事件循环并重新检查；不创建后台任务或无限队列。后续Runtime须让meta/source/state、inventory及timeline共用该锁；本单元只证明本publisher的单批在途，不提前宣称跨会话公平或旧coordinator已接同一把锁。
+- 每次publish重新prepare本地part和全部待发意图，不按历史accepted digest跳过；部分回执只提交该批accepted单位，立即返回未完成结果，未发批也留pending。网络/坏回执/存储错误不自动重放payload，finally释放本次active内存；取消传播，不改写成failed或吞掉取消。
+- 返回本message的revision、计划/已发请求数、计划/accepted项数与representation_complete。全部accepted只说明这次请求的回执已记录；partial表示可以被accepted，不据此授权隐藏缺失part或清会话ticket。metadata/source/state/notices、原生分页与多会话公平仍是后续门禁。
+- 测试真实scoped Host输出/回执/参数保真，部分回执/多batch未发意图、网络失败/坏尾、发送中事件/断线/换source、取消/锁等待、重发同ID高revision及hidden/partial。通过测试、独立审阅和文档同步后单独本地提交，默认Provider保持关闭。
+- 设计独立审阅通过：获锁后先校验原source/ticket再prepare；ACK返回及让出后重验；要求runtime一致的scoped Host，拒绝Host重绑后把另一实例回执记到当前journal；不清ticket，区分representation partial与receipt partial；取消在锁等待、网络或让出点均传播并只释放本次attempt。

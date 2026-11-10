@@ -123,7 +123,7 @@ class PartLedger:
             raise OpenCodeProtocolError()
 
         def prepare(conn, head):
-            if head["version"] != 2:
+            if head["version"] != 3:
                 raise OpenCodeIndexError()
             message = conn.execute(
                 "SELECT slot FROM messages WHERE session=? AND native=?",

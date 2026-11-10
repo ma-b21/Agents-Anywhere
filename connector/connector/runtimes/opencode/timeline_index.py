@@ -36,12 +36,59 @@ _SCHEMA_V1 = {
     "PRIMARY KEY(session,native), UNIQUE(session,slot))",
     "staging": "CREATE TABLE staging(position INTEGER PRIMARY KEY, native TEXT UNIQUE)",
 }
-_SCHEMA = {
+_SCHEMA_V2 = {
     **_SCHEMA_V1,
     "parts": "CREATE TABLE parts(session TEXT, native TEXT, item TEXT PRIMARY KEY, "
     "slot INTEGER, digest TEXT, revision INTEGER, hidden INTEGER, "
     "UNIQUE(session,native,slot), FOREIGN KEY(session,native) REFERENCES messages(session,native))",
 }
+_SCHEMA = {
+    **_SCHEMA_V2,
+    "receipts": "CREATE TABLE receipts(item TEXT PRIMARY KEY, attempt TEXT, batch TEXT, "
+    "pending_revision INTEGER, pending_digest TEXT, accepted_revision INTEGER, accepted_digest TEXT, "
+    "FOREIGN KEY(item) REFERENCES parts(item))",
+}
+
+
+def _validate_receipt_row(row, head):
+    """Joined part facts constrain both pending and Server-receipt-accepted facts."""
+    if (
+        not isinstance(row["item"], str)
+        or not _HEX.fullmatch(row["item"])
+        or type(row["part_revision"]) is not int
+        or not 1 <= row["part_revision"] <= head["revision"]
+        or not isinstance(row["part_digest"], str)
+        or not _HEX.fullmatch(row["part_digest"])
+    ):
+        raise OpenCodeIndexError()
+    pending = tuple(
+        row[key] for key in ("attempt", "batch", "pending_revision", "pending_digest")
+    )
+    accepted = tuple(row[key] for key in ("accepted_revision", "accepted_digest"))
+    if all(value is None for value in pending + accepted):
+        raise OpenCodeIndexError()
+    if any(value is not None for value in pending):
+        if (
+            not isinstance(row["attempt"], str)
+            or not _TOKEN.fullmatch(row["attempt"])
+            or not isinstance(row["batch"], str)
+            or not _HEX.fullmatch(row["batch"])
+        ):
+            raise OpenCodeIndexError()
+        pairs = (pending[2:],)
+    else:
+        pairs = ()
+    if any(value is not None for value in accepted):
+        pairs += (accepted,)
+    for revision, digest in pairs:
+        if (
+            type(revision) is not int
+            or not 1 <= revision <= row["part_revision"]
+            or not isinstance(digest, str)
+            or not _HEX.fullmatch(digest)
+            or (revision == row["part_revision"] and digest != row["part_digest"])
+        ):
+            raise OpenCodeIndexError()
 
 
 class OpenCodeIndexError(RuntimeUnavailableError):
@@ -135,7 +182,8 @@ class TimelineIndex:
 
     Construction does no I/O. initialize() is explicit and requires a verified
     source. The caller owns stream/window fences around every async operation.
-    This index does not acknowledge Server receipts or make history complete.
+    PartLedger and TimelineReceiptJournal share this index's single owner.
+    The index itself neither publishes nor makes history complete.
     """
 
     def __init__(
@@ -235,7 +283,7 @@ class TimelineIndex:
         if (
             row is None
             or type(row["version"]) is not int
-            or row["version"] not in (1, 2)
+            or row["version"] not in (1, 2, 3)
             or not _uuid(row["generation"])
             or not _uuid(row["incarnation"])
             or type(row["revision"]) is not int
@@ -321,9 +369,9 @@ class TimelineIndex:
                 with closing(self._connect()) as conn, conn:
                     for statement in _SCHEMA.values():
                         conn.execute(statement)
-                    conn.execute("PRAGMA user_version=2")
+                    conn.execute("PRAGMA user_version=3")
                     conn.execute(
-                        "INSERT INTO header VALUES(1,2,?,?,0,NULL,NULL)",
+                        "INSERT INTO header VALUES(1,3,?,?,0,NULL,NULL)",
                         (source.generation, binding["incarnation"]),
                     )
             except (OSError, sqlite3.Error, OpenCodeIndexError):
@@ -333,7 +381,7 @@ class TimelineIndex:
             self._persist_binding(source, binding, expected=None)
 
         def validate(conn, head):
-            schema = _SCHEMA_V1 if head["version"] == 1 else _SCHEMA
+            schema = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA}[head["version"]]
             objects = conn.execute(
                 "SELECT name,type,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
             ).fetchall()
@@ -361,7 +409,7 @@ class TimelineIndex:
                     > ceiling
                 ):
                     raise OpenCodeIndexError()
-            if head["version"] == 2:
+            if head["version"] >= 2:
                 if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise OpenCodeIndexError()
                 if conn.execute("SELECT COUNT(*) FROM parts").fetchone()[0] > 250000:
@@ -388,6 +436,14 @@ class TimelineIndex:
                         or row["hidden"] not in (0, 1)
                     ):
                         raise OpenCodeIndexError()
+            if head["version"] == 3:
+                if conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] > 250000:
+                    raise OpenCodeIndexError()
+                for row in conn.execute(
+                    "SELECT r.*,p.revision AS part_revision,p.digest AS part_digest "
+                    "FROM receipts r LEFT JOIN parts p ON p.item=r.item"
+                ):
+                    _validate_receipt_row(row, head)
             if conn.execute("SELECT COUNT(*) FROM header").fetchone()[0] != 1:
                 raise OpenCodeIndexError()
             for row in conn.execute("SELECT id FROM sessions"):
@@ -419,12 +475,14 @@ class TimelineIndex:
                 # The KV version describes the unchanged binding format, not
                 # SQLite's schema. DDL + schema version move atomically together.
                 conn.execute(_SCHEMA["parts"])
-                conn.execute("UPDATE header SET version=2 WHERE id=1")
-                conn.execute("PRAGMA user_version=2")
+            if head["version"] < 3:
+                conn.execute(_SCHEMA["receipts"])
+                conn.execute("UPDATE header SET version=3 WHERE id=1")
+                conn.execute("PRAGMA user_version=3")
             if binding["generation"] != source.generation:
                 # A verified NEW generation changes all AA IDs. Reset only this
                 # owned index, after validating its old binding/incarnation.
-                for table in ("parts", "messages", "sessions", "staging"):
+                for table in ("receipts", "parts", "messages", "sessions", "staging"):
                     conn.execute(f"DELETE FROM {table}")
                 fresh = {
                     "version": 1,
