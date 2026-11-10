@@ -500,13 +500,21 @@ def _timeline_item_payload(item: RuntimeTimelineItem) -> dict[str, Any]:
 
 def _timeline_source_payload(item: RuntimeTimelineItem) -> dict[str, Any]:
     source = dict(item.source)
+    # Whole-message absence is resolved from hash-only ledger facts. There is
+    # no known native item ID: do not relabel an AA item ID as one. Keep legacy
+    # fallback semantics for all other source shapes and runtime types.
+    missing_native_id = (
+        source.get("runtime") == "opencode"
+        and source.get("itemType") == "removedMessage"
+        and "itemId" not in source
+    )
     return _drop_none(
         {
             "runtime": source.get("runtime"),
             "runtimeType": source.get("runtimeType"),
             "runtimeId": source.get("runtimeId"),
             "sessionId": source.get("sessionId") or source.get("threadId"),
-            "itemId": source.get("itemId") or item.id,
+            "itemId": None if missing_native_id else source.get("itemId") or item.id,
             "itemType": source.get("itemType") or source.get("rawType"),
             "event": source.get("event"),
             "derivedKey": source.get("derivedKey"),

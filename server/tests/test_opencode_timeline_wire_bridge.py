@@ -26,7 +26,7 @@ from agent_server.services.connector_notifications import (
 )
 
 _CONNECTOR_SCRIPT = r"""
-import asyncio, copy, json, tempfile
+import asyncio, copy, hashlib, json, tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 from connector.runtime_protocol import RuntimeInstanceSpec
@@ -36,6 +36,7 @@ from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_wire import canonical_timeline_item
 from connector.runtimes.opencode.timeline_index import TimelineIndex
 from connector.runtimes.opencode.timeline_parts import PartLedger
+from connector.runtimes.opencode.timeline_missing import MissingMessageLedger
 from connector.runtimes.opencode.timeline_batches import plan_message_batches
 from connector.server.runtime_host import ConnectorRuntimeHost, _timeline_item_payload
 
@@ -82,6 +83,18 @@ async def run():
             projection = project_native_message({**native, "content":parts}, **args, first_order_seq=0, revision=1)
             prepared = ledger.prepare_message(source, "ses_bridge", "msg_bridge", projection)
             result[name] = [_timeline_item_payload(item) for item in prepared.items]
+        scan = index.begin_layout(source, "ses_bridge")
+        missing_layout = index.finish_layout(source, scan, complete=True)
+        index.missing_message_page(source, "ses_bridge", missing_layout)
+        missing = MissingMessageLedger(index, runtime_id="rti_open").prepare(
+            source, "ses_bridge", missing_layout, hashlib.sha256(b"msg_bridge").hexdigest())
+        result["whole_missing"] = [_timeline_item_payload(item) for item in missing.items]
+        scan = index.begin_layout(source, "ses_bridge")
+        index.append_layout_page(source, scan, ["msg_bridge"])
+        index.finish_layout(source, scan, complete=True)
+        projection = project_native_message({**native, "content":[tool("tool_a"), tool("tool_b")]}, **args, first_order_seq=0, revision=1)
+        returned = ledger.prepare_message(source, "ses_bridge", "msg_bridge", projection)
+        result["whole_returned"] = [_timeline_item_payload(item) for item in returned.items]
         parts = [{"type":"text", "text":"small"} for _ in range(201)]
         parts += [{"type":"text", "text":"汉字\"\\\n" * 6500} for _ in range(8)]
         projection = project_native_message({**native, "content":parts}, **args, first_order_seq=0, revision=1)
@@ -138,6 +151,34 @@ def bridge():
         pytest.fail("Offline Connector bridge failed: " + process.stderr)
     value = json.loads(process.stdout)
     return SimpleNamespace(**value)
+
+
+def test_hash_only_missing_items_roundtrip_real_server_model_without_native_id(bridge):
+    original = bridge.items["ledger_restored"]
+    missing = [TimelineItemIn.model_validate(i) for i in bridge.items["whole_missing"]]
+    validate_batch(missing)
+    assert [(i.id, i.orderSeq) for i in missing] == [
+        (i["id"], i["orderSeq"]) for i in original
+    ]
+    for item in missing:
+        value = item.model_dump(mode="json")
+        assert (item.type, item.status, item.role) == ("system", "done", "system")
+        assert item.source.itemId is None and item.source.itemType == "removedMessage"
+        assert item.content["text"] == ""
+        assert item.content["opencodeProjection"] == {
+            "version": 1,
+            "sourceGeneration": bridge.generation,
+            "hidden": True,
+            "partial": False,
+        }
+        assert "msg_bridge" not in json.dumps(value)
+        assert item.revision > max(i["revision"] for i in original)
+    returned = bridge.items["whole_returned"]
+    assert [(i["id"], i["orderSeq"]) for i in returned] == [
+        (i.id, i.orderSeq) for i in missing
+    ]
+    assert all(i["revision"] > missing[0].revision for i in returned)
+    assert not returned[-1]["content"]["opencodeProjection"]["hidden"]
 
 
 async def apply(handler, bridge, method, items):

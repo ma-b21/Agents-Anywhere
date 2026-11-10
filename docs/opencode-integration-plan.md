@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c、只读pending投影44c31645与可靠通知回执a356b076已提交；整message缺失的hash-only布局证据通过测试与独立审阅，接下来推进专用隐藏wire/ledger及恢复接线。各单元提交与证据见13.12–13.35。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c、只读pending投影44c31645、可靠通知回执a356b076及缺失布局证据6faa190c已提交；整message缺失的专用隐藏wire/ledger通过测试与独立审阅，接下来推进专用有界批次/回执及恢复接线。各单元提交与证据见13.12–13.36。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -909,3 +909,15 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 实现及四模块首轮重新验证228 passed；上一轮进程最终结果已丢失，不引用中途输出。此前旧三模块首跑179 passed/1 failed：v4新增两表后64KiB测试预算不足以完成bootstrap，已仅将“填满后旧映射可读”测试预算调为128KiB，生产63MiB预算不变；另补真实64KiB bootstrap失败保留半成品、零capability且不自动重建的回归。协议已补v4迁移/能力/分页/后续删除门禁，扩大回归与独立实现审阅进行中。
 - 独立审阅复现nullable外键漏洞：NULL session/native的presence行会绕过SQLite外键检查且不属于任何被遍历的layout。已补全局LEFT JOIN确保每条presence匹配layout/message，新增三个真实NULL变体负例并复核；不只依赖foreign_key_check。
 - 最终主代理扩大Connector1772 passed，Server14模块525 passed（15跨解释器桥接均执行、无skip），七文件Ruff check/format和限定diff通过；独立最新版35模块1792 passed、七文件检查及协议/计划审阅通过，无剩余阻断。与此前228/1769/284等重叠组合不相加。本单元仅第一遍布局证据，默认Provider关闭，不发布删除、不清dirty；本地独立提交后继续专用hash-only隐藏wire/ledger，不推送或部署。
+
+### 13.36 P2c-3 整message缺失的专用隐藏wire与ledger完成记录
+
+- 前置布局证据已提交6faa190c。本单元新增专用PreparedMissingMessage/MissingMessageLedger，不放宽现有PreparedMessage/native-ID planner。只把已知absent hash下的持久parts变成同AA item ID/同order的隐藏事实，不发布网络请求、写receipt、清dirty或启用Provider。
+- prepare要求当前TimelineIndex原LayoutCommit、matching source/session/generation/incarnation/revision/observed及当前absent成员，事务内复核持久布局和目标message/presence。保留page完整覆盖校验，抽取常数时间的原对象/布局头检查供ledger复用，避免每个缺失message都重新遍历十万条presence。原生第二遍计数/指纹及原ticket仍是后续发布授权门禁，本地准备不是删除授权。
+- 每次只读取该hash的有界旧parts，校验hash/slot/revision/digest/hidden及root槽0，统一分配新全局revision；固定空system/done、hidden=true/partial=false，沿用原AA item ID/order，更新既有parts事实，不删映射。没有旧parts返回None，不制造root或空卡片、不分配revision。重复缺失仍重新准备墓碑；消息回来由既有PartLedger恢复原身份/槽。
+- source仅使用真实native session、runtime/runtimeId、itemType=removedMessage及derivedKey=[removedMessage,native hash,AA item ID]，完全省略原生itemId；hash不冒充msg_*。canonical helper只校验wire形状，隐藏权限必须来自ledger范围解析；后续专用planner/journal也必须复核ledger事实，不接受任意hide列表。
+- 测试同ID/槽/新revision、全部part隐藏与重复/恢复、零parts无假卡片、原对象/旧scan/跨session/来源轮换、坏presence/parts/预算与事务回滚/DB-KV gap、固定空wire与不暴露native ID/正文。继续扩大回归与子代理审阅、同步两文档后独立提交；不使用真实服务/模型，不push/部署。
+- 独立设计审阅通过，无新增用户决策。PreparedMissingMessage显式携带generation/incarnation/layout revision与原LayoutCommit、native hash、message base及本次revision，独立类型被原planner/journal拒绝。候选helper不是全session完整性审计，后续coordinator必须先经page全覆盖校验并持index-wide history锁；hash-only不能重算root ID，只校验受控持久root槽0，不能宣称重新验证过native root映射。
+- 首轮新用例通过，五模块执行到65 passed时发现page重构把损坏布局错误提前分类为layout而非storage；已恢复先完整审计再比对原证据的顺序，重跑五模块259 passed。真实Server模型桥接首跑1 failed/11 passed，揭示通用Host序列化会回填AA item.id到缺省source.itemId；已增加严格限定OpenCode+removedMessage且原source无itemId的省略例外，其余Runtime/正常消息/显式itemId回填行为不变，并补五种形状回归。桥接/扩大回归和独立实现审阅进行中。
+- 最终新模块46项（含六种Host形状、合成owned facts的1026项全块隐藏/1027坏尾整事务回滚），主代理扩大Connector1818 passed、Server14模块526 passed（新增真实模型桥接及既有跨解释器用例均执行、无skip）。独立最新版新模块46 passed、此前扩大36模块1835 passed、相邻六模块274 passed和Server模型桥接12 passed，无剩余阻断；重叠组合不相加。五文件Ruff、四文件format及Host改动函数501–530范围format通过；Host整文件存在原有格式差异，未顺便全文件重排；Server桥接Ruff/format与根目录限定diff通过。
+- 两文档及代码独立最终审阅通过。本单元不接planner/journal/publisher，不改accepted receipt、不清dirty、不启用Provider；本地独立提交后继续专用有界批次/回执。默认关闭、真实测试/部署/push门禁不变。

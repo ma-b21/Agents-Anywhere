@@ -758,6 +758,36 @@ class TimelineIndex:
             raise OpenCodeIndexError()
         return layout
 
+    def _layout_commit(self, conn, head, source, session_id, layout):
+        """Check this owner's original capability and stored layout header.
+
+        This is not a full presence audit. Page enumeration performs that audit;
+        candidate users must additionally resolve their own presence/message row
+        while holding the runtime's index-wide history lock.
+        """
+        if (
+            not isinstance(layout, LayoutCommit)
+            or self._layouts.get(session_id) is not layout
+            or layout.session_id != session_id
+            or layout.generation != source.generation
+            or head["version"] != 4
+            or layout.incarnation != head["incarnation"]
+        ):
+            raise OpenCodeIndexError("layout")
+        current = conn.execute(
+            "SELECT revision,observed FROM layouts WHERE session=?", (session_id,)
+        ).fetchone()
+        if (
+            current is None
+            or type(current["revision"]) is not int
+            or current["revision"] != layout.revision
+            or not 1 <= current["revision"] <= head["revision"]
+            or type(current["observed"]) is not int
+            or current["observed"] != layout.observed_messages
+            or not 0 <= current["observed"] <= 100000
+        ):
+            raise OpenCodeIndexError("layout")
+
     def missing_message_page(
         self, source, native_session_id, layout, *, after=None, limit=1000
     ):
@@ -779,12 +809,8 @@ class TimelineIndex:
         def read(conn, head):
             if head["version"] != 4 or layout.incarnation != head["incarnation"]:
                 raise OpenCodeIndexError("layout")
-            current = self._validate_layout(conn, head, session_id)
-            if (
-                current["revision"] != layout.revision
-                or current["observed"] != layout.observed_messages
-            ):
-                raise OpenCodeIndexError("layout")
+            self._validate_layout(conn, head, session_id)
+            self._layout_commit(conn, head, source, session_id, layout)
             if (
                 after is not None
                 and conn.execute(

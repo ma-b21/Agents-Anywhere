@@ -25,7 +25,7 @@ from connector.runtimes.opencode.timeline import (
     _TooLarge,
     message_item_id,
 )
-from connector.runtimes.opencode.timeline_index import MAX_ORDER_SEQ
+from connector.runtimes.opencode.timeline_index import _HEX, MAX_ORDER_SEQ
 
 PROJECTION_CONTENT_KEY = "opencodeProjection"
 _GAPS = frozenset(
@@ -231,5 +231,68 @@ def canonical_hidden_item(
             "itemId": native_message_id,
             "itemType": "removed",
             "derivedKey": json.dumps(["removed", item_id], separators=(",", ":")),
+        },
+    )
+
+
+def canonical_missing_item(
+    item_id: str,
+    *,
+    native_message_hash: str,
+    native_session_id: str,
+    identity: SourceIdentityStore,
+    source: VerifiedSource,
+    runtime_id: str,
+    order_seq: int,
+    revision: int,
+) -> RuntimeTimelineItem:
+    """Shape only, NOT authority to hide a supplied AA item ID.
+
+    MissingMessageLedger must first resolve the absent hash and saved part row.
+    No requestable message ID is known, reconstructed or invented here. Native
+    reread/window fences and strict receipt handling remain caller obligations.
+    """
+    session_id = identity.session_id(source, native_session_id)
+    if (
+        not _text(native_session_id).startswith("ses")
+        or not isinstance(native_message_hash, str)
+        or not _HEX.fullmatch(native_message_hash)
+        or not isinstance(item_id, str)
+        or re.fullmatch(r"opencode-item-[0-9a-f]{64}", item_id) is None
+        or type(order_seq) is not int
+        or not 0 <= order_seq <= MAX_ORDER_SEQ
+        or type(revision) is not int
+        or not 1 <= revision <= MAX_SAFE_INTEGER
+    ):
+        raise OpenCodeProtocolError()
+    _text(runtime_id, limit=128)
+    content = {
+        "kind": "runtime",
+        "text": "",
+        PROJECTION_CONTENT_KEY: {
+            "version": 1,
+            "sourceGeneration": source.generation,
+            "hidden": True,
+            "partial": False,
+        },
+    }
+    return RuntimeTimelineItem(
+        id=item_id,
+        session_id=session_id,
+        type="system",
+        status="done",
+        role="system",
+        order_seq=order_seq,
+        revision=revision,
+        content=content,
+        content_hash=timeline_content_hash("system", "done", "system", content),
+        source={
+            "runtime": "opencode",
+            "runtimeId": runtime_id,
+            "sessionId": native_session_id,
+            "itemType": "removedMessage",
+            "derivedKey": json.dumps(
+                ["removedMessage", native_message_hash, item_id], separators=(",", ":")
+            ),
         },
     )

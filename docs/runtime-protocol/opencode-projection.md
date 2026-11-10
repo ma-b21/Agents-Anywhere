@@ -361,6 +361,42 @@ and history integration are required before whole-message disappearance can
 hide existing AA cards. Disk presence is neither Server acknowledgement nor a
 long-lived snapshot, and this unit does not publish tombstones or clear dirty.
 
+### Whole-message hash-only hidden preparation
+
+`MissingMessageLedger.prepare` resolves one absent hash under the current
+instance's original layout capability, checks the persisted layout header and
+target presence/message row in the same transaction, then validates every saved
+part. The constant-time capability/target check is not a full-session audit:
+the later coordinator must enumerate through the fully validating page API and
+hold the index-wide history lock. Publication still requires the completed
+second native traversal's matching ID digest/count and original window ticket.
+
+The dedicated `PreparedMissingMessage` carries source generation/incarnation,
+AA session, message hash/base, layout revision/original capability and new part
+revision. All saved AA item IDs/order positions remain unchanged. Parts must
+start at root slot zero and fit the existing message block. Hash-only data
+cannot rederive the native root ID; no such verification is claimed. If there
+are no saved parts, preparation returns `None` without inventing a root or
+reserving a revision. Otherwise every saved part, including already hidden
+ones, becomes an empty `system/done/system` item with `hidden=true` and
+`partial=false`, sharing a new revision. Reappearance uses the existing native
+PartLedger path to restore original IDs/slots at a newer revision.
+
+`canonical_missing_item` validates shape only, not arbitrary hide authority.
+Its source contains real native session scope, runtime/runtime ID,
+`itemType=removedMessage` and a derived tuple of kind/message hash/AA item ID.
+There is no native `itemId`. The Host serializer preserves that omission only
+for this exact OpenCode shape; normal OpenCode and other runtimes retain their
+existing fallback behavior. Missing hashes never become fabricated `msg_*`
+values. Content contains no previous text/tool body. All construction and
+budget checks precede part updates; SQLite commit then KV floor must succeed
+before returning. Existing pending/accepted receipt facts are not modified.
+
+This unit does not publish, create tasks, store payload replay or clear dirty.
+The existing native-ID planner/journal reject the new prepared type. Dedicated
+bounded planning, receipt validation and history publication are still required;
+the real Server model roundtrip validates compatibility, not accepted delivery.
+
 ## Persistent part slots and removal tombstones
 
 `PartLedger.prepare_message` requires a previously committed message block and a
