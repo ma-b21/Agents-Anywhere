@@ -55,6 +55,15 @@ class WindowTicket:
     session_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class SessionCleanProof:
+    """A bounded, original-object capability, not reconstructible clean state."""
+
+    epoch: int
+    serial: int
+    session_id: str
+
+
 def _encode_event(event: Any, limit: int) -> bytes | None:
     if (
         not isinstance(event, dict)
@@ -108,6 +117,7 @@ class LiveEventWindow:
         self._bytes = 0
         self._dirty: OrderedDict[str, None] = OrderedDict()
         self._tickets: OrderedDict[str, WindowTicket] = OrderedDict()
+        self._clean: OrderedDict[str, SessionCleanProof] = OrderedDict()
         self._inventory_ticket: WindowTicket | None = None
 
     @property
@@ -125,6 +135,10 @@ class LiveEventWindow:
     @property
     def ticket_count(self) -> int:
         return len(self._tickets)
+
+    @property
+    def clean_proof_count(self) -> int:
+        return len(self._clean)
 
     def open(self) -> None:
         """Called after the actual subscription is established, not before GET."""
@@ -145,6 +159,7 @@ class LiveEventWindow:
         self._bytes = 0
         self._dirty.clear()
         self._tickets.clear()
+        self._clean.clear()
         self._inventory_ticket = None
 
     def _require_connected(self) -> None:
@@ -185,6 +200,7 @@ class LiveEventWindow:
             self.require_runtime_reconcile()
         else:
             self._tickets.pop(session_id, None)
+            self._clean.pop(session_id, None)
             self._mark_dirty(session_id)
         self._queue.append(BufferedEvent(session_id, payload))
         self._bytes += len(payload)
@@ -204,6 +220,7 @@ class LiveEventWindow:
     def begin_session(self, native_id: str) -> WindowTicket:
         self._require_connected()
         _session_id(native_id)
+        self._clean.pop(native_id, None)
         self._mark_dirty(native_id)
         ticket = self._ticket(native_id)
         self._tickets.pop(native_id, None)
@@ -237,7 +254,57 @@ class LiveEventWindow:
         if not self.is_current(ticket) or ticket.session_id is None:
             return False
         self._tickets.pop(ticket.session_id)
+        self._clean.pop(ticket.session_id, None)
         self._dirty.pop(ticket.session_id, None)
+        return True
+
+    def seal_session(self, ticket: WindowTicket) -> SessionCleanProof | None:
+        """Caller must first join all original-ticket reads and strict ACKs.
+
+        Synchronously transfer this original ticket into a revocable proof.
+        This does not itself verify history/meta/notice or clear runtime dirty.
+        """
+        if not self.is_current(ticket) or ticket.session_id is None:
+            return None
+        proof = SessionCleanProof(ticket.epoch, ticket.serial, ticket.session_id)
+        self._tickets.pop(ticket.session_id)
+        self._dirty.pop(ticket.session_id, None)
+        self._clean.pop(ticket.session_id, None)
+        self._clean[ticket.session_id] = proof
+        if len(self._clean) > self.limits.max_tickets:
+            # Revocation of cache authority is not a new native change. Marking
+            # evicted clean sessions dirty could make a large inventory loop.
+            self._clean.popitem(last=False)
+        return proof
+
+    def is_sealed(self, proof: SessionCleanProof) -> bool:
+        if (
+            not isinstance(proof, SessionCleanProof)
+            or not self.connected
+            or proof.epoch != self.epoch
+            or not isinstance(proof.session_id, str)
+        ):
+            return False
+        return (
+            self._clean.get(proof.session_id) is proof
+            and proof.session_id not in self._dirty
+            and proof.session_id not in self._tickets
+        )
+
+    def invalidate_session(self, token: WindowTicket | SessionCleanProof) -> bool:
+        """Revoke only this original owner; a stale waiter cannot dirty a new one."""
+        if isinstance(token, WindowTicket):
+            if token.session_id is None or not self.is_current(token):
+                return False
+            native_id = token.session_id
+            self._tickets.pop(native_id)
+        elif self.is_sealed(token):
+            native_id = token.session_id
+            self._clean.pop(native_id)
+        else:
+            return False
+        self._inventory_ticket = None
+        self._mark_dirty(native_id)
         return True
 
     def mark_inventory_reconciled(self, ticket: WindowTicket) -> bool:

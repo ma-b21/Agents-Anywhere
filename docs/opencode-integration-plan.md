@@ -954,3 +954,15 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - Session原ticket/publication护栏与PendingNoticeReader原对象/closed/sync-guard均已实现；既有状态/历史三模块172 passed，本单元四模块首轮306 passed（均exit0），新增guard不返回None/误传协程先关闭后拒绝、两把锁等待/取消、原client三对象/Host五字段/closed、旧accepted保真和notice admit/reset/upsert零checkpoint均已正式化。随后补共享publication互斥/原standalone坏预算与closed不换ticket等回归，继续扩大测试与独立最终审阅。
 - 最终四模块310 passed、主代理扩大Connector2015 passed、Server14模块529 passed（19项跨解释器桥接全部执行，无skip）；独立稳定最新版40模块2035 passed、Server notice+timeline实际HTTP/strict回执桥接6 passed及8组Session探针通过。五文件Ruff check/format、限定diff和两文档最终审阅通过，无阻断；与306/188/131等重叠组合不相加。独立审阅发现读锁测试create_task后立即失效未证明确实排队，已改entered guard事件等待后再触发change/cancel并重新验证。
 - 本单元仍只提供各组件共享原ticket/来源/发布锁的前置护栏，不实现整体owner、清session dirty、长期snapshot或恢复调度；默认Provider、真实服务/模型、push/部署继续关闭。独立本地提交后继续整体校准及订阅生命周期接线。
+
+### 13.40 P2c-3 有界原对象clean证据与owner失效完成记录
+
+- 前置原ticket护栏已提交5a222498。整体owner不能用epoch+“session不在dirty”给旧缓存背书：同session收到事件后，被另一次ticket校准清理，会产生ABA，使旧快照误判仍有效。新增LiveEventWindow内有界SessionCleanProof原对象registry，不能从裸clean状态、复制proof或重启恢复授权；整体owner后续在原ticket完整ACK后同步seal，冻结notice snapshot后凭该proof提供缓存。
+- seal_session只接受当前原session ticket，不进行IO/await；撤销ticket并清该session dirty，同时授予唯一原proof。is_sealed核对原对象/epoch/connected/session作用域及当前registry，不接受值相等的副本。局部事件、begin_session、reset/断线/overflow均撤销对应或全部proof；legacy mark_session_reconciled继续不发proof，不能把旧owner重新合法化。
+- proof registry最多window.limits.max_tickets（≤32），与active ticket registry分别有界，总最多64个session token，另1个inventory ticket；超限FIFO撤销最旧proof，不能让被驱逐对象继续认证缓存。驱逐只撤销cache证据，不把已接受的Server事实变脏，避免>32会话无休止互相驱逐/重读；取不到proof的后续snapshot必须重新原生校准。proof不是inventory work，mark_inventory_reconciled可保留它，仍须自己的原inventory ticket与无dirty/active session门禁。
+- invalidate_session(token)仅在原current session ticket或原sealed proof仍拥有权限时，撤销并标该session dirty；复制/旧/跨owner被替代token返回False，不修改新owner、其他session或connected状态。无fake事件、无IO、无任务与自动重试，窗口满额失效仍走现有runtime重新校准规则。这里只新增受控清理/证明API，不调用它清业务dirty、接RPC或启Provider。
+- 测试同对象授权、seal单次消费、ticket/proof复制与伪造、session局部/全局事件、disconnect/reopen/overflow、begin/legacy clean ABA、新owner保护、FIFO上限及inventory保留；合成事件状态机与既有窗口/历史/notice扩大回归、独立审阅、两文档后单独commit。没有新增用户决策，不使用真实服务或push/部署；下一单元直接组合整体owner。
+- 独立设计审阅通过，无新增用户决策。有效invalidate同时撤inventory ticket，防旧库存token在后续再次clean后复活；失败CAS零副作用。若mark_dirty触及既有dirty上限，会按原规则全局reset而撤销其他owner，此为局部失效的明确容量例外。proof仅诊断epoch/serial/session，权限唯一来自registry中的原对象，不能重建；不要求runtime_dirty=false。
+- 实现和首轮七模块354 passed，两个文件Ruff check/format通过；新正式测试含三组各300步有界状态机模型、真实ABA、原ticket消费后不能撤新proof、两个FIFO独立容量及inventory门禁。协议已同步，继续扩大回归与独立最终审阅；尚未在生产runtime调用seal清业务dirty。
+- 最终新模块27 passed、主代理扩大Connector2042 passed、Server实际HTTP/strict回执桥接6 passed（无skip）；独立稳定最新版41模块2062 passed、Server桥接6 passed、24 seeds×800共19200步公共合同模型与容量/生命周期/旧inventory重clean ABA探针全部通过。新默认32+32+1硬界和valid invalidate→同epoch再seal后旧inventory永不复活已正式化；两文件Ruff check/format、限定diff及两文档最终审阅通过，无代码阻断；与354等重叠组合不相加。
+- 本单元仅window受控capability API，没有整体owner调用、业务dirty清理、持久proof/RPC/Provider注册。缓存proof驱逐不等于Server事实失效；整体owner仍须独立固定source/Host/client/布局及冻结notice值。独立本地提交后直接实现三组件整体校准owner，不使用真实服务/模型、push或部署。

@@ -16,9 +16,12 @@ hint, or `None` for global/unknown changes. Admission detaches event bytes and
 `pop()` returns a fresh decodable value without clearing dirty state.
 
 Hard defaults are 2,048 events / 16 MiB total, 2 MiB per event, 1,024 dirty session
-IDs and 32 registered session tickets. Limits may be lowered, not raised. A second
+IDs, 32 registered session tickets and at most 32 clean proofs. Each token
+registry independently uses `max_tickets`, so at most 64 session tokens are held
+(the single inventory ticket is separate);
+limits may be lowered, not raised. A second
 read of a session replaces its ticket; oldest registered tickets are evicted
-without erasing dirty sessions. Clean sessions leave no historical version table.
+without erasing dirty sessions. There is no unbounded clean-session version table.
 Tickets match by object identity, not reconstructed epoch/serial values.
 The ticket cap does not cancel evicted reads or bound external I/O tasks; the
 scheduler must enforce its own concurrency and task/resource ownership budgets.
@@ -46,6 +49,48 @@ and decoded maps are now owned by the consumer, not the window's byte budget.
 Before asynchronously processing a popped event, capture the window epoch and
 recheck it alongside the source before publication and after ACK. A disconnect
 can invalidate old work even when the persistent source generation is unchanged.
+
+### Revocable clean evidence for an overall session owner
+
+Epoch plus absence from `dirty_sessions` is insufficient for cached snapshots:
+a local event followed by another owner's successful clean produces an ABA. The
+old owner must not regain authority just because the dirty bit is clear again.
+
+`seal_session(original_ticket)` is a synchronous, once-only transfer from a
+registered current **session** ticket to an original `SessionCleanProof` object.
+It removes that active ticket and only that session's dirty bit; it does not
+clear `runtime_dirty`, event bytes, inventory work or any publication intent.
+The caller must already have joined all required native reads and strict ACKs.
+The window does not itself inspect history/meta/notices or source/Host validity.
+
+`is_sealed(proof)` requires the exact object in this window's bounded registry,
+matching epoch/connected scope and no current dirty bit or active ticket for its
+session. Diagnostic epoch/serial/session fields cannot reconstruct authority;
+copies, foreign-window objects and restart values fail. Session events, a new
+`begin_session`, global reset/disconnect/overflow revoke the relevant proofs.
+Legacy `mark_session_reconciled` creates no proof; stale-ticket legacy clean or
+invalidate calls cannot revoke a newer proof. Sealing consumes the original
+ticket, so its later use cannot revoke the proof it was transferred into.
+
+Clean proofs use FIFO eviction at the same configured cap as active tickets.
+Eviction revokes cached evidence only, not already accepted Server facts, and
+does not mark the evicted clean session dirty. This avoids a greater-than-32
+inventory endlessly dirtying itself. A cache miss must trigger a fresh native
+calibration, never synthesize a proof from a clear dirty bit. Reading a proof does
+not extend FIFO age. Inventory-window completion may keep valid proofs; they are
+not active reads and do not replace any business-complete inventory ACK.
+
+`invalidate_session(original_ticket_or_proof)` synchronously CAS-revokes only the
+currently registered owner, clears the inventory ticket and marks its session
+dirty. It emits no fake event, performs no I/O and creates no task. Old/copied/
+superseded tokens return false with no mutation, protecting a newer owner.
+Normally other sessions are untouched; if adding dirty exceeds the existing
+dirty-session cap, the established full runtime-rebase rule revokes **all**
+tickets/proofs. Runtime/scheduler task cancellation and await/join remain external.
+
+The proof API is not yet called by runtime startup or an overall session owner.
+It supplies a bounded prerequisite for joined calibration and clean-state cache
+authorization, not Provider enablement, RPC readiness or real-service evidence.
 
 ## Single-session receipt coordinator
 
