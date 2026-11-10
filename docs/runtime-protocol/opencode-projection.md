@@ -421,6 +421,51 @@ Future acceptance must cover live failed→hidden, cold restart, higher-revision
 replacement and partial fallback on all three clients. Old Runtime behavior is
 unchanged.
 
+## Bounded timeline request plans
+
+`plan_message_batches` eagerly validates one `PreparedMessage` and returns a
+bounded tuple of frozen `TimelineBatch` values, each holding immutable request
+bytes and a per-notification tuple of item ID/revision/ledger-digest references.
+All input is checked before any plan is returned. `notifications()` decodes fresh
+Host input objects; later caller/Host mutation cannot change the frozen bytes or
+receipt map. Plans are memory-only: they are not an outbox, an ACK, permission to
+hide an arbitrary ID, or a payload to replay after restart/reconnect.
+
+Scope, root identity, fixed message-block alignment/range, unique ascending
+orders, revision, canonical kind/type/role, content hash, generation and visibility
+shapes are rechecked. Missing-part counts must match; incomplete representations
+cannot contain removed-part tombstones. These checks do not replace authoritative
+ledger provenance or the caller's source/window fences before sending and after
+receipts. A hidden normal root and a hidden removed part remain distinct cases.
+
+Every notification is `timeline.sync` with `complete=false`, even when the native
+**message representation** is complete. No plan asks Server for an unprotected
+whole-session replacement. It preserves IDs, part slots, revisions and explicit
+hidden/partial content. A notification holds at most 100 items, and its serialized
+UTF-8 item list plus 256 bytes per item must fit 500 KiB. The conservative allowance
+covers pinned Server nullable timestamp/source defaults; cross-project tests
+validate actual expanded `TimelineItemIn` objects and the real budget validator.
+The full strict request, including scope and JSON envelope/escaping, is limited
+to 100 notifications / 512 KiB and passes the existing strict validator. One
+message has at most 1,026 items / 2 MiB; all frozen request bytes together are
+capped at 4 MiB. Chinese text and escaped characters are counted as encoded bytes,
+not characters. Failure returns no partial plan and changes no storage.
+
+The planner sends nothing and does not perform fairness/coalescing across
+sessions, enforce a runtime's in-flight task count, acknowledge delivery or clear
+dirty. The later scheduler must send at most one bounded request at a time and
+yield between batches. Current cross-project planning tests exercise Connector
+plans directly through Server models/handler with isolated SQLite; they do not
+claim that the real Host preserves every possible tool argument yet.
+
+An additional Host/Server integration gate was found during independent review:
+`server_payload_without_turn_data` currently strips keys named `turnId`/`turn_id`
+recursively, including legitimate tool input JSON. The strict OpenCode Host path
+and Server notification dispatcher must preserve opaque timeline content while
+removing runtime-owned turn fields, with a real-Host and dispatcher/HTTP
+hash/argument round trip, before publication is wired in. Other
+Runtime sanitization behavior must remain unchanged.
+
 ## Remaining integration requirements
 
 No runtime history API, live adapter, notice projection or complete synchronization

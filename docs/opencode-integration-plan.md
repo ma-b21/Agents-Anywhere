@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471、有界窗口已提交bc284ce1、单会话读取/ACK已提交8b51e354、Server来源隔离已提交ee342f30、严格增量时间线已提交1a3d55e1、message块索引已提交88c6fb35、canonical wire已提交caf600e0；当前part槽/墓碑审阅收尾。只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba已提交；有界批次规划通过测试/独立审阅，接下来先补Host/Server合法工具参数保真门禁，再接receipt journal及历史/实时发布。各单元提交与证据见13.12–13.28。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -773,3 +773,15 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理最终全部OpenCode及旧strict/instance/catalog/notice/runtime protocol/control共24模块1281 passed；Server 8模块254 passed（6桥接未skip），均exit0；5个Connector文件Ruff check/format通过。独立审阅结论另列，重叠组合不相加为唯一总数。未运行真实PG/Redis、原生服务或模型。
 - 独立review_opencode_p1b_gate最终审阅通过：Connector三模块160 passed，此前15模块878 passed；Server六模块158 passed/6桥接未skip，exit0，Connector五文件及Server一文件Ruff check/format通过。补充1026历史槽/1024墓碑极限、下一槽原子拒绝、迁移commit后KV失败恢复、跨message哈希冲突及热槽损坏探针通过；探针不另计正式测试数。两份文档与实现一致，无剩余阻断。
 - 完成仅为持久布局/删除part准备，不是发布/ACK或实时同步。默认Provider仍关闭；原生E2E与三端hidden/partial缓存替换未完成。本地提交后继续有界批次规划及receipt journal/接线，不推送、部署、启动真实服务或调用模型。
+
+### 13.27 P2c-3 时间线有界批次规划完成记录
+
+- 前置part单元已提交2ec8c2ba。本单元只将一个有界PreparedMessage转成冻结的strict请求及逐notification的item/revision/digest映射，不发送网络、不记录ACK、不清dirty；调用方仍须在发布前、ACK后复核source/window。不同会话的合并、公平调度及至多一批在途由后续coordinator落实，不能把纯规划器称为已完成公平发布。
+- 每notification最多100items，按实际UTF-8 wire加每item 256字节保守余量控制在500KiB，覆盖Server nullable默认字段展开（实际Server模型桥接验证）；整个strict请求最多100notifications/512KiB，计入完整scope/envelope和转义，不只计算正文。输出始终complete=false，不把message表示完整误当会话全量替换。
+- 先校验完整输入、身份/排序/唯一性及有限JSON，再返回全部计划；保留同ID、槽、revision、隐藏/partial内容。冻结字节和只读item映射脱离调用方可变字典；总输入沿用1026项/2MiB，整计划最多4MiB。计划是有界内存对象，不存磁盘、不允许按旧payload自动重放。
+- 测试覆盖100item边界、UTF-8/转义/大正文的双层预算、默认字段余量、多个请求/partial/墓碑保留、输入变更隔离与坏尾项原子拒绝；实际Connector计划→Server模型/handler桥接和旧回归通过，独立审阅后才提交。后续另补持久receipt journal和分页读取/发布接线。
+- 实现timeline_batches.py与逐notification不可变item/revision/ledger digest映射，完整输入校验后才返回冻结bytes；source/根ID/固定message块对齐和范围/排序/类型/隐藏形状/actual墓碑计数/内容hash均复核。每次notifications()解出新对象，调用方改字典不能改计划。尚未接实际Host发布或ACK。
+- 主代理首组34项通过后新增hash检查曾错误拒绝现有sha256:前缀，实际桥接捕获后已修；子代理提出hidden形状、partial墓碑、固定块逃逸等门禁，已补10正式负例，共44项。此前扩大25模块1323 passed含42项；最终44项主回归另列。Server扩大8模块255 passed/7桥接未skip，包含真实Server默认字段展开预算与全部212条目持久往返。
+- 独立审阅另发现Host递归去turn清理会修改合法工具参数内的turnId/turn_id，而不重算contentHash；目前纯planner和直接Server handler桥接不经过该路径，不能据此声称Host保真/ACK闭环。下一独立单元先修OpenCode strict通道、保留旧Runtime行为并补真实Host回归，再继续receipt journal/发布。
+- 主代理最终5模块277 passed（含44项planner），两文件Ruff check/format通过。独立review_opencode_p1b_gate最终Connector19模块1028 passed、Server3模块119 passed/7桥接未skip，全部exit0；planner两文件及Server桥接一文件Ruff check/format和限定diff通过。两份文档与纯规划边界一致，审阅无剩余阻断；重叠组合不相加为唯一总数。
+- 追查发现Server ConnectorNotificationService分发层也调用递归去turn函数，直接handler桥接绕过了它；下一单元须连同真实Server分发/HTTP一起修复测试，不止修改Connector Host。该缺口不影响当前纯计划独立提交，但阻断实际发布/Provider启用。未推送/部署或操作真实服务。

@@ -13,7 +13,8 @@ import pytest
 from test_opencode_session_identity import RUNTIME_ID, upsert
 from test_opencode_timeline_ingest import store as store  # noqa: PLC0414 -- pytest fixture re-export
 
-from agent_server.core.opencode_timeline import OpenCodeTimelineError
+from agent_server.core.models import TimelineItemIn
+from agent_server.core.opencode_timeline import OpenCodeTimelineError, validate_batch
 from agent_server.infra.repositories.facade import Store
 from agent_server.services.connector_notifications import TimelineNotificationHandler
 
@@ -25,6 +26,7 @@ from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_wire import canonical_timeline_item
 from connector.runtimes.opencode.timeline_index import TimelineIndex
 from connector.runtimes.opencode.timeline_parts import PartLedger
+from connector.runtimes.opencode.timeline_batches import plan_message_batches
 from connector.server.runtime_host import _timeline_item_payload
 
 class KV:
@@ -70,7 +72,14 @@ async def run():
             projection = project_native_message({**native, "content":parts}, **args, first_order_seq=0, revision=1)
             prepared = ledger.prepare_message(source, "ses_bridge", "msg_bridge", projection)
             result[name] = [_timeline_item_payload(item) for item in prepared.items]
-    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result)))
+        parts = [{"type":"text", "text":"small"} for _ in range(201)]
+        parts += [{"type":"text", "text":"汉字\"\\\n" * 6500} for _ in range(8)]
+        projection = project_native_message({**native, "content":parts}, **args, first_order_seq=0, revision=1)
+        prepared = ledger.prepare_message(source, "ses_bridge", "msg_bridge", projection)
+        batches = plan_message_batches(prepared, **args)
+        planned = [json.loads(batch.payload) for batch in batches]
+        mappings = [[[dict(id=item.item_id, revision=item.revision, digest=item.digest) for item in unit] for unit in batch.units] for batch in batches]
+    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result, planned=planned, mappings=mappings)))
 asyncio.run(run())
 """
 
@@ -101,8 +110,10 @@ def bridge():
         text=True,
         encoding="utf-8",
         timeout=30,
-        check=True,
+        check=False,
     )
+    if process.returncode:
+        pytest.fail("Offline Connector bridge failed: " + process.stderr)
     value = json.loads(process.stdout)
     return SimpleNamespace(**value)
 
@@ -242,5 +253,65 @@ def test_actual_ledger_removed_part_tombstone_and_return_replace_same_server_row
         with pytest.raises(OpenCodeTimelineError, match="stale"):
             await apply(handler, pair, "timeline.sync", removed)
         assert len(await store.timeline.read(pair.session_id)) == 3
+
+    asyncio.run(run())
+
+
+def test_actual_planner_obeys_server_expanded_model_budget_and_ingests_all_parts(
+    store, bridge
+):
+    async def run():
+        pair = bridge
+        await upsert(store, pair.session_id, external="ses_bridge")
+        handler = TimelineNotificationHandler(store)
+        assert len(pair.planned) >= 2
+        expected = []
+        for payload, mappings in zip(pair.planned, pair.mappings, strict=True):
+            assert (
+                len(
+                    json.dumps(
+                        payload, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                )
+                <= 512 * 1024
+            )
+            notifications = payload["notifications"]
+            assert 1 <= len(notifications) <= 100
+            assert len(notifications) == len(mappings)
+            for notification, mapping in zip(notifications, mappings, strict=True):
+                params = notification["params"]
+                assert (
+                    notification["method"] == "timeline.sync"
+                    and params["complete"] is False
+                )
+                raw = params["items"]
+                assert [item["id"] for item in raw] == [item["id"] for item in mapping]
+                assert all(
+                    item["revision"] == ref["revision"]
+                    for item, ref in zip(raw, mapping, strict=True)
+                )
+                models = [TimelineItemIn.model_validate(item) for item in raw]
+                expanded = len(
+                    json.dumps(
+                        [item.model_dump(mode="python") for item in models],
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode()
+                )
+                raw_bytes = len(
+                    json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode()
+                )
+                assert expanded <= raw_bytes + len(raw) * 256 <= 500 * 1024
+                validate_batch(models)
+                await handler.apply(
+                    connector_id="conn_a", method=notification["method"], params=params
+                )
+                expected.extend(raw)
+        rows = await store.timeline.read(pair.session_id)
+        assert len(rows) == len(expected) == 212
+        assert [row.id for row in rows] == [item["id"] for item in expected]
+        assert [row.orderSeq for row in rows] == list(range(212))
+        assert all(row.revision == expected[0]["revision"] for row in rows)
+        assert sum(row.content["opencodeProjection"]["hidden"] for row in rows) == 3
 
     asyncio.run(run())
