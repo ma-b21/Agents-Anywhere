@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import AsyncIterator, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Self
 from urllib.parse import quote_plus
@@ -207,15 +208,17 @@ class OpenCodeClient:
     async def iter_session_pages(
         self, limit: int = 100, cursor: str | None = None
     ) -> AsyncIterator[dict[str, Any]]:
-        async for value in self._pages(None, limit, cursor):
-            yield value
+        async with aclosing(self._pages(None, limit, cursor)) as pages:
+            async for value in pages:
+                yield value
 
     async def iter_message_pages(
         self, session_id: str, limit: int = 100, cursor: str | None = None
     ) -> AsyncIterator[dict[str, Any]]:
         self._session_path(session_id)
-        async for value in self._pages(session_id, limit, cursor):
-            yield value
+        async with aclosing(self._pages(session_id, limit, cursor)) as pages:
+            async for value in pages:
+                yield value
 
     async def _pages(
         self, session_id: str | None, limit: int, cursor: str | None

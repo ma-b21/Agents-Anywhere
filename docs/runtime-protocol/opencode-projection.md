@@ -548,13 +548,74 @@ native-binding rejection; all data is synthetic and no native service is run.
 This proves that isolated publication boundary, not native history/SSE recovery,
 default Provider readiness, frontend rendering or a complete synchronization.
 
+## Bounded two-pass history reader
+
+`HistoryReconciler` reads the pinned native message pagination with the original
+source and session `WindowTicket`, then uses the existing scoped publisher. The
+runtime supplies an **index-wide** history lock shared by all staging scans and a
+different shared publication lock. Ordering is history -> publisher publication;
+the caller must not hold publication while invoking history. It must separately
+bound callers/tasks and own subscriptions, retries and scheduling.
+
+The first pass begins at `cursor=None`, requests `limit=100`, validates message
+IDs and stages only their hashes. Only exhaustion of a valid terminal cursor
+under the original source/window permits `finish_layout`. Interrupted/cancelled
+staging is not a complete layout and can be replaced by the next `begin_layout`.
+The second pass starts over, projects/publishes one message at a time, verifies
+strictly increasing persisted message blocks, and incrementally compares the
+ordered stream of fixed-width (32-byte) native message hashes and its count with
+the first pass. This proves **only equality of ordered IDs/counts**, not a native
+transaction, stable message bodies/timestamps, event replay or delivery.
+
+Each pass independently caps pages at 1,000 and messages at 100,000, rejecting any
+page above 100 entries. Client limits above 8 MiB per raw response, 1,000 pages or
+100,000 items are rejected at construction and each read boundary. Smaller client
+limits still apply. The reader retains bounded pages (which may transiently
+overlap at a page transition) and a single message projection/publication plan,
+not all history bodies. Both client pagination wrappers explicitly close their
+inner generators; normal completion/early return frees retained rows. Cancellation
+closes generators/HTTP and releases owned locks; the exception traceback can
+retain locals until cancellation scheduling cleanup, without accumulating a log.
+The client remains owned by the caller and is not closed by this helper.
+
+`SourceIdentityStore.assert_endpoint` is a read-only check of the original
+verified source and normalized client origin against the calibrated target. It
+does not compare credentials, recalibrate, change storage, or add a network probe.
+It runs before/after native awaits together with source and window checks; the
+publisher independently fences every strict await/receipt.
+
+`HistoryReadResult.layout_messages` counts the committed first pass;
+`observed_messages` counts second-pass messages reached and validated;
+`attempted_messages` counts publisher calls; `published_messages` counts messages
+whose entire request set received accepted receipts. `accepted_items` includes
+accepted portions of a partially rejected message. Partial receipts return
+`read_complete=false` immediately without loading later pages. Native pagination
+or final fingerprint mismatch raises a typed incomplete error; invalid projection,
+index or calibration preserves its typed error; Host errors are sanitized and
+cancellation propagates. No automatic payload retry occurs. Previously accepted
+prefixes remain accepted after a later failure, but never authorize a clean ticket.
+
+`read_complete=true` requires legal terminal exhaustion in both passes, matching
+ordered IDs/counts and complete receipts for all observed messages.
+`representation_complete` independently summarizes only projections visited; a
+true value on a partial read says nothing about unread messages. Even both true
+are not whole-session readiness. All wire updates remain `complete=false`, and
+this helper never clears dirty/window tickets or reconciles notices.
+
+Disappearing **whole messages** are an explicit Provider-enablement gate: this
+hash-only index cannot recover their original native IDs. The reader may hide
+removed parts of a currently observed message through the existing same-ID
+ledger, but does not invent native IDs or issue a complete timeline snapshot to
+hide an absent message. Notice/pending reconciliation, SSE recovery/fair scheduling,
+complete session inventory and frontend hidden/partial consumption remain open.
+
 ## Remaining integration requirements
 
-No runtime history API, live adapter, notice projection or complete synchronization
-is delivered here. The runtime still needs to wire the completed bounded
-projection/index/journal/publisher helpers into native reading and scheduling,
-pending reconciliation, recovery, shared-lock ownership and default registration
-gates.
+No enabled runtime history API, live adapter, notice projection or complete
+synchronization is delivered here. The bounded native history reader now joins
+the projection/index/journal/publisher helpers in isolated tests; the runtime still
+needs scheduling, pending reconciliation, recovery, shared-lock ownership and
+default registration gates. Native end-to-end behavior is not yet validated.
 
 The session parser and source-identity anchors preserve fractional timestamps as
 allowed by the upstream schema, without converting them to integers. Source

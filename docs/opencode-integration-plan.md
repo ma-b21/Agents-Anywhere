@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e与持久receipt journal 1ddaea53已提交；单message严格发布coordinator通过测试与独立审阅，接下来接历史/实时读取。各单元提交与证据见13.12–13.30。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53与单message发布a8b3bc2b已提交；有界原生历史读取通过测试与独立审阅，接下来推进实时订阅/恢复接线。各单元提交与证据见13.12–13.31。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -829,3 +829,20 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理最终扩大Connector32模块1460 passed、Server10模块275 passed（含新双向2项及既有11项桥接，均执行），exit0。按独立建议新增首次HTTP后立即读DB核对工具参数/hash/revision，再返回Server原响应，避免只检查后来被tombstone覆盖的末态。
 - 独立最终审阅通过，无剩余阻断：最新版Connector22模块1134 passed（含publisher29/journal68），新双向鉴权HTTP桥接2 passed/未skip，exit0；Connector两文件、Server桥接一文件Ruff check/format及限定diff通过。额外ACK后窗口失效保留receipt但拒绝稳定返回、取消finally不abandon他人新attempt探针通过；不与主代理或此前组合相加。
 - 仅完成合成数据上的单message发布边界，不是原生读取/SSE恢复、跨会话公平、默认Provider或三端验收；本地独立提交后继续历史分页接线，不推送或操作真实服务。
+
+### 13.31 P2c-3 有界原生历史读取与发布完成记录
+
+- 前置单message发布已提交a8b3bc2b。新增内部HistoryReconciler，调用方传原native读取ticket与共享publication lock；使用已有限流/体积/游标验证的OpenCodeClient.iter_message_pages，两遍顺序读取，不持久或累积正文。单owner history lock防止共享staging被并行扫描覆盖；不自行订阅SSE、不启动真实服务、不接默认Provider。
+- 第一遍只校验message ID并增量暂存hash布局，完整到终页且source/window仍有效才finish_layout；分页失败/循环/超限/取消不提交完整布局、不发布timeline。每遍明确从cursor=None、limit=100开始，本层硬限单页100条、1000页/100000项；客户端构造及每读边界均拒绝超过8MiB响应/1000页/100000项的放宽配置。逐页读取内存为有界页面与单message计划，切页可短暂重叠，不随历史总长累积。空历史也需合法终页，不能凭空数组猜全量。
+- 第二遍从头按页读取，每message纯投影后调用已完成的TimelinePublisher，整个过程中保留原source/ticket；每次原生await、每次发布与事件循环让出后重验。只保留当前有界页面与当前message计划，不缓存全历史或记录事件日志。
+- 两遍分别增量计算“有序message hash流”的SHA-256和计数；第二遍还要求message块严格递增，尾页后必须与首遍指纹/计数相同，才能报告这两遍读取一致。指纹不是native快照事务、SSE replay或ACK；若第二遍后段失败，已accepted的前段保留，但整个读取不完整/dirty继续，不能回滚或伪称全量成功。
+- 返回读取是否完整、观察/发布message数、accepted项数、消息表示是否都complete；任一message partial receipt立即返回未完成，未读后页不装载；projection partial可以有accepted回执，但representation_complete必须false。全程timeline complete=false，绝不清window ticket，不把“本次读到的message均发布”当旧消息已删除或notice已校准。
+- 整message从原生历史消失后的旧卡片隐藏尚需单独设计：现有hash-only布局无法恢复消失message的原生ID，不允许编造native ID、借完整快照删除或声称已处理。本单元仅发布当前观察项/同message缺失part墓碑；整message删除、notice/pending、SSE恢复调度、全库存/公平与三端缓存适配仍是P2/Provider启用门禁。
+- 测试假REST分页到实际scoped Host/journal，跨页/空页终止、游标循环/重复ID/中断/大小上限、两遍ID改变、部分回执/partial表示、发送中事件/来源变化、取消与重试同ID高revision、不全量缓存。设计审阅后实现、测试和独立复核，再单独本地提交；不操作真实OpenCode、模型或服务。
+- 独立设计审阅通过，补清：history lock由runtime提供，同index全部扫描共享，顺序history→publisher内publication，拒绝两者是同一把锁。取消可留下hash-only staging供下次begin替换，不称为完整布局。两遍指纹使用固定32字节message hash流，只比较有序ID与计数，不保证正文快照一致。新增只读identity.assert_endpoint校验已规范化本地origin，不换source、不读凭据、不新增网络。
+- 结果layout_messages为首遍完整布局数，observed_messages为第二遍逐项校验到的消息数，attempted_messages为调用发布器数，published_messages只计完整accepted的message，accepted_items包括部分accepted。read_complete仅在第二遍穷尽合法终页、指纹/计数一致且所有发布回执齐全时为true；representation_complete只汇总已投影部分，单独为true不代表未读部分完整。部分回执正常返回incomplete；原生分页/指纹错误抛类型化incomplete，投影协议/索引/来源失效保留既有类型，Host错误脱敏，CancelledError透传；均不自动重试或清dirty。
+- 已实现HistoryReconciler、HistoryReadResult与只读assert_endpoint；四模块首组247 passed。弱引用测试实际发现只关闭外层client分页iterator会把末页留给异步生成器终结，已为两个iter_*添加内层aclosing，正常/早退立即回收。取消时HTTP/生成器/锁释放，traceback可能暂留局部变量至一次事件循环调度后回收，不声称零调度延迟释放。取消不关闭调用方拥有的整个client。
+- 新增等计数异ID、变化分页边界、100条页边界、混合partial回执、同message删除part、正文非法、锁等待/最终yield事件门禁；扩大Connector首跑1514 passed/1失败是新测试错把线上的done+content.opencodeProjection.hidden当成status=hidden，现修正断言，未改生产wire合同。最终扩大回归与独立审阅继续中，不把失败首跑记成阶段完成。
+- 主代理最新版扩大Connector33模块1515 passed、Server10模块275 passed（13桥接全部执行），均exit0；四文件Ruff check/format、限定diff通过。新增历史55项含弱引用长页回收验证。未使用真实服务/PG/Redis/模型。
+- 独立最终审阅通过，无剩余阻断：最新版History55 passed；此前23模块1180 passed当时含History46，后增9项已审阅并全量单模块复跑，不将重叠组合相加。13项跨解释器鉴权HTTP/wire桥接全部执行并通过；四文件Ruff、新两文件format及限定diff通过。额外partial回收、取消一次调度后回收（保留task）与session分页aclose释放末页探针通过。
+- 仅完成合成REST→实际scoped Host/journal历史接线，不是原生E2E、整message删除、notice、实时恢复调度或三端UI验收；默认Provider仍关闭。本单元独立本地提交后继续实时订阅设计，不推送/部署或启动真实服务。

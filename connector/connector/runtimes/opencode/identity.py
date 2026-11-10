@@ -200,6 +200,21 @@ class SourceIdentityStore:
         if self._verified is None or verified != self._verified:
             raise SourceIdentityError()
 
+    def assert_endpoint(self, verified: VerifiedSource, url: str) -> None:
+        """Read-only origin binding; never recalibrate or expose credentials."""
+        self.assert_current(verified)
+        invalid = False
+        try:
+            normalized = normalize_endpoint(url)
+        except RuntimeInvalidRequestError:
+            invalid = True
+        if (
+            invalid
+            or self._verified_target is None
+            or normalized != self._verified_target.connection_generation[2]
+        ):
+            raise SourceIdentityError()
+
     def session_id(self, verified: VerifiedSource, native_id: str) -> str:
         self.assert_current(verified)
         if not _text(native_id, 512):
