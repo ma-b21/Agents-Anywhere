@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53与单message发布a8b3bc2b已提交；有界原生历史读取通过测试与独立审阅，接下来推进实时订阅/恢复接线。各单元提交与证据见13.12–13.31。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b与有界历史读取ae1fbc72已提交；SSE订阅生命周期通过测试与独立审阅，接下来推进pending投影/恢复接线。各单元提交与证据见13.12–13.32。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -846,3 +846,18 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理最新版扩大Connector33模块1515 passed、Server10模块275 passed（13桥接全部执行），均exit0；四文件Ruff check/format、限定diff通过。新增历史55项含弱引用长页回收验证。未使用真实服务/PG/Redis/模型。
 - 独立最终审阅通过，无剩余阻断：最新版History55 passed；此前23模块1180 passed当时含History46，后增9项已审阅并全量单模块复跑，不将重叠组合相加。13项跨解释器鉴权HTTP/wire桥接全部执行并通过；四文件Ruff、新两文件format及限定diff通过。额外partial回收、取消一次调度后回收（保留task）与session分页aclose释放末页探针通过。
 - 仅完成合成REST→实际scoped Host/journal历史接线，不是原生E2E、整message删除、notice、实时恢复调度或三端UI验收；默认Provider仍关闭。本单元独立本地提交后继续实时订阅设计，不推送/部署或启动真实服务。
+
+### 13.32 P2c-3 SSE订阅生命周期与窗口失效入口完成记录
+
+- 前置历史读取已提交ae1fbc72。本单元新增client.event_subscription异步上下文：成功响应头和媒体类型验证后才把受限parse_events iterator交给调用方；显式关闭parser/response，原events()保留兼容包装。不把创建async generator或发起GET当订阅已建立，不增加Last-Event-ID/replay、过滤query或自动重连。
+- 新内部LiveEventSubscriber.run由调用方显式await或拥有任务；不自行建task、积累重试队列或启动Runtime。runtime提供同window全部订阅者共享的subscription lock，持锁覆盖整个连接生命周期；只有订阅者负责window.open/close，其他组件仍可require_runtime_reconcile。锁等待后复核原source与endpoint，通过后先close旧窗口，只有HTTP订阅上下文真正进入且source仍有效才open；退出/异常/取消finally close，使旧ticket立即失效并释放队列。
+- 构造及每事件边界拒绝超过2MiB的client事件预算。验证原source+规范化endpoint，HTTP握手返回、事件读取返回、显式让出后均复核。初始事件按固定2.2.5合同须是server.connected/data={}；再次connected保守要求全局重校准，不允许其替旧读取背书；SSE注释由parser处理，不凭空发明heartbeat类型。
+- 首批只把冻结fixture已验证的execution/step/text/inbox事件的data.sessionID当局部失效提示，校验可请求的native session形状；其他事件、坏/缺hint及未知未来类型一律全局dirty，不能因有sessionID或durable.aggregateID就假定局部。form/pending及其他事件细粒度路由待后续依据官方合同补齐。事件只进入既有有界window，不直接拼接正文、不发布strict、不清dirty、不重放持久事件；溢出由window提升full rebase，运行可继续但旧读取失效。
+- 测试MockTransport/可阻塞SSE流：握手前/后窗口状态、初始帧、局部/全局失效、重复connected、EOF/坏JSON/媒体/网络/来源/取消、共享订阅锁、队列溢出和生成器/HTTP回收。测试与独立审阅后单独提交。本单元不提供公平恢复调度、完整同步、真实兼容性或Provider启用；整message删除及其余门禁不变。
+- 独立设计审阅通过，无新用户决策。补清runtime来源切换责任：旧stream空闲时不会因内存source改变主动唤醒，owner须先失效window、取消并await旧订阅、新订阅握手就绪后才允许新source读取，不凭旧connected标志背书。等待锁的取消或获锁后校验失败不取得window所有权、不关闭别人的窗口。
+- 已实现event_subscription与LiveEventSubscriber。首跑网络错误链用例发现asynccontextmanager的__aexit__.athrow会把原始httpx错误挂回__context__，已把脱敏移入读取生成器_event_stream；四模块253 passed、三文件Ruff check通过。补直接两API网络/超时链、握手私密错误、失效锁等待者、多frame同chunk让出及SSE注释回归；最终扩大回归与独立审阅中，不提前记为完成。
+- 主代理首轮扩大Connector34模块1564 passed、Server10模块275 passed（13桥接执行），exit0。独立审阅发现owning subscriber取消与stream.aclose的httpx.CloseError并发时，cleanup脱敏错误会覆盖CancelledError；已记录yield接到的原始body异常，cleanup普通Exception不得覆盖它，normal退出的cleanup错误统一脱敏。新增httpx/RuntimeError关闭错误×取消/协议/正常退出6项，四模块270 passed，三文件Ruff及最终扩大回归待复核。
+- 弱引用独立探针区分资源与对象生命周期：底层stream关闭、_responses立即清空；parser与事件map正常早退即释放，HTTPX内层异步生成器的response引用可暂留数次事件循环finalization，最终归零，不宣称零调度周期全部对象消失。无持续积累证据；取消优先修复仍须独立最终确认。
+- 独立复核再发现yield前HTTP/媒体校验失败叠加RuntimeError关闭异常可穿透私密错误；已扩展原始异常捕获到response校验至yield的整个body，并在parser cleanup前单独保留yield收到的原异常。取消、协议与握手拒绝均优先于cleanup普通Exception；无原始错误的关闭失败固定脱敏。新增4个status/media×关闭错误正式回归，subscriber59项；四模块274 passed。
+- 主代理最新版扩大Connector34模块1574 passed、三文件Ruff check/format与限定diff通过；Server10模块275 passed/13桥接全部执行，exit0（Server在后增仅SSE关闭组合4项前完成，未改Server/桥接代码）。不与此前1564/1570或小组重复相加。
+- 独立最终审阅通过，无剩余阻断：最新版Connector24模块1256 passed（含subscriber59）；三文件Ruff check/format、限定diff通过。额外12组合关闭错误/取消/握手拒绝私密链探针全通过，context/cause均None；map/parser及HTTPX内层response最终回收证据已区分记录。未接真实服务/模型，不声明完整同步或启用Provider；本单元独立提交后继续pending投影。

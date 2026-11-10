@@ -609,6 +609,62 @@ ledger, but does not invent native IDs or issue a complete timeline snapshot to
 hide an absent message. Notice/pending reconciliation, SSE recovery/fair scheduling,
 complete session inventory and frontend hidden/partial consumption remain open.
 
+## Explicit live subscription and dirty-window ingress
+
+`OpenCodeClient.event_subscription()` is an async context manager whose entry
+completes only after a successful HTTP response and validated SSE media headers.
+It yields the bounded native iterator, explicitly closes the parser and response,
+and leaves the client itself caller-owned. `events()` remains a compatible
+iterator and closing it closes the whole nested stream. Native stream transport
+errors are sanitized inside the reading generator before crossing the context
+manager boundary, so `__aexit__` cannot reattach a private httpx error as context.
+If response cleanup also fails, the original cancellation/body error takes
+precedence; normal-exit cleanup failures are sanitized. Cleanup never turns a
+cancelled subscriber into an ordinary transport failure.
+EOF remains a typed stream-ended error, not successful completion or replay.
+
+`LiveEventSubscriber.run()` is explicitly awaited or task-owned by the runtime;
+it creates no tasks, retries or queues beyond the existing bounded window. All
+subscribers of one window must share the runtime subscription lock for the entire
+connection lifetime. A cancelled/invalid waiter does not own the window and must
+not close it. After acquiring, original source/endpoint and budget validation
+must pass before closing the old window and taking ownership. The new window
+opens only after actual validated subscription entry and another source check.
+Every event-read and explicit scheduling-yield boundary checks the original
+source and normalized origin. A 2 MiB hard frame ceiling applies even if the
+client configuration is widened; smaller client limits remain effective.
+
+The initial native event must be `server.connected` with exactly empty `data`;
+it does not replace an already-issued ticket. A repeated connected control
+requires full rebase without reopening the window to certify old facts. SSE
+comments are parsed as comments, not invented heartbeat events. Only ten exact
+execution/step/text/inbox event names with shapes evidenced by the pinned
+fixtures may use top-level `data.sessionID` as a local invalidation hint. The
+hint must satisfy the native client's requestable session-ID rules. Other events,
+future names, forms, invalid/missing hints and non-session scopes are global
+invalidations; neither durable aggregate IDs nor location paths infer a session.
+This is deliberately not a complete event-to-timeline or pending-notice adapter.
+
+Events only enter the existing bounded `LiveEventWindow`. They do not directly
+construct timeline text, publish strict requests, acknowledge anything, or clear
+dirty. Overflow promotes full rebase and may continue receiving bounded events.
+Every frame explicitly yields, including when multiple frames share a single
+HTTP chunk. All owned exit paths close the window, discard its retained queue
+and invalidate previous tickets; cancellation propagates and no reconnect is
+scheduled by this helper.
+The HTTP stream and owned response registry are closed immediately; HTTPX's
+nested async generator objects may remain briefly until event-loop finalization.
+No claim is made that every Python response reference vanishes without scheduling.
+
+Only the subscriber owns window `open/close`; other components may request a
+runtime rebase. On **source replacement**, the later runtime owner must first
+invalidate the window, cancel and await the old subscription, then establish a
+validated new subscription before native calibration reads under the new source.
+An idle stream cannot notice an in-memory source change until another event or
+timeout; its old `connected=true` must never authorize new-source reads. This
+owner lifecycle and recovery/fair scheduling are still integration gates, not
+delivered by this isolated helper. No real service subscription is run by tests.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live adapter, notice projection or complete

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import AsyncIterator, Mapping
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Self
 from urllib.parse import quote_plus
@@ -294,9 +294,12 @@ class OpenCodeClient:
             cursor = next_cursor
         raise OpenCodeIncompleteError()
 
-    async def events(self) -> AsyncIterator[dict[str, Any]]:
+    @asynccontextmanager
+    async def event_subscription(self) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+        """Enter only after validated HTTP headers; caller owns stream lifetime."""
         self._ensure_open()
         failure = None
+        primary = None
         try:
             async with self._http.stream(
                 "GET",
@@ -306,19 +309,59 @@ class OpenCodeClient:
             ) as response:
                 self._responses.add(response)
                 try:
-                    self._validate_response(response, "text/event-stream")
-                    async for event in parse_events(
-                        response.aiter_bytes(),
-                        max_event_bytes=self.limits.max_event_bytes,
-                    ):
-                        yield event
+                    try:
+                        self._validate_response(response, "text/event-stream")
+                        async with aclosing(self._event_stream(response)) as events:
+                            try:
+                                yield events
+                            except BaseException as exc:
+                                # Preserve cancellation before parser cleanup.
+                                primary = exc
+                                raise
+                    except BaseException as exc:
+                        # Preserve header rejection too, before HTTP cleanup.
+                        if primary is None:
+                            primary = exc
+                        raise
                 finally:
                     self._responses.discard(response)
         except httpx.TimeoutException:
             failure = OpenCodeTransportError("timeout")
         except httpx.HTTPError:
             failure = OpenCodeTransportError()
-        raise failure
+        except Exception:  # noqa: BLE001 -- sanitize close errors, preserve body
+            failure = OpenCodeTransportError()
+        if primary is not None:
+            raise primary
+        if failure is not None:
+            raise failure
+
+    async def _event_stream(self, response) -> AsyncIterator[dict[str, Any]]:
+        # Sanitize while consuming here, not only around the contextmanager's
+        # yield: athrow from __aexit__ otherwise reattaches the original private
+        # transport error as the new exception's __context__.
+        failure = None
+        try:
+            async with aclosing(
+                parse_events(
+                    response.aiter_bytes(),
+                    max_event_bytes=self.limits.max_event_bytes,
+                )
+            ) as events:
+                async for event in events:
+                    yield event
+        except httpx.TimeoutException:
+            failure = OpenCodeTransportError("timeout")
+        except httpx.HTTPError:
+            failure = OpenCodeTransportError()
+        if failure is not None:
+            raise failure
+
+    async def events(self) -> AsyncIterator[dict[str, Any]]:
+        """Compatibility iterator; aclose also closes parser and HTTP response."""
+        async with self.event_subscription() as events:
+            async for event in events:
+                yield event
 
     def _ensure_open(self) -> None:
         if self._closed:
