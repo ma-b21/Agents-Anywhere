@@ -746,3 +746,16 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立首轮5个旧Provider用例因Windows平台限制失败（Codex两项Unix executable语义、Codex/Dsh两项symlink权限、一项Codex HOME大小写期望），最终明确排除这5项，不报告全套跨平台通过。未修改这些旧实现/测试；全部OpenCode正式用例均通过。
 - 审阅发现的跨generation漏校验、运行中owned-null被缓存覆盖及空scan票据均已修复并补负例；schema筛除改精确sqlite_前缀匹配，额外sqlitex表不能被通配符隐藏。真实临时SQLite BUSY/FULL、DB提交/KV失败、初始化/轮换中断均验证。两份契约经独立核对无阻断；本地提交，不推送/部署/启动真实服务。
 - 下一单元先处理canonical wire适配：内部hidden/inProgress与partial元数据目前不能直接送Server；必须保留同ID恢复/显式partial语义，再继续part槽/digest/tombstone和有界读取发布调度。索引本身不发布或确认历史，不清dirty、不默认注册Provider。
+
+### 13.25 P2c-3 canonical时间线wire适配完成记录
+
+- 增加纯适配层，发布前核对source generation/runtime/native/AA/item身份；inProgress映射running，hidden映射done但保留同ID的显式隐藏恢复标记，不丢掉条目导致旧错误卡无法覆盖。保留order/revision，按映射后的content/status重算hash，不伪造turn或完成时间。
+- Server现有content可保留结构化JSON，选择固定content.opencodeProjection v1承载generation/hidden/partial和固定gap码；不把任意metadata转发，不新增所有Runtime的通用status。source仅使用既有白名单字段定位message/kind/key，raw runtimeId供handler核验；持久模型会去掉该额外字段，身份仍由immutable session binding验证。
+- 本单元只做脱敏、预算、Host序列化和真实临时Server ingest持久往返；三端目前尚不消费隐藏/partial标记，UI适配及其测试为Provider启用前必需门禁，不以Server保留flag代替UI已隐藏。part槽/digest/tombstone/ACK调度仍单列。
+- 测试覆盖hidden→failed→恢复同ID、高revision、text/reasoning/tool streaming、partial/gap保留、错source/坏JSON/边界/原始metadata不外传；Server临时SQLite确认严格接收与重启持久、equal幂等和更低revision拒绝，子代理独立审阅后提交。
+- 实现timeline_wire.py：控制块独占、bool/gap严格关系、稳定kind/key与type/role配对校验；有限JSON深拷贝后重算canonical hash并重检128KiB完整item，保留同ID/order/revision、过滤metadata/source额外字段，空partial给固定可见fallback。尚未发布/接Runtime启动。
+- 跨项目测试不把Connector依赖装进Server：显式OPENCODE_CONNECTOR_TEST_PYTHON运行现有隔离Connector解释器，只产生fake source/fixture的实际Host JSON，再由Server解释器验证真实handler/SQLite；未配置该选项时5项桥接明确skip。已配置并实际执行通过；原生HTTP/模型不参与。
+- 三端后续门禁细化：Android不能只把新hidden转空列表再merge，必须显式移除已投影的同sourceItemId旧卡，保留revision/排序事实；Windows/Web也要覆盖live failed→hidden及冷启，partial不能仅保存在机器字段而无展示。本单元不宣称已解决客户端残留框。
+- 主代理新增Connector 57项及Server桥接5项，Connector 23模块1246 passed；Server首组3模块117 passed（含全部桥接），扩大回归另记。独立review_opencode_p1b_gate最终Connector 18模块973 passed、Server 6模块162 passed，均exit0、5桥接未skip；三新文件Ruff check/format通过。独立额外UTF-8近96KiB/hash/嵌套null/双向深拷贝探针通过，不合计为新增正式项，重叠组合不相加为唯一总数。
+- 主代理扩大Server 8模块253 passed、exit0，覆盖旧timeline buffer/reconciliation、实例路由、dashboard与client feature门禁；未运行真实PG/Redis。索引已提交88c6fb35；本单元只新增纯wire模块与测试/契约，未改Server模型或旧Runtime路径。
+- 独立最终无代码阻断，已修旧contract仍称adapter未实现的矛盾；完成仅为canonical转换/实际Server ingest合同，不是原生或三端UI验收，不启用Provider。本地提交后继续part槽/digest/tombstone和有界发布接线，不推送或操作真实服务。

@@ -164,8 +164,9 @@ cannot protect deletion of absent IDs. A protected session-level rebase or
 bounded manifest/tombstone protocol is still required; partial batches do not
 delete omitted items. This is not complete history synchronization or Provider
 activation. Canonical projection here is the existing Server model: it does not
-yet transport all internal native metadata or directly accept internal hidden /
-inProgress statuses. Their OpenCode wire adapter remains an integration task.
+transport arbitrary internal native metadata or directly accept internal hidden /
+inProgress statuses. The OpenCode-only adapter below supplies that conversion;
+startup, publication and client integration remain gated.
 
 Session metadata revision is a deterministic content digest of projected facts. It is not
 sortable, not a native execution ID, and not an ACK/checkpoint. Parent and archived
@@ -317,6 +318,59 @@ and exception chains do not expose underlying paths or storage errors.
 This unit does not persist part slots/digests/tombstones, ACK journals or payloads,
 provide a wire adapter, reconcile removed items, publish history or clear dirty
 flags. Those are separate integration requirements below.
+
+## Canonical timeline wire adapter
+
+`canonical_timeline_item` is a pure, explicit OpenCode-only conversion. It checks
+the verified source, AA/native session, runtime ID, generation, stable
+`message_item_id`, kind/key and type/role pairing. It preserves item ID, revision
+and order, rejects fabricated turns and unknown statuses/types, then maps internal
+`inProgress` to `running` and `hidden` to `done`. This does not allocate part slots,
+send notifications, acknowledge receipts or make a projection authoritative.
+
+Server's current content field retains structured JSON; its item/source models
+do not retain arbitrary runtime metadata. The adapter therefore reserves this
+content member, refusing an input content object already containing it:
+
+```json
+"opencodeProjection": {
+  "version": 1,
+  "sourceGeneration": "<verified generation>",
+  "hidden": false,
+  "partial": true,
+  "gap": "unsupported_part_type"
+}
+```
+
+`hidden`/`partial` are strict booleans. A gap is required only for partial items
+and is one of the fixed projector gap codes, never a raw native error. A hidden
+item currently must be the empty, nonpartial system assistant root. It is a
+same-ID update clearing an old error root, not omission, deletion or a secrecy
+boundary. An otherwise empty partial item gets the fixed visible native-client
+fallback. Arbitrary metadata and extra source fields are not copied.
+
+Only finite, bounded JSON is deep-copied before hashing. The canonical status and
+content (including visibility/partial facts) determine the recomputed hash;
+the generic hash helper is not used as JSON validation. The complete converted
+item is rechecked against 128 KiB. Native message ID, part kind and JSON
+`[kind,key]` tuple use existing source `itemId`, `itemType`, `derivedKey` fields.
+Raw `runtimeId` remains in the Host wire source for the existing handler scope
+check, but Server does not persist that extra field. The immutable session binding,
+not that discarded field or a content flag, authorizes the runtime scope.
+
+Offline cross-project tests run the real adapter in a separately configured
+Connector dev interpreter, then ingest its actual JSON with Server's real handler
+and temporary SQLite. Set `OPENCODE_CONNECTOR_TEST_PYTHON` and explicit isolated
+Connector storage paths to enable them; they skip without the interpreter option,
+and never install Connector dependencies into Server or contact a native service.
+
+The three clients do **not** yet consume this block. Filtering/partial display is
+an explicit registration gate, not delivered by JSON persistence. Android must
+also remove already projected cards with the same incoming hidden `sourceItemId`:
+filtering new hidden input before merging would leave cached old errors visible.
+Future acceptance must cover live failed→hidden, cold restart, higher-revision
+replacement and partial fallback on all three clients. Old Runtime behavior is
+unchanged.
 
 ## Remaining integration requirements
 

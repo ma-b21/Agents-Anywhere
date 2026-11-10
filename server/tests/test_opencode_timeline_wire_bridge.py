@@ -1,0 +1,193 @@
+"""Exercise the real Connector adapter against the real Server ingest boundary."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_opencode_session_identity import RUNTIME_ID, upsert
+from test_opencode_timeline_ingest import store as store  # noqa: PLC0414 -- pytest fixture re-export
+
+from agent_server.core.opencode_timeline import OpenCodeTimelineError
+from agent_server.infra.repositories.facade import Store
+from agent_server.services.connector_notifications import TimelineNotificationHandler
+
+_CONNECTOR_SCRIPT = r"""
+import asyncio, copy, json
+from connector.runtimes.opencode.identity import SourceIdentityError, SourceIdentityStore, SourceTarget
+from connector.runtimes.opencode.timeline import project_native_message
+from connector.runtimes.opencode.timeline_wire import canonical_timeline_item
+from connector.server.runtime_host import _timeline_item_payload
+
+class KV:
+    def __init__(self): self.values = {}
+    def get(self, key): return copy.deepcopy(self.values.get(key))
+    def set(self, key, value): self.values[key] = copy.deepcopy(value)
+
+async def run():
+    identity = SourceIdentityStore(KV(), owner="conn_a/rti_open")
+    target = SourceTarget("isolated-bridge", ("isolated", 1, "http://127.0.0.1:43212", "2.2.5"))
+    async def never(_): raise AssertionError("no native requests are allowed")
+    try:
+        await identity.calibrate(target, never)
+    except SourceIdentityError as error:
+        token = error.challenge_token
+    source = await identity.calibrate(target, never, decision="new", confirmation=token)
+    args = dict(identity=identity, source=source, native_session_id="ses_bridge", runtime_id="rti_open")
+    native = dict(id="msg_bridge", type="assistant", time={"created":1}, content=[])
+    values = {
+        "failed": ({**native, "error":{"message":"synthetic-secret"}}, 1),
+        "restored": (native, 2),
+        "streaming": ({**native, "content":[{"type":"text", "text":"Streaming"}]}, 1),
+        "partial": ({**native, "content":[{"type":"unsupported"}]}, 2),
+    }
+    result = {}
+    for name, (value, revision) in values.items():
+        projection = project_native_message(value, **args, first_order_seq=0, revision=revision)
+        result[name] = [_timeline_item_payload(canonical_timeline_item(item, **args)) for item in projection.items]
+    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result)))
+asyncio.run(run())
+"""
+
+
+@pytest.fixture
+def bridge():
+    # Separate interpreters preserve the normal Server-only dependency boundary.
+    # Opt-in requires an existing Connector dev interpreter, never auto-install.
+    interpreter = os.environ.get("OPENCODE_CONNECTOR_TEST_PYTHON")
+    if not interpreter:
+        pytest.skip(
+            "Set OPENCODE_CONNECTOR_TEST_PYTHON for the offline cross-project bridge"
+        )
+    for key in (
+        "AGENT_CONNECTOR_DATA_DIR",
+        "AGENT_CONNECTOR_KV_FILE",
+        "AGENT_CONNECTOR_ATTACHMENTS_ROOT",
+    ):
+        if not os.environ.get(key):
+            pytest.fail(
+                "Connector bridge tests require explicit isolated storage paths"
+            )
+
+    process = subprocess.run(
+        [interpreter, "-c", _CONNECTOR_SCRIPT],
+        cwd=Path(__file__).resolve().parents[2] / "connector",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    value = json.loads(process.stdout)
+    return SimpleNamespace(**value)
+
+
+async def apply(handler, bridge, method, items):
+    return await handler.apply(
+        connector_id="conn_a",
+        method=method,
+        params={
+            "sessionId": bridge.session_id,
+            "runtime": "opencode",
+            "runtimeId": RUNTIME_ID,
+            "externalSessionId": "ses_bridge",
+            **(
+                {"items": items, "complete": False}
+                if method == "timeline.sync"
+                else {"item": items[0]}
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize("method", ["timeline.sync", "timeline.itemUpsert"])
+def test_failed_root_recovery_persists_hidden_intent_same_id_and_revision(
+    store, bridge, method, tmp_path
+):
+    async def run():
+        pair = bridge
+        await upsert(store, pair.session_id, external="ses_bridge")
+        handler = TimelineNotificationHandler(store)
+        failed, restored = pair.items["failed"], pair.items["restored"]
+        assert failed[0]["id"] == restored[0]["id"]
+        await apply(handler, pair, method, failed)
+        assert (await store.timeline.read(pair.session_id))[0].status == "failed"
+        await apply(handler, pair, method, restored)
+        row = (await store.timeline.read(pair.session_id))[0]
+        assert row.status == "done" and row.revision == 2
+        assert row.content["opencodeProjection"] == {
+            "version": 1,
+            "sourceGeneration": pair.generation,
+            "hidden": True,
+            "partial": False,
+        }
+        assert row.content["text"] == ""
+        assert row.source.itemId == "msg_bridge" and row.source.itemType == "message"
+        assert row.source.derivedKey == '["message",0]'
+        assert "synthetic-secret" not in row.model_dump_json()
+        assert "runtimeId" not in row.source.model_dump()
+        # The dropped raw runtimeId is not an identity/ordering credential. The
+        # immutable session binding still checks every later notification.
+        sequence = await store.get_session_seq(pair.session_id)
+        await apply(handler, pair, method, restored)
+        assert await store.get_session_seq(pair.session_id) == sequence
+        with pytest.raises(OpenCodeTimelineError, match="stale"):
+            await apply(handler, pair, method, failed)
+        await store.close()
+        reopened = Store(tmp_path / "opencode-timeline.sqlite3")
+        try:
+            saved = (await reopened.timeline.read(pair.session_id))[0]
+            assert saved.id == row.id and saved.content == row.content
+            assert saved.revision == 2 and saved.contentHash == row.contentHash
+        finally:
+            await reopened.close()
+
+    asyncio.run(run())
+
+
+def test_streaming_and_partial_survive_real_canonical_model_and_ingest(store, bridge):
+    async def run():
+        pair = bridge
+        await upsert(store, pair.session_id, external="ses_bridge")
+        handler = TimelineNotificationHandler(store)
+        streaming = pair.items["streaming"]
+        assert streaming[1]["status"] == "running"
+        await apply(handler, pair, "timeline.sync", streaming)
+        rows = await store.timeline.read(pair.session_id)
+        assert rows[1].status == "running" and rows[1].content["text"] == "Streaming"
+        partial = pair.items["partial"]
+        await apply(handler, pair, "timeline.sync", partial)
+        rows = await store.timeline.read(pair.session_id)
+        flags = rows[0].content["opencodeProjection"]
+        assert (
+            flags["partial"]
+            and not flags["hidden"]
+            and flags["gap"] == "unsupported_part_type"
+        )
+        assert rows[0].content["text"] and rows[0].revision == 2
+        # A partial projection is NOT an absent-item deletion manifest.
+        assert len(rows) == 2 and rows[1].content["text"] == "Streaming"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["timeline.sync", "timeline.itemUpsert"])
+def test_adapter_runtime_id_remains_checked_before_pydantic_drops_extra_field(
+    store, bridge, method
+):
+    async def run():
+        pair = bridge
+        await upsert(store, pair.session_id, external="ses_bridge")
+        handler = TimelineNotificationHandler(store)
+        items = pair.items["restored"]
+        items[0]["source"]["runtimeId"] = "rti_wrong"
+        with pytest.raises(OpenCodeTimelineError, match="scope"):
+            await apply(handler, pair, method, items)
+        assert not await store.timeline.read(pair.session_id)
+
+    asyncio.run(run())
