@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a目录协议/Server接线已通过测试及独立审阅，本次独立提交。P1b表单/请求门禁/可靠notice尚未开始，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84。P1b-1写请求特性门禁已通过测试和独立复核；P1b-2 typedForm与P1b-3可靠notice尚未完成，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -380,6 +380,9 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 - [x] P1a独立交付：可选catalog.agent、Agent上下文RPC/实例绑定、Server鉴权目录转发、model上下文兼容扩展、schema及Windows/Web生成类型；已通过阶段测试和子代理审阅，见13.7。本项不代表下列P1整体任务完成。
 - [ ] P1b后续交付：独立typedForm、全OpenCode写入口的请求特性门禁、可靠notice ACK/settled规则及相应回归；可按独立可测单元细分提交，不能缺任一项就进入P2。
+  - [x] P1b-1：冻结并实现Server的X-AA-Client-Features请求门禁，覆盖创建/发送/steer/停止/接管/选择/命令/交互全部入口；测试真实绑定、防伪造、旧Codex路径与CORS，独立复核通过，见13.8。三端尚未完整适配前不提前声明支持。
+  - [ ] P1b-2：定义独立typedForm v1受限契约和有类型值/条件验证，补共享fixture与旧inputRequest兼容；具体OpenCode原生投影仍在P4b。
+  - [ ] P1b-3：实现可靠notice ingest及有序settled防重开规则，测试部分ACK/rejected/ACK丢失/重试；不改变旧Codex普通通知通道。
 - [ ] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧消费者、全部写入口和CORS测试。
 - [ ] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。
 - [ ] 加Server Agent目录API/鉴权/按请求scope、接管权属/取消语义、原生交互转发；核验ID白名单、旧catalog不串用、管理统计。
@@ -487,7 +490,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
-| P1 | P1a已通过测试/独立审阅，本次独立提交；P1b未开始 | Agent/context目录及API/生成类型完成；Connector核心77测试、Server103测试通过，三端尚未增加UI。扩大回归的7个Windows基线失败已在HEAD归档复现；详情见13.7。不能把P1a当完整P1 |
+| P1 | P1a已提交；P1b-1测试/独立复核通过，P1b-2/3待完成 | Agent/context目录及API/生成类型完成；写入口特性门禁覆盖10路由，见13.8。三端尚未增加UI。P1a扩大回归的7个Windows基线失败已在HEAD归档复现，见13.7；完整P1尚未完成 |
 | P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -556,3 +559,11 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 静态检查：Connector全部改动文件Ruff通过；Server相关文件除既有FastAPI B008风格及HEAD已存在的TRY004、两处BLE001和一处UP041外通过。新导入排序已修复，不对无关旧代码做批量自动修正。限定增量git diff --check通过。
 - 子代理审阅：review_opencode_p1a通过；发现catalog.agent会话能力继承白名单遗漏，已修复并独立复跑。审阅者独立Server66测试、Connector35测试及新增兼容15测试通过；收尾复核不扩大为完整P1/P1b已完成。P4a必须再测错误context、跨项目缓存、迟到响应及本地generation，不能只以fake回显证明完整隔离。
 - 未做：没有OpenCode Provider注册/服务连接、真实会话/模型/费用、客户端UI或Android构建、生产数据库测试、打包、部署、推送。保留用户原Markdown/文件面板/.gitignore改动，本阶段只暂存明确P1a路径。
+
+### 13.8 P1b-1完成记录（2026-11-10）
+
+- 交付：新增按请求的X-AA-Client-Features解析与OpenCode写门禁，冻结opencode-ui-v1及409/client_upgrade_required契约。合并重复HTTP头、限制1024 ASCII字节/32 token；未知合法token可忽略，非法/缺失声明对OpenCode拒绝，其他运行时不要求此声明。细节见runtime-protocol/client-features.md。
+- 覆盖：创建绑定、创建即发送、send、steer、interrupt、启用/取消接管、selection、command、notice respond共10个写路由。正常鉴权/归属和真实实例绑定在先，检查绑定不启动runtime；caller自报runtime/cwd不能覆盖已绑定事实。读取、同步和AA元数据不要求声明。三端未完整适配，故没有提前给客户端加头。
+- 测试：新增85项通过，含10路由真实拒绝、依赖准入、真实DeviceRuntimeService无激活/类型冲突、真实SessionRunService只读拒绝、原创建Body/OpenAPI和真实CORS middleware。准入测试替换业务handler，不当作原生E2E。收尾合跑门禁、Agent目录、协议、配置、能力及实例生命周期/路由共188通过；旧backend_mvp的session/takeover/interaction/command/steer选择集111通过、12跳过、120未选择。
+- 检查与审阅：三个新增Python文件Ruff通过；限定增量diff --check通过。review_opencode_p1b_gate两轮只读审阅通过，独立85项通过；补充真实服务测试后复核无阻断。测试显式清除外部DB/Redis配置并使用工作区新GUID临时目录，没有运行uv或更改已部署环境。
+- 边界：没有typedForm、可靠notice、Provider或UI交付，没有真实OpenCode/模型/生产数据库测试，没有部署/推送。完整P1尚未完成，下步P1b-2受限typedForm契约，再P1b-3可靠notice；继续保留用户原有改动。

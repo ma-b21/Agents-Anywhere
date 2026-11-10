@@ -25,6 +25,11 @@ from agent_server.api.connector_runtimes import (
     parse_runtime_model_catalog_response,
     parse_runtime_permission_catalog_response,
 )
+from agent_server.api.session_client_features import (
+    require_create_and_start_client_features,
+    require_create_client_features,
+    require_session_write_client_features,
+)
 from agent_server.api.server_push_websocket import (
     run_server_push_until_disconnect,
     wait_for_auth_revocation,
@@ -352,7 +357,7 @@ def _session_rpc_timeout_seconds() -> float:
         return 10.0
 
 
-@router.post("")
+@router.post("", dependencies=[Depends(require_create_client_features)])
 async def create_session(
     payload: SessionCreateRequest,
     user_id: str = Depends(current_user_id),
@@ -382,7 +387,9 @@ async def create_session(
     return result
 
 
-@router.post("/create-and-start")
+@router.post(
+    "/create-and-start", dependencies=[Depends(require_create_and_start_client_features)],
+)
 async def create_and_start_session(
     payload: SessionCreateAndStartRequest,
     user_id: str = Depends(current_user_id),
@@ -835,7 +842,10 @@ async def session_runtime_permission_catalog(
     )
 
 
-@router.patch("/{session_id}/runtime/selections", response_model=SessionSelectionPatchResponse)
+@router.patch(
+    "/{session_id}/runtime/selections", response_model=SessionSelectionPatchResponse,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def patch_session_selections(
     session_id: str,
     payload: SessionSelectionPatchRequest,
@@ -1195,7 +1205,10 @@ async def session_ws(
         await broker.unregister(session_id, queue)
 
 
-@router.post("/{session_id}/takeover", response_model=TakeoverResponse)
+@router.post(
+    "/{session_id}/takeover", response_model=TakeoverResponse,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def enable_takeover(
     session_id: str,
     user_id: str = Depends(current_user_id),
@@ -1229,7 +1242,10 @@ async def enable_takeover(
         raise HTTPException(status_code=404, detail="session not found") from None
 
 
-@router.delete("/{session_id}/takeover", response_model=TakeoverResponse)
+@router.delete(
+    "/{session_id}/takeover", response_model=TakeoverResponse,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def disable_takeover(
     session_id: str,
     user_id: str = Depends(current_user_id),
@@ -1398,7 +1414,10 @@ async def list_session_runtime_commands(
     return SessionCommandListResponse(commands=commands, serverTime=utc_now())
 
 
-@router.post("/{session_id}/runtime/commands", response_model=SessionCommandResponse)
+@router.post(
+    "/{session_id}/runtime/commands", response_model=SessionCommandResponse,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def execute_session_command(
     session_id: str,
     payload: SessionCommandRequest,
@@ -1460,7 +1479,10 @@ async def execute_session_command(
     )
 
 
-@router.post("/{session_id}/runtime/messages", response_model=RpcResponsePayload)
+@router.post(
+    "/{session_id}/runtime/messages", response_model=RpcResponsePayload,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def send_message(
     session_id: str,
     payload: MessageCreateRequest,
@@ -1495,7 +1517,10 @@ async def send_message(
         _raise_session_run_error(exc)
 
 
-@router.post("/{session_id}/runtime/interrupt", response_model=RpcResponsePayload)
+@router.post(
+    "/{session_id}/runtime/interrupt", response_model=RpcResponsePayload,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def interrupt_session(
     session_id: str,
     user_id: str = Depends(current_user_id),
@@ -1529,7 +1554,10 @@ async def interrupt_session(
         _raise_session_run_error(exc)
 
 
-@router.post("/{session_id}/runtime/steer", response_model=RpcResponsePayload)
+@router.post(
+    "/{session_id}/runtime/steer", response_model=RpcResponsePayload,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def steer_session(
     session_id: str,
     payload: SessionSteerRequest,
@@ -1586,7 +1614,10 @@ async def list_session_runtime_notices(
     )
 
 
-@router.post("/{session_id}/runtime/notices/{notice_id}/respond", response_model=RpcResponsePayload)
+@router.post(
+    "/{session_id}/runtime/notices/{notice_id}/respond", response_model=RpcResponsePayload,
+    dependencies=[Depends(require_session_write_client_features)],
+)
 async def respond_interaction(
     session_id: str,
     notice_id: str,
