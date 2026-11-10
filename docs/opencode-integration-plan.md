@@ -661,3 +661,12 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 验证：主代理16模块657 passed；独立review_opencode_p1b_gate 14模块644 passed，5个修改Python文件Ruff通过，最终审阅无阻断。冷启动改用真实shape的固定HTTP fixture；新增非法envelope和两种分页的三类终页编码/无过滤检查。不合并两组重叠测试为唯一总数；均为离线证据。
 - P2c-3后续按可独立测试边界分步：先实现有界白名单会话/状态及历史投影，再实现事件窗口/恢复调度和strict ACK checkpoint，接原生pending可靠校准，最后过全门禁才注册Provider。每单元照常实现→测试→子代理审阅→更新记录→独立提交，不把小修或纯投影标成完整同步。
 - 边界：没有启动真实OpenCode/模型/uv、没有部署/推送，也没有改旧Provider行为；保留用户Markdown路径等既有改动。下一单元正在实现纯会话/状态投影，不在本次REST提交中混入。
+
+### 13.17 P2c-3会话/状态纯投影完成记录
+
+- 新增sessions.py/state.py及独立测试：只从内层Session.Info抽取会话/父子/归档/cwd/Agent/模型tuple和短stamp白名单，不透传metadata、permissions或凭据。来源身份每次经current generation校验；UTC排序取原生updated，内容digest不是可排序revision或发布ACK。详见runtime-protocol/opencode-projection.md。
+- 状态必须有完整active/inbox/blocking-pending且稳定窗口证据才可判断；阻塞→运行→队列优先，历史失败不能压掉新busy或待处理消息。active仅所选进程，空active不证明完成。无法证明时disconnected/uncertain，不伪造turn/executionID；失败用固定脱敏摘要，后续接线不得靠error永久禁发。
+- 独立审阅修正：busy==idle的同毫秒歧义在无更强运行/队列/阻塞事实时保持unknown；合法多行title独立允许LF/CR/TAB，不放宽ID规则。activityCalibrated与stateCalibrated分离，不因读完REST就宣称终态已证实。
+- 主代理新增62项；连同全部OpenCode离线、notice/strict/实例/旧协议/Codex控制/目录/队列共17模块719 passed，3文件Ruff通过。独立review_opencode_p1b_gate 15模块706 passed及3文件Ruff通过，最终审阅无剩余阻断，文档调用方责任/限制已核验；两组不合计为唯一总数。本提交交付纯投影，不以单测代替同步或原生验收。
+- 后续接线约束：原生模型目录/actions必须复用无歧义tuple encoder，不把Agent当permission；parser按schema允许fractional时间，而来源anchor store目前只接受int created，接线前明确解决，不可int截断。投影前校验不代替发布前/ACK后fence。
+- 本单元未接运行时/网络/发布/checkpoint，未默认注册Provider、未调用模型；尚未完成时间线/事件恢复/原生pending可靠校准与只读闭环。继续按单元审阅提交，不宣称OpenCode已可用。
