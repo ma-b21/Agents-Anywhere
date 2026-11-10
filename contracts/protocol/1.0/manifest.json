@@ -1,6 +1,22 @@
 {
   "artifacts": [
     {
+      "direction": "bidirectional",
+      "model": "ProtocolAgentCatalog",
+      "path": "schemas/agent-catalog.schema.json",
+      "pydanticMode": "validation",
+      "sha256": "5adb1b797093d4b6692135a1c94a0582750dddbffcb7d7f99e197a59bb3de88b",
+      "slug": "agent-catalog"
+    },
+    {
+      "direction": "egress",
+      "model": "ProtocolAgentCatalogResponse",
+      "path": "schemas/agent-catalog-response.schema.json",
+      "pydanticMode": "serialization",
+      "sha256": "a6aacd15c4539d20309849f271e6611e3261cb1e523f1e70792c7a5d00c9728d",
+      "slug": "agent-catalog-response"
+    },
+    {
       "direction": "ingress",
       "model": "ProtocolHandshakeRequest",
       "path": "schemas/handshake-request.schema.json",
@@ -37,7 +53,7 @@
       "model": "ProtocolModelCatalog",
       "path": "schemas/model-catalog.schema.json",
       "pydanticMode": "validation",
-      "sha256": "6fe940e6bf74c3f03a94dc30efbc0dff54c60685303717aa4bbf683edf638c7f",
+      "sha256": "c3f1df8dc41bc25e7840fb4f78168c0796e0da31ca2f96c7cf33902daf96721d",
       "slug": "model-catalog"
     },
     {
@@ -45,7 +61,7 @@
       "model": "ProtocolModelCatalogResponse",
       "path": "schemas/model-catalog-response.schema.json",
       "pydanticMode": "serialization",
-      "sha256": "c8c10ad82d3c0c718eb85a261e359700982f35dc92766cd546888b2ba640d86f",
+      "sha256": "473c47e3919ce6715d7464eb9fe329a3baab242954f08c2ce15d3c7f6cee9624",
       "slug": "model-catalog-response"
     },
     {

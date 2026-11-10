@@ -5,6 +5,7 @@ from typing import Any, Protocol
 from weakref import WeakKeyDictionary
 
 from agent_server.core.capabilities import (
+    CATALOG_AGENT,
     CATALOG_EFFORT,
     CATALOG_MODEL,
     CATALOG_PERMISSION,
@@ -38,6 +39,7 @@ _INHERITED_RUNTIME_CAPABILITY_IDS = (
     RUNTIME_ATTACHMENT,
     RUNTIME_CONFIG,
     CATALOG_MODEL,
+    CATALOG_AGENT,
     CATALOG_PERMISSION,
     CATALOG_EFFORT,
 )
@@ -202,6 +204,9 @@ class SessionCapabilityIndex:
         for capability_id in _INHERITED_RUNTIME_CAPABILITY_IDS:
             source = next((group[capability_id] for group in groups
                            if capability_id in group), None)
+            # This is optional: do not add a new unavailable row to legacy sets.
+            if capability_id == CATALOG_AGENT and source is None:
+                continue
             capabilities.append(platform_scoped_session_capability(
                 session, capability_id, source,
                 online=session.connectorStatus == "online",

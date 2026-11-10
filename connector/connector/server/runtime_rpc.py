@@ -14,11 +14,13 @@ from connector.runtime_protocol.instance_binding import runtime_config_for_insta
 from connector.server.runtime_rpc_params import (
     RuntimeCatalogParams,
     RuntimeConfigParams,
+    RuntimeContextCatalogParams,
     RuntimeIdParams,
     SessionReadParams,
     scoped_runtime,
 )
 from connector.server.runtime_rpc_payloads import (
+    agent_catalog_payload,
     capability_set_payload,
     model_catalog_payload,
     permission_catalog_payload,
@@ -62,6 +64,7 @@ class RuntimeRpcHandler:
         "runtime.capabilities",
         "runtime.commands",
         "runtime.modelCatalog",
+        "runtime.agentCatalog",
         "runtime.permissionCatalog",
         "session.discover",
         "session.create",
@@ -174,15 +177,27 @@ class RuntimeRpcHandler:
             )
         if method == "runtime.modelCatalog":
             runtime = self._resolve_agent_runtime(params)
-            parsed = RuntimeCatalogParams.parse(params)
-            catalog = await runtime.list_model_catalog(
-                query=parsed.query,
-                limit=parsed.limit,
-            )
+            if any(key in params for key in ("cwd", "sessionId", "externalSessionId", "refresh")):
+                contextual = RuntimeContextCatalogParams.parse(params)
+                catalog = await runtime.list_model_catalog_for_context(
+                    context=contextual.context, query=contextual.query,
+                    limit=contextual.limit, refresh=contextual.refresh,
+                )
+            else:
+                parsed = RuntimeCatalogParams.parse(params)
+                catalog = await runtime.list_model_catalog(query=parsed.query, limit=parsed.limit)
             return self._runtime_result(
                 runtime,
                 {"catalog": model_catalog_payload(catalog)},
             )
+        if method == "runtime.agentCatalog":
+            runtime = self._resolve_agent_runtime(params)
+            contextual = RuntimeContextCatalogParams.parse(params)
+            catalog = await runtime.list_agent_catalog(
+                context=contextual.context, query=contextual.query,
+                limit=contextual.limit, refresh=contextual.refresh,
+            )
+            return self._runtime_result(runtime, {"catalog": agent_catalog_payload(catalog)})
         if method == "runtime.permissionCatalog":
             runtime = self._resolve_agent_runtime(params)
             parsed = RuntimeCatalogParams.parse(params)

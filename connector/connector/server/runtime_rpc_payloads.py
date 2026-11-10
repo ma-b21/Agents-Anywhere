@@ -4,8 +4,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from connector.runtime_protocol import (
+    RuntimeAgentCatalog,
     RuntimeCapability,
     RuntimeCapabilitySet,
+    RuntimeCatalogContext,
     RuntimeCommand,
     RuntimeCommandResult,
     RuntimeConfig,
@@ -263,8 +265,28 @@ def session_notice_payload(notice: SessionNotice) -> dict[str, Any]:
     )
 
 
+def catalog_context_payload(context: RuntimeCatalogContext) -> dict[str, Any]:
+    return {"cwd": context.cwd, "sessionId": context.session_id}
+
+
+def agent_catalog_payload(catalog: RuntimeAgentCatalog) -> dict[str, Any]:
+    return {
+        "runtime": catalog.runtime,
+        **({"runtimeId": catalog.runtime_id} if catalog.runtime_id is not None else {}),
+        "revision": catalog.revision,
+        "context": catalog_context_payload(catalog.context) if catalog.context is not None else None,
+        "agents": [{
+            "id": agent.id, "displayName": agent.title, "selectionId": agent.selection_id,
+            "description": agent.description,
+            "metadata": {**dict(agent.metadata), "enabled": agent.enabled,
+                         **({"disabledReason": agent.disabled_reason} if agent.disabled_reason is not None else {})},
+        } for agent in catalog.agents],
+    }
+
+
 def model_catalog_payload(catalog: RuntimeModelCatalog) -> dict[str, Any]:
     return {
+        **({"context": catalog_context_payload(catalog.context)} if catalog.context is not None else {}),
         "runtime": catalog.runtime,
         **({"runtimeId": catalog.runtime_id} if catalog.runtime_id is not None else {}),
         "revision": catalog.revision,

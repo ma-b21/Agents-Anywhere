@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：D1–D3已确认，用户已授权按阶段开发与子代理审阅；P0a离线基础测试、独立审阅及修正复核已通过。下一步P1；未部署/推送。D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a目录协议/Server接线已通过测试及独立审阅，本次独立提交。P1b表单/请求门禁/可靠notice尚未开始，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -318,7 +318,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### 10.4 执行入口
 
-- Connector：使用项目受控 Python 环境运行 pytest/ruff；新增 tests/test_opencode_*，并跑 test_connector_runtime、runtime_host、runtime_control_v2、runtime_protocol_supervisor、runtime_storage 与既有 codex/claude 测试。执行时核对真实测试文件名；不使用 WindowsApps Python launcher。
+- Connector：使用项目受控 Python 环境运行 pytest/ruff；新增 tests/test_opencode_*，并跑 test_connector_runtime、runtime_host、runtime_control_v2、runtime_protocol_supervisor、runtime_storage 与既有 codex/claude 测试。执行时核对真实测试文件名；不使用 WindowsApps Python launcher。运行前显式指定并验证工作区内的独立解释器、AGENT_CONNECTOR_DATA_DIR、AGENT_CONNECTOR_ATTACHMENTS_ROOT及pytest basetemp，不让旧测试使用用户默认数据/附件目录。任何uv操作也必须显式核对UV_PROJECT_ENVIRONMENT，禁止继承宿主应用目标或使用--active。
 - Server：隔离 Postgres/Redis，跑 runtime_instance_routing、runtime_state_sharing、effective_capabilities、runtime_discovery_recovery、runtime_config、session_inventory、session_source_postgres、protocol_contracts/models、session_states 及新增表单/Agent用例；不得指向生产数据库。
 - 契约：运行 contracts/runtime-control/2.0/validate.py 对应校验，以及协议 fixture、生成类型检查；实现前查 README 的准确调用方式，不猜 CLI。
 - Windows renderer/Web：各自执行 package.json 的 test、typecheck、protocol:generate/check、build；重点覆盖 runtime-add-dialog、new-session-runtime-inventory、input-request、notice-blocking、session-event-state。Windows 另跑主进程 test:main/typecheck 和 renderer:typecheck。
@@ -378,6 +378,8 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P1：可选协议扩展与 Server 接线
 
+- [x] P1a独立交付：可选catalog.agent、Agent上下文RPC/实例绑定、Server鉴权目录转发、model上下文兼容扩展、schema及Windows/Web生成类型；已通过阶段测试和子代理审阅，见13.7。本项不代表下列P1整体任务完成。
+- [ ] P1b后续交付：独立typedForm、全OpenCode写入口的请求特性门禁、可靠notice ACK/settled规则及相应回归；可按独立可测单元细分提交，不能缺任一项就进入P2。
 - [ ] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧消费者、全部写入口和CORS测试。
 - [ ] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。
 - [ ] 加Server Agent目录API/鉴权/按请求scope、接管权属/取消语义、原生交互转发；核验ID白名单、旧catalog不串用、管理统计。
@@ -485,7 +487,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
-| P1 | 准备实施 | 按独立可测单元拆P1a Agent/context目录、P1b typedForm/可靠notice/写门禁；均须审阅，不把P1a当完整P1 |
+| P1 | P1a已通过测试/独立审阅，本次独立提交；P1b未开始 | Agent/context目录及API/生成类型完成；Connector核心77测试、Server103测试通过，三端尚未增加UI。扩大回归的7个Windows基线失败已在HEAD归档复现；详情见13.7。不能把P1a当完整P1 |
 | P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -531,3 +533,26 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 阶段审阅：review_opencode_p0a通过；独立核对tag、13个blob、切片和MIT，复跑测试/Ruff。阻断修订：来源世代变化时先隔离全部ingest而非只禁写；固定精确版本接受规则。另将hidden隔离要求从源码事实移到适配策略。
 - 后续非阻断门禁：P2补事件payload/created/durable/version负例（含工具v2、reasoning、permission和终态竞态）；P2/P3按实际客户端序列化验证method/path/query值，非fixture自证；相应能力补model/agent更新与command fixture。当前来源内容由独立人工比对证明，后续建议可重现提取/内容摘要校验。
 - 本阶段提交范围仅协议基线/离线测试/本计划；不含用户既有Markdown与.gitignore改动。
+
+### 13.6 P1a工作记录及环境事件（2026-11-10）
+
+- 未提交实现：可选catalog.agent、Agent目录模型/RPC/实例绑定、model上下文扩展（保留旧方法签名）、Server Connector/Session级目录转发、schema与Windows/Web生成类型；未注册OpenCode Provider，未连接OpenCode或调用模型。
+- 已运行：Server新增目录/协议/配置回归64通过；Connector新目录/协议/控制/参数测试63通过；Windows/Web既有protocol生成与check通过。完整实例绑定回归在收集时缺asyncer，未宣称通过；Ruff提示6处导入排序，尚未修正。P1a尚未完成或审阅，全部代码保留为工作区改动。
+- 环境事件：为补齐Connector回归依赖，主代理执行uv sync --locked --group dev --python E:/miniconda/python.exe，未预先检查UV_PROJECT_ENVIRONMENT。该继承变量实际指向C:/Users/admin/AppData/Roaming/Agents Anywhere/connector/.venv，导致uv尝试重建已安装应用环境，而非工作区环境。命令报Scripts目录被进程占用；立即只读检查发现Lib/site-packages已缺失，pyvenv.cfg与Scripts/python.exe仍在（原环境Python3.14），两个Python进程仍运行。
+- 影响与当前动作：现有进程后续依赖加载可能失败；没有执行停止进程、删除会话数据库、修改密钥或服务注册记录的命令。已停止环境变更，不擅自修复主力环境。依赖目录可通过按应用原项目/锁文件重新安装恢复，但恢复目标、原版本和是否需重启须先核对并取得用户方向。
+- 后续必须显式设置工作区内的新UV_PROJECT_ENVIRONMENT并验证绝对路径；不能再继承宿主应用的uv目标。先恢复环境事件，再继续P1a静态检查、补齐回归、子代理审阅和独立提交。
+- 恢复授权与结果：用户已明确允许恢复。使用应用原resources/connector项目与uv.lock、原Python3.14.6和本地uv-cache离线恢复54包；没有换用仓库WIP或Python3.13。自身包安装因正在运行的anywhere-cli.exe占用而未完成，改在工作区新GUID staging安装同版本自身包，独立核对完整清单、入口和解释器后，只补6个缺失文件并替换自身RECORD（旧文件保存在staging/before-metadata/RECORD）。两个启动器均与原运行exe的SHA256相同，不覆盖运行exe。
+- 恢复验证：54包pip check通过；2660个RECORD项逐一检查范围/存在/size/hash全部通过；原项目locked+offline sync dry-run报告Would make no changes；关键模块及Connector Provider导入通过。项目/锁文件/pyvenv.cfg/Python/运行启动器的恢复前后哈希不变，原3个进程PID仍在。未停止/重启应用或Connector；未做完整应用启动或业务端到端测试，不扩大健康结论。
+- 恢复独立复核：review_connector_environment_recovery只读核验staging清单、解释器/入口/哈希、恢复文件与完整性脚本，结论通过、无阻断。保留事故记录，不用恢复结果掩盖原操作越界；从此开发uv命令必须显式指定并验证工作区环境。
+
+### 13.7 P1a完成记录（2026-11-10）
+
+- 交付：新增可选catalog.agent、Agent目录数据模型/RPC/实例绑定；model目录以独立context方法扩展，旧list_model_catalog签名与无上下文响应不变。Server新增Connector/Session目录API，沿用鉴权与真实runtime/session绑定，不采信caller伪造cwd/native ID，不写原全局catalog表。Agent能力只在该实例广告时继承，不给旧Codex凭空新增一行。
+- 契约：Server模型生成JSON Schema和manifest，现有生成器生成Windows/Web类型；增加有效/无效Agent fixture和context说明。id/selectionId唯一性属于额外业务验证，不能把结构schema当成完整语义验证。三端尚未增加Agent UI；P4a再实现OpenCode目录/TTL/刷新与上下文校准。
+- 隔离测试环境：工作区新建conda3.13派生的独立venv，包含asyncer等53个依赖；没有再次同步已部署环境。Connector仓库无uv.lock，未将依赖种子安装误称为仓库locked sync。后续测试的数据/附件/basetemp全部显式限定工作区。扩大回归的首轮旧附件用例曾写入默认测试路径C:/Users/admin/.agents-anywhere/attachments/sess_1/file_1-note.txt（合成hello内容）；发现后后续回归均改用工作区路径，不能宣称首轮全部数据隔离。
+- 核心回归：Connector agent_catalog/runtime_protocol/runtime_instance_binding/runtime_control_v2/runtime_rpc_params共77通过（含新增旧Connector模型解析器忽略context扩展的用例）；Server agent_catalog/protocol_contracts/protocol_models/runtime_config/effective_capabilities/runtime_instances_lifecycle/runtime_instance_routing共103通过。均为离线/fake证据，不是原生OpenCode或完整Codex业务端到端验证。
+- 扩大既有回归：Codex runtime/provider/notices、旧协议兼容、runtime supervisor、Connector runtime/storage共283通过、1跳过、7失败。7项全部用同一解释器在git archive HEAD副本独立复现：Windows斜杠断言、POSIX脚本/可执行权限、symlink权限、路径大小写、chmod 0600和文本CRLF长度/摘要假设。未修改这些无关测试/业务代码，不把它们报告为本次回归通过；后续Linux或跨平台测试整治仍需补证据。
+- 契约/前端：protocol schema新鲜度和有效/无效fixture检查在Server回归内通过；Windows/Web protocol:check、TypeScript --noEmit及各自目录/实例/状态/inputRequest所选5文件回归通过。Runtime Control 2.0原始validator因旧schema文件CRLF导致manifest摘要不符，HEAD归档同样复现；首个失败文件转LF后的摘要与manifest一致，本阶段未改旧契约或伪称validator通过。
+- 静态检查：Connector全部改动文件Ruff通过；Server相关文件除既有FastAPI B008风格及HEAD已存在的TRY004、两处BLE001和一处UP041外通过。新导入排序已修复，不对无关旧代码做批量自动修正。限定增量git diff --check通过。
+- 子代理审阅：review_opencode_p1a通过；发现catalog.agent会话能力继承白名单遗漏，已修复并独立复跑。审阅者独立Server66测试、Connector35测试及新增兼容15测试通过；收尾复核不扩大为完整P1/P1b已完成。P4a必须再测错误context、跨项目缓存、迟到响应及本地generation，不能只以fake回显证明完整隔离。
+- 未做：没有OpenCode Provider注册/服务连接、真实会话/模型/费用、客户端UI或Android构建、生产数据库测试、打包、部署、推送。保留用户原Markdown/文件面板/.gitignore改动，本阶段只暂存明确P1a路径。

@@ -16,7 +16,7 @@ RuntimeStatus = Literal[
     "disconnected",
 ]
 
-SelectionScope = Literal["model", "permission"]
+SelectionScope = Literal["model", "permission", "agent"]
 CommandScope = Literal["runtime", "session", "turn"]
 RuntimeCapabilityScope = Literal["runtime", "session"]
 NoticeType = Literal["notification", "interaction"]
@@ -38,6 +38,7 @@ CAPABILITY_SESSION_INTERACTION_APPROVAL = "session.interaction.approval"
 CAPABILITY_RUNTIME_ATTACHMENT = "runtime.attachment"
 CAPABILITY_RUNTIME_CONFIG = "runtime.config"
 CAPABILITY_CATALOG_MODEL = "catalog.model"
+CAPABILITY_CATALOG_AGENT = "catalog.agent"
 CAPABILITY_CATALOG_PERMISSION = "catalog.permission"
 CAPABILITY_CATALOG_EFFORT = "catalog.effort"
 CAPABILITY_SESSION_COMMANDS = "session.commands"
@@ -121,11 +122,39 @@ class RuntimePermissionItem:
 
 
 @dataclass(frozen=True, slots=True)
+class RuntimeCatalogContext:
+    cwd: str | None = None
+    session_id: str | None = None
+    external_session_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeAgentItem:
+    id: str
+    title: str
+    selection_id: str
+    description: str | None = None
+    enabled: bool = True
+    disabled_reason: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeAgentCatalog:
+    runtime: str
+    revision: int
+    agents: tuple[RuntimeAgentItem, ...]
+    runtime_id: str | None = None
+    context: RuntimeCatalogContext | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeModelCatalog:
     runtime: str
     revision: int
     models: tuple[RuntimeModelItem, ...]
     runtime_id: str | None = None
+    context: RuntimeCatalogContext | None = None
 
 
 @dataclass(frozen=True, slots=True)

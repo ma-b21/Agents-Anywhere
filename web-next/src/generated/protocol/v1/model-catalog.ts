@@ -4,6 +4,8 @@
  * Do not edit by hand; run `yarn protocol:generate`.
  */
 
+export type Cwd = string | null
+export type Sessionid = string | null
 export type Default = boolean
 export type Description = string | null
 export type Displayname = string
@@ -21,9 +23,15 @@ export type Revision = number
 export type Runtime = "codex" | "claude" | "opencode" | "acp" | "dsh"
 
 export interface ProtocolModelCatalog {
+  context?: ProtocolCatalogContext | null
   models?: Models
   revision: Revision
   runtime: Runtime
+  [k: string]: unknown
+}
+export interface ProtocolCatalogContext {
+  cwd?: Cwd
+  sessionId?: Sessionid
   [k: string]: unknown
 }
 export interface ProtocolModelItem {

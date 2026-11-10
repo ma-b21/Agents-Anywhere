@@ -12,6 +12,7 @@ KNOWN_RUNTIME_CAPABILITY_IDS = {
 
 _RUNTIME_CAPABILITY_MAP: tuple[tuple[str, str], ...] = (
     ("modelCatalog", "catalog.model"),
+    ("agentCatalog", "catalog.agent"),
     ("modelCatalog", "catalog.effort"),
     ("permissionCatalog", "catalog.permission"),
     ("startTurn", "session.send_message"),

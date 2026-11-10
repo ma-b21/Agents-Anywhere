@@ -21,6 +21,7 @@ from loguru import logger
 from starlette.requests import HTTPConnection
 
 from agent_server.api.connector_runtimes import (
+    parse_runtime_agent_catalog_response,
     parse_runtime_model_catalog_response,
     parse_runtime_permission_catalog_response,
 )
@@ -62,6 +63,7 @@ from agent_server.core.models import (
     TakeoverResponse,
 )
 from agent_server.core.protocol import (
+    ProtocolAgentCatalogResponse,
     ProtocolCapabilitiesResponse,
     ProtocolCapabilitySet,
     ProtocolEventRecoveryResponse,
@@ -737,6 +739,9 @@ async def session_runtime_model_catalog(
     db: Store = Depends(get_store),
     manager: ConnectorRpcManager = Depends(get_rpc),
     device_runtimes: DeviceRuntimeService = Depends(get_device_runtime_service),
+    query: str | None = Query(default=None, min_length=1, max_length=512, pattern=r"^[^\x00]+$"),
+    limit: int = Query(default=200, ge=1, le=200),
+    refresh: bool = False,
 ) -> ProtocolModelCatalogResponse:
     try:
         session = await db.get_session(session_id, user_id=user_id)
@@ -753,12 +758,47 @@ async def session_runtime_model_catalog(
         manager,
         session,
         method="runtime.modelCatalog",
-        limit=200,
+        limit=limit,
+        query=query,
+        refresh=refresh,
     )
     return ProtocolModelCatalogResponse(
         catalog=parse_runtime_model_catalog_response(result),
         serverTime=utc_now(),
     )
+
+
+@router.get(
+    "/{session_id}/runtime/catalogs/agent",
+    response_model=ProtocolAgentCatalogResponse,
+)
+async def session_runtime_agent_catalog(
+    session_id: str,
+    user_id: str = Depends(current_user_id),
+    db: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+    device_runtimes: DeviceRuntimeService = Depends(get_device_runtime_service),
+    query: str | None = Query(default=None, min_length=1, max_length=512, pattern=r"^[^\x00]+$"),
+    limit: int = Query(default=200, ge=1, le=200),
+    refresh: bool = False,
+) -> ProtocolAgentCatalogResponse:
+    try:
+        session = await db.get_session(session_id, user_id=user_id)
+        runtime = await device_runtimes.ensure_active_running(
+            session.connectorId, _session_runtime_id(session), user_id=user_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="session not found") from None
+    except DeviceRuntimeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    result = await request_session_runtime_catalog(
+        manager, session, method="runtime.agentCatalog", limit=limit,
+        query=query, refresh=refresh,
+    )
+    catalog = parse_runtime_agent_catalog_response(result)
+    if catalog.runtime != runtime.runtimeType or catalog.runtimeId != runtime.runtimeId:
+        raise HTTPException(status_code=502, detail={"code": "invalid_runtime_catalog_scope"})
+    return ProtocolAgentCatalogResponse(catalog=catalog, serverTime=utc_now())
 
 
 @router.get(
@@ -1790,6 +1830,8 @@ async def request_session_runtime_catalog(
     session: SessionView,
     method: str,
     limit: int,
+    query: str | None = None,
+    refresh: bool = False,
 ) -> Any:
     """Request a runtime-level catalog for an existing session.
 
@@ -1797,15 +1839,27 @@ async def request_session_runtime_catalog(
     - sends a connector RPC request to the session's owning runtime.
     """
 
+    params: dict[str, Any] = {
+        "runtime": session.runtime,
+        "runtimeId": _session_runtime_id(session),
+        "limit": limit,
+    }
+    if query is not None:
+        params["query"] = query
+    if refresh:
+        params["refresh"] = True
+    if method == "runtime.agentCatalog" or (method == "runtime.modelCatalog" and session.runtime == "opencode"):
+        # Use the authorized stored binding, never caller-supplied session/cwd.
+        params["sessionId"] = session.id
+        if session.externalSessionId:
+            params["externalSessionId"] = session.externalSessionId
+        if session.cwd:
+            params["cwd"] = session.cwd
     try:
         return await manager.request(
             session.connectorId,
             method,
-            {
-                "runtime": session.runtime,
-                "runtimeId": _session_runtime_id(session),
-                "limit": limit,
-            },
+            params,
             timeout=30,
         )
     except ConnectorOfflineError as exc:

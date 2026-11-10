@@ -11,6 +11,8 @@ from pydantic import BaseModel
 
 from agent_server.core.protocol import (
     PROTOCOL_VERSION_1,
+    ProtocolAgentCatalog,
+    ProtocolAgentCatalogResponse,
     ProtocolCapabilitiesResponse,
     ProtocolCapabilitySet,
     ProtocolEventEnvelope,
@@ -42,6 +44,8 @@ class ProtocolSchema:
 
 
 SCHEMAS = (
+    ProtocolSchema("agent-catalog", ProtocolAgentCatalog, "bidirectional", "validation"),
+    ProtocolSchema("agent-catalog-response", ProtocolAgentCatalogResponse, "egress", "serialization"),
     ProtocolSchema("handshake-request", ProtocolHandshakeRequest, "ingress", "validation"),
     ProtocolSchema("handshake-response", ProtocolHandshakeResponse, "egress", "serialization"),
     ProtocolSchema("capability-set", ProtocolCapabilitySet, "bidirectional", "validation"),

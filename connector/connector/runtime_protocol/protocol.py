@@ -7,8 +7,10 @@ from typing import Any
 from connector.runtime_protocol.errors import RuntimeUnsupportedError
 from connector.runtime_protocol.models import (
     PreparedSessionTimelineSync,
+    RuntimeAgentCatalog,
     RuntimeAttachment,
     RuntimeCapabilitySet,
+    RuntimeCatalogContext,
     RuntimeCommand,
     RuntimeCommandResult,
     RuntimeConfig,
@@ -70,6 +72,25 @@ class AgentRuntime(ABC):
         limit: int = 100,
     ) -> RuntimePermissionCatalog:
         raise RuntimeUnsupportedError("list_permission_catalog")
+
+    async def list_model_catalog_for_context(
+        self,
+        context: RuntimeCatalogContext,
+        query: str | None = None,
+        limit: int = 100,
+        refresh: bool = False,
+    ) -> RuntimeModelCatalog:
+        """Optional contextual API; legacy runtimes retain their global catalog."""
+        return await self.list_model_catalog(query=query, limit=limit)
+
+    async def list_agent_catalog(
+        self,
+        context: RuntimeCatalogContext | None = None,
+        query: str | None = None,
+        limit: int = 100,
+        refresh: bool = False,
+    ) -> RuntimeAgentCatalog:
+        raise RuntimeUnsupportedError("list_agent_catalog")
 
     async def list_sessions(
         self,

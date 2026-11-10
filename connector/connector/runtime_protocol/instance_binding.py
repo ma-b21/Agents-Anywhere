@@ -12,10 +12,12 @@ from connector.runtime_protocol.instance_models import (
 )
 from connector.runtime_protocol.models import (
     PreparedSessionTimelineSync,
+    RuntimeAgentCatalog,
     RuntimeAttachment,
     RuntimeAttachmentContent,
     RuntimeCapability,
     RuntimeCapabilitySet,
+    RuntimeCatalogContext,
     RuntimeCommand,
     RuntimeCommandResult,
     RuntimeConfig,
@@ -500,6 +502,30 @@ class RuntimeInstance(AgentRuntime):
             runtime=self.instance.runtime_type,
             runtime_id=self.instance.runtime_id,
         )
+
+    async def list_model_catalog_for_context(
+        self,
+        context: RuntimeCatalogContext,
+        query: str | None = None,
+        limit: int = 100,
+        refresh: bool = False,
+    ) -> RuntimeModelCatalog:
+        catalog = await self.native_runtime.list_model_catalog_for_context(
+            context=context, query=query, limit=limit, refresh=refresh,
+        )
+        return replace(catalog, runtime=self.instance.runtime_type, runtime_id=self.instance.runtime_id)
+
+    async def list_agent_catalog(
+        self,
+        context: RuntimeCatalogContext | None = None,
+        query: str | None = None,
+        limit: int = 100,
+        refresh: bool = False,
+    ) -> RuntimeAgentCatalog:
+        catalog = await self.native_runtime.list_agent_catalog(
+            context=context, query=query, limit=limit, refresh=refresh,
+        )
+        return replace(catalog, runtime=self.instance.runtime_type, runtime_id=self.instance.runtime_id)
 
     async def list_sessions(
         self,

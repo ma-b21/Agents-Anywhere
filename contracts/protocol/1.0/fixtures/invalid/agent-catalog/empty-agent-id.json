@@ -1,0 +1,4 @@
+{
+  "runtime": "opencode", "runtimeId": "rti_work", "revision": 1,
+  "agents": [{"id": "", "displayName": "Plan", "selectionId": "plan"}]
+}

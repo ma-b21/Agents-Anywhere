@@ -1,5 +1,37 @@
 {
   "$defs": {
+    "ProtocolCatalogContext": {
+      "properties": {
+        "cwd": {
+          "anyOf": [
+            {
+              "maxLength": 32768,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sessionid"
+        }
+      },
+      "title": "ProtocolCatalogContext",
+      "type": "object"
+    },
     "ProtocolModelItem": {
       "properties": {
         "default": {
@@ -120,6 +152,17 @@
   "$id": "urn:agents-anywhere:protocol:1.0:model-catalog",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProtocolCatalogContext"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "models": {
       "items": {
         "$ref": "#/$defs/ProtocolModelItem"

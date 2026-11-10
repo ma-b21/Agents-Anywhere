@@ -6,6 +6,7 @@ from typing import Any
 from connector.runtime_protocol import (
     MAX_CONFIG_REVISION,
     RuntimeAttachment,
+    RuntimeCatalogContext,
     RuntimeInstanceSpec,
     RuntimeInvalidRequestError,
     RuntimeScope,
@@ -266,6 +267,38 @@ class RuntimeCatalogParams:
         return cls(
             query=optional_string(params.get("query")),
             limit=int_param(params, "limit", 100),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeContextCatalogParams:
+    context: RuntimeCatalogContext
+    query: str | None
+    limit: int
+    refresh: bool
+
+    @classmethod
+    def parse(cls, params: dict[str, Any]) -> RuntimeContextCatalogParams:
+        require_only_fields(params, _RUNTIME_SCOPE_FIELDS | frozenset({
+            "cwd", "sessionId", "externalSessionId", "query", "limit", "refresh",
+        }))
+        values: dict[str, str | None] = {}
+        for key, maximum in (("cwd", 32768), ("sessionId", 512), ("externalSessionId", 512), ("query", 512)):
+            value = params.get(key)
+            if value is not None and (not isinstance(value, str) or not value or len(value) > maximum or "\x00" in value):
+                raise RuntimeInvalidRequestError(f"invalid {key}")
+            values[key] = value
+        if values["externalSessionId"] and not values["sessionId"]:
+            raise RuntimeInvalidRequestError("externalSessionId requires sessionId")
+        limit = params.get("limit", 100)
+        refresh = params.get("refresh", False)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise RuntimeInvalidRequestError("limit must be an integer between 1 and 200")
+        if type(refresh) is not bool:
+            raise RuntimeInvalidRequestError("refresh must be a boolean")
+        return cls(
+            context=RuntimeCatalogContext(cwd=values["cwd"], session_id=values["sessionId"], external_session_id=values["externalSessionId"]),
+            query=values["query"], limit=limit, refresh=refresh,
         )
 
 

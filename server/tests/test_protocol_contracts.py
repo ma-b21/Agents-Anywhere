@@ -9,6 +9,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from agent_server.core.protocol import (
+    ProtocolAgentCatalog,
     ProtocolCapabilitySet,
     ProtocolEventEnvelope,
     ProtocolModelCatalog,
@@ -20,6 +21,7 @@ CONTRACT_DIR = REPOSITORY_ROOT / "contracts" / "protocol" / "1.0"
 SCHEMA_DIR = CONTRACT_DIR / "schemas"
 
 FIXTURE_MODELS = {
+    "agent-catalog": ProtocolAgentCatalog,
     "capability-set": ProtocolCapabilitySet,
     "event-envelope": ProtocolEventEnvelope,
     "model-catalog": ProtocolModelCatalog,

@@ -157,14 +157,49 @@ class ProtocolModelItem(ProtocolWireModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProtocolCatalogContext(ProtocolWireModel):
+    cwd: str | None = Field(default=None, max_length=32768)
+    sessionId: str | None = Field(default=None, max_length=512)
+
+
 class ProtocolModelCatalog(ProtocolWireModel):
     runtime: RuntimeName
     revision: int = Field(ge=0, le=PROTOCOL_MAX_REVISION)
     models: list[ProtocolModelItem] = Field(default_factory=list)
+    context: ProtocolCatalogContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProtocolModelCatalogResponse(ProtocolWireModel):
     catalog: ProtocolModelCatalog
+    serverTime: str
+
+
+class ProtocolAgentItem(ProtocolWireModel):
+    id: str = Field(min_length=1, max_length=512)
+    displayName: str = Field(min_length=1, max_length=4096)
+    selectionId: str = Field(min_length=1, max_length=4096)
+    description: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProtocolAgentCatalog(ProtocolWireModel):
+    runtime: RuntimeName
+    runtimeId: str = Field(min_length=1)
+    revision: int = Field(ge=0, le=PROTOCOL_MAX_REVISION)
+    context: ProtocolCatalogContext | None = None
+    agents: list[ProtocolAgentItem] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def unique_agents(self) -> ProtocolAgentCatalog:
+        for key in ("id", "selectionId"):
+            values = [getattr(agent, key) for agent in self.agents]
+            if len(set(values)) != len(values):
+                raise ValueError(f"duplicate agent {key}")
+        return self
+
+
+class ProtocolAgentCatalogResponse(ProtocolWireModel):
+    catalog: ProtocolAgentCatalog
     serverTime: str
 
 

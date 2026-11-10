@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ValidationError
 
 from agent_server.core.device_runtime import (
@@ -19,6 +19,8 @@ from agent_server.core.models import (
     RuntimeCommandView,
 )
 from agent_server.core.protocol import (
+    ProtocolAgentCatalog,
+    ProtocolAgentCatalogResponse,
     ProtocolCapabilitiesResponse,
     ProtocolCapabilitySet,
     ProtocolModelCatalog,
@@ -300,6 +302,10 @@ async def get_connector_runtime_model_catalog(
     service: DeviceRuntimeService = Depends(get_device_runtime_service),
     manager: ConnectorRpcManager = Depends(get_rpc),
     user_id: str = Depends(current_user_id),
+    cwd: str | None = Query(default=None, min_length=1, max_length=32768, pattern=r"^[^\x00]+$"),
+    query: str | None = Query(default=None, min_length=1, max_length=512, pattern=r"^[^\x00]+$"),
+    limit: int = Query(default=200, ge=1, le=200),
+    refresh: bool = False,
 ) -> ProtocolModelCatalogResponse:
     try:
         runtime = await service.ensure_active_running(
@@ -311,7 +317,8 @@ async def get_connector_runtime_model_catalog(
             "runtime.modelCatalog",
             runtime=runtime.runtimeType,
             runtime_id=runtime.runtimeId,
-            limit=200,
+            limit=limit,
+            catalog_params=catalog_query_params(cwd=cwd, query=query, refresh=refresh),
         )
     except DeviceRuntimeError as exc:
         _raise_device_runtime_error(exc)
@@ -319,6 +326,45 @@ async def get_connector_runtime_model_catalog(
         catalog=parse_runtime_model_catalog_response(result),
         serverTime=utc_now(),
     )
+
+
+@router.get(
+    "/{connector_id}/runtimes/{runtime_id}/catalogs/agent",
+    response_model=ProtocolAgentCatalogResponse,
+)
+async def get_connector_runtime_agent_catalog(
+    connector_id: str,
+    runtime_id: str,
+    service: DeviceRuntimeService = Depends(get_device_runtime_service),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+    user_id: str = Depends(current_user_id),
+    cwd: str | None = Query(default=None, min_length=1, max_length=32768, pattern=r"^[^\x00]+$"),
+    query: str | None = Query(default=None, min_length=1, max_length=512, pattern=r"^[^\x00]+$"),
+    limit: int = Query(default=200, ge=1, le=200),
+    refresh: bool = False,
+) -> ProtocolAgentCatalogResponse:
+    try:
+        runtime = await service.ensure_active_running(connector_id, runtime_id, user_id=user_id)
+        result = await request_runtime_rpc(
+            manager, connector_id, "runtime.agentCatalog", runtime=runtime.runtimeType,
+            runtime_id=runtime.runtimeId, limit=limit,
+            catalog_params=catalog_query_params(cwd=cwd, query=query, refresh=refresh),
+        )
+    except DeviceRuntimeError as exc:
+        _raise_device_runtime_error(exc)
+    catalog = parse_runtime_agent_catalog_response(result)
+    if catalog.runtime != runtime.runtimeType or catalog.runtimeId != runtime.runtimeId:
+        raise_invalid_runtime_response("invalid_runtime_catalog_scope")
+    return ProtocolAgentCatalogResponse(catalog=catalog, serverTime=utc_now())
+
+
+def catalog_query_params(*, cwd: str | None = None, query: str | None = None, refresh: bool = False) -> dict[str, Any]:
+    """Do not add context to legacy/global catalog requests unless requested."""
+    return {
+        **({"cwd": cwd} if cwd is not None else {}),
+        **({"query": query} if query is not None else {}),
+        **({"refresh": True} if refresh else {}),
+    }
 
 
 @router.get(
@@ -393,8 +439,11 @@ async def request_runtime_rpc(
     runtime: str,
     runtime_id: str,
     limit: int | None,
+    catalog_params: dict[str, Any] | None = None,
 ) -> Any:
     params: dict[str, Any] = {"runtime": runtime, "runtimeId": runtime_id}
+    if catalog_params:
+        params.update(catalog_params)
     if limit is not None:
         params["limit"] = limit
     try:
@@ -419,6 +468,18 @@ def parse_runtime_capability_response(result: Any) -> ProtocolCapabilitySet:
             status_code=502,
             detail={"code": "invalid_runtime_capabilities", "message": str(exc)},
         ) from exc
+
+
+def parse_runtime_agent_catalog_response(result: Any) -> ProtocolAgentCatalog:
+    raw_catalog = result.get("catalog") if isinstance(result, dict) else None
+    if not isinstance(raw_catalog, dict):
+        raise_invalid_runtime_response("invalid_runtime_catalog")
+    try:
+        return ProtocolAgentCatalog.model_validate(raw_catalog)
+    except ValidationError as exc:
+        raise HTTPException(status_code=502, detail={
+            "code": "invalid_runtime_catalog", "message": "connector returned an invalid Agent catalog",
+        }) from exc
 
 
 def parse_runtime_model_catalog_response(result: Any) -> ProtocolModelCatalog:

@@ -1,0 +1,9 @@
+{
+  "runtime": "opencode",
+  "runtimeId": "rti_work",
+  "revision": 1,
+  "context": {"cwd": "D:/项目", "sessionId": null},
+  "agents": [
+    {"id": "plan", "displayName": "Plan", "selectionId": "plan", "description": null, "metadata": {"enabled": true}}
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "ProtocolAgentCatalog": {
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/ProtocolAgentItem"
+          },
+          "maxItems": 200,
+          "title": "Agents",
+          "type": "array"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProtocolCatalogContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "runtime": {
+          "enum": [
+            "codex",
+            "claude",
+            "opencode",
+            "acp",
+            "dsh"
+          ],
+          "title": "Runtime",
+          "type": "string"
+        },
+        "runtimeId": {
+          "minLength": 1,
+          "title": "Runtimeid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime",
+        "runtimeId",
+        "revision",
+        "context",
+        "agents"
+      ],
+      "title": "ProtocolAgentCatalog",
+      "type": "object"
+    },
+    "ProtocolAgentItem": {
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "displayName": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Displayname",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "selectionId": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Selectionid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "displayName",
+        "selectionId",
+        "description",
+        "metadata"
+      ],
+      "title": "ProtocolAgentItem",
+      "type": "object"
+    },
+    "ProtocolCatalogContext": {
+      "properties": {
+        "cwd": {
+          "anyOf": [
+            {
+              "maxLength": 32768,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sessionid"
+        }
+      },
+      "required": [
+        "cwd",
+        "sessionId"
+      ],
+      "title": "ProtocolCatalogContext",
+      "type": "object"
+    }
+  },
+  "$id": "urn:agents-anywhere:protocol:1.0:agent-catalog-response",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "catalog": {
+      "$ref": "#/$defs/ProtocolAgentCatalog"
+    },
+    "serverTime": {
+      "title": "Servertime",
+      "type": "string"
+    }
+  },
+  "required": [
+    "catalog",
+    "serverTime"
+  ],
+  "title": "ProtocolAgentCatalogResponse",
+  "type": "object",
+  "x-direction": "egress",
+  "x-protocol-version": "1.0",
+  "x-pydantic-mode": "serialization"
+}
