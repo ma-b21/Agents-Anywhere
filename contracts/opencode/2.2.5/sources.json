@@ -136,6 +136,18 @@
     {
       "path": "packages/core/src/plugin/host.ts",
       "blob": "56a6a027f634b6ccf46e3fee696b3704575367e7"
+    },
+    {
+      "path": "packages/core/src/session/runner/llm.ts",
+      "blob": "8ec498e1d7854a924a4c81c8ca48399f6b9f036f"
+    },
+    {
+      "path": "packages/server/src/event-feed.ts",
+      "blob": "19cf5f014c1f54e04fa76764323bd5f27083b1e6"
+    },
+    {
+      "path": "packages/server/src/handlers/event.ts",
+      "blob": "491cb53cf58c481542fa8d9fedfa3019903221f8"
     }
   ]
 }

@@ -1322,6 +1322,62 @@ continue. Long-stream tests preserve sealed cache attempts without extra native
 reads/ACKs or retained payloads; a durable end still withdraws that session's
 authority and recovers, without revoking another session's sealed proof.
 
+## Bounded provisional candidates (not wired to the runtime)
+
+`LiveCandidateStore` is a pure, synchronous store for caller-supplied ordered,
+exactly-once step/part start, text/reasoning delta and end facts. It does not parse
+SSE, authorize fresh native messages, verify source/epoch/layout, allocate slots,
+read REST/KV, publish or spawn tasks. Its original-object step handle fences only
+this store's current entry; it is not a clean proof or publication capability.
+Snapshots are immutable `StepCandidate`/`PartCandidate` values, always explicitly
+provisional, never `MessageProjection`/`RuntimeTimelineItem`. Their tuple order
+is not a timeline order. An ended candidate is still not durable authority.
+
+Starts require contiguous zero-based ordinals separately for text and reasoning.
+No start, repeated start/end, skipped ordinal, post-end delta, malformed body or
+overflow retires the entire target handle and frees its retained bodies. Ends
+replace the whole value, including shorter, non-prefix or empty strings. Empty
+deltas create neither chunks nor versions; an empty/unchanged end still changes
+the key's state/version. A repeated step start retires the old entry and refuses
+automatic replacement; a subsequent explicit admission needs the caller's own
+revalidation. A stale/copied/foreign handle cannot change or release a successor.
+
+Hard ceilings: four sessions, one step per session, 64 keys per step, 4096 chunks
+and 64 KiB UTF-8 body per key, 8192 chunks/256 KiB per session, 32768 chunks/1 MiB
+globally. A nonempty end replaces its prior chunks with one; an empty end retains
+none. These are body/object-count budgets, not a claimed RSS ceiling. A fifth
+session is refused without evicting existing entries. There are no unbounded
+invalid-ID, tombstone, snapshot, in-flight or ACK registries. Snapshots belong to
+consumers, which must separately bound their retention. Explicit release/reset
+fences old handles; no suffix can revive a retired handle.
+
+Pinned runner evidence (`runner/llm.ts`, `runner/step.ts`, publisher) narrows the
+ordinal issue: normal retries reuse an assistant ID only before outputStarted,
+all part-creation paths set that flag before awaiting publication, and a
+continuation after output gets a fresh ID. Under a separately proven normal
+fresh/empty-retry admission, native ordinal n can identify the n-th part of its
+type. This does not hold for arbitrary repeated starts/imports/API/plugin
+rewrites, and does not establish content freshness. REST may already contain an
+end while SSE is still delivering earlier deltas, and a text end can legally be
+empty. Neither prefix comparison nor an observed start proves a live body newer
+than REST. Explicit provisional previews need their own reviewed protocol and
+must not alter the canonical body. Overwriting/appending to canonical history
+still requires a common watermark or equivalent relative-freshness proof;
+approving a preview protocol is not that proof. A missing start/retired handle
+cannot be revived by an end; future wiring must revalidate and readmit it.
+
+The native SSE feed explicitly fails subscribers on its dropping-queue overflow
+or serialization failure; it does not silently continue after those losses.
+There is no cross-connection replay or shared REST/SSE watermark. Future wiring
+must clear candidate generations on disconnect/overflow, source/owner eviction,
+rewrite or ambiguous binding, with an explicit narrow policy for durable facts.
+It must independently verify fresh admission against a complete baseline, use
+the same original subscription, retain bounded ACKed templates, require sealed
+owner/layout authority for direct publishing and use existing-only ledger writes.
+Full and live publishing need one lock-time join and captured-version ACKs, not
+per-delta tasks or latest-version equality that starves slow ACKs. None of this
+wiring is delivered by the pure store. Native probes remain a separate gate.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete
