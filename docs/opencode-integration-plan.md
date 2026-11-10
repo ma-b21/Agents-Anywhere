@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed。P1b-2 typedForm契约已通过测试/独立复核；P1b-3可靠notice尚未完成，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2。P1b-3可靠notice已完成实现/回归与独立收尾审阅，见13.10；P1收尾审计发现Agent选择准入、目录响应绑定与管理统计等需补齐，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -379,12 +379,12 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 ### P1：可选协议扩展与 Server 接线
 
 - [x] P1a独立交付：可选catalog.agent、Agent上下文RPC/实例绑定、Server鉴权目录转发、model上下文兼容扩展、schema及Windows/Web生成类型；已通过阶段测试和子代理审阅，见13.7。本项不代表下列P1整体任务完成。
-- [ ] P1b后续交付：独立typedForm、全OpenCode写入口的请求特性门禁、可靠notice ACK/settled规则及相应回归；可按独立可测单元细分提交，不能缺任一项就进入P2。
+- [x] P1b交付：独立typedForm、全OpenCode写入口的请求特性门禁、可靠notice ACK/settled规则及相应回归；P1b-1至P1b-3均通过，不代表其余P1收尾项完成。
   - [x] P1b-1：冻结并实现Server的X-AA-Client-Features请求门禁，覆盖创建/发送/steer/停止/接管/选择/命令/交互全部入口；测试真实绑定、防伪造、旧Codex路径与CORS，独立复核通过，见13.8。三端尚未完整适配前不提前声明支持。
   - [x] P1b-2：定义独立typedForm v1受限契约和有类型值/条件验证，补共享fixture与旧inputRequest兼容；同源Connector模块/schema/TS生成、测试和独立复核通过，见13.9。具体OpenCode原生投影仍在P4b。
-  - [ ] P1b-3：实现可靠notice ingest及有序settled防重开规则，测试部分ACK/rejected/ACK丢失/重试；不改变旧Codex普通通知通道。
+  - [x] P1b-3：实现独立可靠notice delivery及有序settled防重开规则，测试部分ACK/rejected/ACK丢失/重试；不改变旧Codex普通通知通道，见13.10。
 - [ ] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧消费者、全部写入口和CORS测试。
-- [ ] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。
+- [x] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。live lease与跨lease原生校准边界见13.10和notice-delivery文档。
 - [ ] 加Server Agent目录API/鉴权/按请求scope、接管权属/取消语义、原生交互转发；核验ID白名单、旧catalog不串用、管理统计。
 - [ ] 跑协议/Server测试及Codex相关回归；若需要DB迁移另行审阅，不捎带变更旧数据语义。
 - 完成条件：旧Codex数据/客户端行为不变；未知新能力明确禁用；生成类型检查通过。
@@ -490,7 +490,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
-| P1 | P1a、P1b-1已提交；P1b-2测试/独立复核通过，P1b-3待完成 | Agent/context目录、写入口门禁、独立typedForm契约及生成类型完成，见13.7–13.9。三端尚未增加UI。P1a扩大回归的7个Windows基线失败已在HEAD归档复现；完整P1尚未完成 |
+| P1 | P1a、P1b-1、P1b-2已提交；P1b-3测试/独立复核通过，P1收尾待完成 | Agent/context目录、写入口门禁、typedForm与可靠notice完成，见13.7–13.10。收尾缺口见13.10；三端尚未增加UI。P1a扩大回归的7个Windows基线失败已在HEAD归档复现；完整P1尚未完成 |
 | P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -577,3 +577,13 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 前端/维护：Windows/Web分别16/17项旧inputRequest解析器、notice阻塞和状态回归通过；协议generate/check及TypeScript --noEmit均通过。旧解析器对共享typedForm fixture返回null，只证明不误认旧问答，非完整旧UI验收。新增匹配相关路径的typed-form-contract CI，检查生成Python/双模块/协议新鲜度，固定实际Pydantic生成基线2.14.1；已核对最小依赖（含conftest所需httpx），未推送故无hosted CI结果，不把本地通过当CI通过。
 - 审阅/检查：review_opencode_p1b_gate预审及实现/收尾审阅通过，无剩余阻断；独立Server211、Connector77通过。新增Python及生成模块Ruff、限定diff检查通过。不含主力环境变更、原生/模型调用、Android构建、完整wheel/安装包或部署/推送；用户原Markdown/文件面板/.gitignore改动保留。
 - 下一步：P1b-3先冻结可靠notice的真实ACK边界。现有Server notice是RuntimeLive非持久事实，broker也是临时通道；不能把新的ingest ACK写成“已落库”。须设计apply/publish确认、Connector有序checkpoint/settled恢复、部分rejected与迟到open防重开，再测试/审阅/独立提交，完成完整P1后才能进入P2。
+
+### 13.10 P1b-3完成记录（2026-11-10）
+
+- 用户要求持续按计划推进，不再每个交付单元停下等待“继续”；仍按实现→测试→子代理审阅/修正→文档→独立提交，D4真实测试及部署/推送权限不扩大。
+- 设计冻结：独立Connector可靠notice v1 HTTP/Host通道，严格逐项匹配ACK；Server是受序发布确认而非通知落库/客户端送达。随机live lease、同lease revision/digest/settled guard；缺失/过期/Redis run_id变化先拒绝旧data，新lease必须原生完整校准。Redis document+lock双WATCH、guard+PUBLISH同EXEC；本地单进程保留失败发布的watermark供同revision重播。详见runtime-protocol/notice-delivery.md。
+- 有界恢复：Server lease TTL/每会话身份上限与本地scope上限；Connector一个原子KV文档保存最新意图，ACK精确CAS确认，持久settled身份与revision跨lease保留。原生pending校准失败不得drain，空baseline也必须携带scope/lease并由后续客户端整体替换。身份满时显式降级，不自动换namespace或无界重试；不承诺任意KV丢失后永久防重开。
+- 最终测试：Server新增45项通过；与门禁/目录/typedForm/协议/配置/实例/能力/ingress/Redis基础及共享状态共13模块455项通过。含真实HTTP鉴权/真实timeline fence、模拟双worker、Redis恢复旧doc新epoch、预检/WATCH/EXEC间失效、同WATCH连接读取run_id、锁丢失、Redis失败、partial ACK与旧OpenCode旁路拒绝。Connector新78项；主代理合跑notice/旧ingest/Host/实例/协议/Codex通知/控制/参数/目录9模块173通过，Codex runtime创建/start_turn/steer/interrupt/failed选择集33通过、139未选择。实现者另跑含storage/server_rpc的9模块146通过（组合不同，不相加冒充独立总数）。均为离线/fake，不是原生OpenCode E2E。
+- 审阅修正：review_opencode_p1b_gate发现并复核修正Redis AOF恢复epoch与WATCH前竞态、真实session绑定校验前进入有副作用fence、旧OpenCode旁路、跨lease压缩丢revision/settled、磁盘失败未fail-closed和superseded误确认；Host新方法keyword-only与既有接口测试冲突已修。最终文件级复核通过，无剩余阻断；独立Connector173、CI对应Server四模块80通过，新Server模块Ruff通过。已知旧Host显式return None的Ruff RET501不捎改。
+- 维护与范围：Server新模块在server工作目录下Ruff通过，Connector新模块和限定diff检查通过；生成独立Connector wire schemas/共享Unicode packet并检查新鲜度。新增notice-delivery CI分别装配明确workspace环境，固定Server Pydantic2.14.1以检查精确schema；未推送、未运行hosted CI，不将其配置当已通过。未改Codex普通通知/宽松ingest队列，不含主力环境、真实服务/模型、Android/Windows/Web UI、打包、部署或推送；用户原文件修改保留。
+- P1收尾只读审计：Agent selection缺catalog.agent准入；新context model响应未校验实际runtime/instance；管理统计仍固定三运行时；OpenCode接管通知与旧卡片降级验收需明确P1/P3边界。可靠notice过审提交后逐项收尾，不把Provider/原生交互未实现算已交付。

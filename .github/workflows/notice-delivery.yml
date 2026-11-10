@@ -1,0 +1,68 @@
+name: Notice delivery contract
+
+on:
+  pull_request:
+    paths:
+      - server/**
+      - connector/**
+      - contracts/notice-delivery/**
+      - .github/workflows/notice-delivery.yml
+  push:
+    branches: [main, v2]
+    paths:
+      - server/**
+      - connector/**
+      - contracts/notice-delivery/**
+      - .github/workflows/notice-delivery.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notice-delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        project: [server, connector]
+    env:
+      # Never inherit a user's deployed Connector environment.
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.ci/notice-${{ matrix.project }}
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      AGENT_SERVER_DB_URL: ""
+      AGENT_SERVER_REDIS_URL: ""
+      AGENT_CONNECTOR_DATA_DIR: ${{ github.workspace }}/.ci/notice-data
+      AGENT_CONNECTOR_ATTACHMENTS_ROOT: ${{ github.workspace }}/.ci/notice-attachments
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: 0.12.3
+          python-version: "3.13"
+      - name: Install isolated test dependencies
+        run: uv sync --group dev
+      - name: Pin byte-exact schema generator
+        if: matrix.project == 'server'
+        run: uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" "pydantic==2.14.1"
+      - name: Server wire freshness and ordered-delivery tests
+        if: matrix.project == 'server'
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -m scripts.export_notice_delivery_schemas --check
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest tests/test_notice_delivery.py tests/test_connector_ingress_dispatch.py tests/test_redis_infrastructure.py tests/test_runtime_state_sharing.py -q -p no:cacheprovider
+      - name: Connector strict ACK, outbox and compatibility tests
+        if: matrix.project == 'connector'
+        run: >-
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest
+          tests/test_notice_delivery.py tests/test_ingest_recovery.py
+          tests/test_connector_runtime_host.py tests/test_runtime_instance_binding.py
+          tests/test_runtime_protocol.py tests/test_codex_notices.py
+          tests/test_runtime_control_v2.py tests/test_runtime_rpc_params.py
+          tests/test_agent_catalog.py -q -p no:cacheprovider

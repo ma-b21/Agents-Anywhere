@@ -32,6 +32,7 @@ from connector.server.dispatch import (
 )
 from connector.server.errors import ConnectorNetworkError
 from connector.server.ingest import ConnectorIngestClient
+from connector.server.notice_delivery import ConnectorNoticeDeliveryClient
 from connector.server.notification_coalescer import (
     TimelineItemNotificationCoalescer,
 )
@@ -82,6 +83,7 @@ class BackendRpcClient:
             attachment_downloader=self.download_attachment,
             sync_state_store=self.sync_state_store,
             ingest_notifications=self.ingest_notifications,
+            notice_delivery=self.deliver_notice_items,
             defer_payload_projection=True,
         )
         if agent_runtime_providers is None:
@@ -109,6 +111,12 @@ class BackendRpcClient:
             http_client_factory=lambda timeout: self._new_http_client(timeout=timeout),
         )
         self._ingest = ConnectorIngestClient(
+            server_url=config.server_url,
+            access_token_provider=self._auth.ensure_access_token,
+            http_client_getter=self._get_http_client,
+            http_client_factory=lambda timeout: self._new_http_client(timeout=timeout),
+        )
+        self._notice_delivery = ConnectorNoticeDeliveryClient(
             server_url=config.server_url,
             access_token_provider=self._auth.ensure_access_token,
             http_client_getter=self._get_http_client,
@@ -436,6 +444,9 @@ class BackendRpcClient:
 
     async def ingest_notifications(self, notifications: list[dict[str, Any]]) -> None:
         await self._ingest.ingest_notifications(notifications)
+
+    async def deliver_notice_items(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return await self._notice_delivery.deliver(items)
 
     async def download_attachment(
         self, session_id: str, file_id: str

@@ -201,6 +201,18 @@ class RuntimeInstanceHost(RuntimeHostClient):
         self._validate_native_runtime(runtime)
         await self.base.publish_runtime_notifications(runtime, notifications, runtime_id=self.instance.runtime_id)
 
+    async def publish_notice_delivery(
+        self, runtime: str, items: list[dict[str, Any]],
+        runtime_id: str | None = None, source_namespace: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self._validate_native_runtime(runtime)
+        if self.instance.runtime_type != "opencode":
+            raise ValueError("Reliable notice delivery is OpenCode-only")
+        return await self.base.publish_notice_delivery(
+            "opencode", items, runtime_id=self.instance.runtime_id,
+            source_namespace=self.session_namespace,
+        )
+
     async def session_meta_upsert(
         self,
         session_id: str,

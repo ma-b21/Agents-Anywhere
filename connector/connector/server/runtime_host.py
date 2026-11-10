@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import time
 import asyncio
 import copy
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -18,6 +18,10 @@ from connector.runtime_protocol import (
     SessionSourceObservation,
 )
 from connector.runtime_protocol.host import RuntimeHostClient
+from connector.runtime_protocol.notice_delivery import (
+    delivery_request,
+    validate_delivery_response,
+)
 from connector.server.runtime_rpc_payloads import (
     DeferredServerPayload,
     capability_set_payload,
@@ -27,8 +31,12 @@ from connector.server.runtime_rpc_payloads import (
     session_notice_payload,
     session_source_observation_payload,
 )
-from connector.server.sync_state import JsonSyncStateStore, RuntimeSyncState, SyncStateStore
 from connector.server.runtime_storage import RuntimeStorageManager
+from connector.server.sync_state import (
+    JsonSyncStateStore,
+    RuntimeSyncState,
+    SyncStateStore,
+)
 
 BackendNotifier = Callable[[str, dict[str, Any]], Awaitable[None]]
 AttachmentDownloader = Callable[[str, str], Awaitable[tuple[bytes, str, str]]]
@@ -46,6 +54,7 @@ class ConnectorRuntimeHost(RuntimeHostClient):
         ingest_notifications: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
         *,
         defer_payload_projection: bool = False,
+        notice_delivery: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None,
     ) -> None:
         self._connector_id = connector_id
         self._notifier = notifier
@@ -53,6 +62,7 @@ class ConnectorRuntimeHost(RuntimeHostClient):
         self._sync_state_store = sync_state_store
         self._memory_sync_state: dict[str, Mapping[str, Any]] = {}
         self._ingest_notifications = ingest_notifications
+        self._notice_delivery = notice_delivery
         self._defer_payload_projection = defer_payload_projection
         self._runtime_storage = RuntimeStorageManager(sync_state_store) if isinstance(sync_state_store, JsonSyncStateStore) else None
         self._runtime_kv = None
@@ -88,6 +98,34 @@ class ConnectorRuntimeHost(RuntimeHostClient):
             params = {**notice["params"], "runtime": runtime, "runtimeId": runtime_id or runtime}
             bound.append({"method": notice["method"], "params": server_payload_without_turn_data(params)})
         await self._ingest_notifications(bound)
+
+    async def publish_notice_delivery(
+        self, runtime: str, items: list[dict[str, Any]],
+        runtime_id: str | None = None, source_namespace: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if runtime != "opencode":
+            raise ValueError("Reliable notice delivery is OpenCode-only")
+        if self._notice_delivery is None:
+            raise RuntimeError("Reliable notice delivery is unavailable")
+        bound = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise TypeError("Invalid notice delivery item")
+            value = {**item, "runtime": "opencode", "runtimeId": runtime_id or runtime,
+                     "sourceNamespace": source_namespace or self.session_namespace}
+            if isinstance(value.get("notice"), dict):
+                source = value["notice"].get("source")
+                if not isinstance(source, dict):
+                    raise TypeError("Invalid notice source")
+                value["notice"] = {**value["notice"], "source": {
+                    **source, "runtime": "opencode", "runtimeId": runtime_id or runtime,
+                }}
+            bound.append(server_payload_without_turn_data(value))
+        delivery_request(bound)
+        results = await self._notice_delivery(bound)
+        # Structural/custom callback implementations get the same strict receipt
+        # boundary as HTTP; no caller can checkpoint a partially valid response.
+        return validate_delivery_response({"deliveryVersion": 1, "results": results}, bound)
 
     @property
     def connector_id(self) -> str:

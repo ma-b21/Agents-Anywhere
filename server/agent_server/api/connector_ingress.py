@@ -7,7 +7,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any
 
 from anyio import CancelScope
 from fastapi import (
@@ -32,6 +32,10 @@ from agent_server.core.models import (
     ConnectorAuthResponse,
     ConnectorIngestRequest,
     ConnectorIngestResponse,
+)
+from agent_server.core.notice_delivery import (
+    NoticeDeliveryRequest,
+    NoticeDeliveryResponse,
 )
 from agent_server.deps import (
     get_attachment_service,
@@ -444,6 +448,19 @@ async def connector_ingest(
                 status_code=400,
                 detail={"code": exc.code, "message": exc.message},
             ) from exc
+
+
+@router.post("/connector/notice-delivery", response_model=NoticeDeliveryResponse, response_model_exclude_none=True)
+async def connector_notice_delivery(
+    payload: NoticeDeliveryRequest,
+    request: Request,
+    db: Annotated[Store, Depends(get_store)],
+    authorization: str = Header(..., alias="Authorization"),
+) -> NoticeDeliveryResponse:
+    connector_id = _access_token_connector_id(authorization)
+    async with db.connector_lifecycle(connector_id):
+        await _require_active_connector(authorization, db)
+        return await request.app.state.notice_delivery.deliver(db, connector_id, payload)
 
 
 @router.get("/connector/sessions/{session_id}/attachments/{file_id}/content")

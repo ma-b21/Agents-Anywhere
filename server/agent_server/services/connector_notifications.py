@@ -953,6 +953,11 @@ class InteractionNotificationHandler:
             connector_id=connector_id,
         ):
             return IngestEffect()
+        if runtime == "opencode":
+            raise NotificationValidationError(
+                "notice_delivery_required",
+                "OpenCode notices must use the versioned notice-delivery endpoint",
+            )
         return IngestEffect(
             session_id=notice.sessionId,
             notices=[notice],

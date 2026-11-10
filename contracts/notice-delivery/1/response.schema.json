@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "NoticeDeliveryResult": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "deliveryId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Deliveryid",
+          "type": "string"
+        },
+        "index": {
+          "maximum": 63,
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "leaseId": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leaseid"
+        },
+        "outcome": {
+          "enum": [
+            "admitted",
+            "published",
+            "duplicate",
+            "superseded",
+            "rejected"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "requestDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Requestdigest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "deliveryId",
+        "requestDigest",
+        "outcome"
+      ],
+      "title": "NoticeDeliveryResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "deliveryVersion": {
+      "const": 1,
+      "default": 1,
+      "title": "Deliveryversion",
+      "type": "integer"
+    },
+    "results": {
+      "items": {
+        "$ref": "#/$defs/NoticeDeliveryResult"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Results",
+      "type": "array"
+    }
+  },
+  "required": [
+    "results"
+  ],
+  "title": "NoticeDeliveryResponse",
+  "type": "object"
+}

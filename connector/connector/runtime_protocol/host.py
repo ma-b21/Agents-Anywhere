@@ -3,8 +3,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import Any
-from connector.core.json_kv import JsonKeyValueStore
 
+from connector.core.json_kv import JsonKeyValueStore
 from connector.runtime_protocol.models import (
     RuntimeAttachmentContent,
     RuntimeCapabilitySet,
@@ -33,6 +33,13 @@ class RuntimeHostClient(ABC):
     ) -> None:
         """Await the existing Connector ingest path, without the fallback queue."""
         raise NotImplementedError("Synchronous notification ingestion is unavailable")
+
+    async def publish_notice_delivery(
+        self, runtime: str, items: list[dict[str, Any]],
+        runtime_id: str | None = None, source_namespace: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Independent acknowledged OpenCode-only channel; never legacy ingest."""
+        raise NotImplementedError("Reliable notice delivery is unavailable")
 
     @property
     @abstractmethod

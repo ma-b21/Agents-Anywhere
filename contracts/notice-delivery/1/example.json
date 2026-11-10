@@ -1,0 +1,41 @@
+{
+  "request": {
+    "deliveryVersion": 1,
+    "items": [
+      {
+        "deliveryId": "example-upsert-7",
+        "leaseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "notice": {
+          "actions": [],
+          "noticeId": "form_example",
+          "responseRequired": false,
+          "revision": 7,
+          "sessionId": "session_example",
+          "source": {
+            "runtime": "opencode"
+          },
+          "status": "resolved",
+          "title": "选择 Choose",
+          "type": "interaction"
+        },
+        "operation": "upsert",
+        "runtime": "opencode",
+        "runtimeId": "rti_example",
+        "sessionId": "session_example",
+        "sourceNamespace": "connector:opencode:source"
+      }
+    ]
+  },
+  "response": {
+    "deliveryVersion": 1,
+    "results": [
+      {
+        "deliveryId": "example-upsert-7",
+        "index": 0,
+        "leaseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "outcome": "published",
+        "requestDigest": "ad651f28c0436a0dc60a647481d68bd59daa9eeeebf8eec42ca91db5b1dc717d"
+      }
+    ]
+  }
+}

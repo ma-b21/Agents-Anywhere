@@ -64,6 +64,7 @@ from agent_server.services.device_runtimes import DeviceRuntimeService
 from agent_server.services.effective_capabilities import (
     publish_connector_session_capabilities,
 )
+from agent_server.services.notice_delivery import NoticeDeliveryService
 from agent_server.services.session_runtime_state_cache import SessionRuntimeStateCache
 from agent_server.services.setup_tokens import SetupTokenService
 from agent_server.services.shell_tasks import ShellTaskManager
@@ -243,6 +244,7 @@ def create_app(
         event_queue_items=int(os.getenv("AGENT_SERVER_EVENT_QUEUE_ITEMS", "32")),
         event_queue_bytes=int(os.getenv("AGENT_SERVER_EVENT_QUEUE_BYTES", str(32 * 1024 * 1024))),
     )
+    app.state.notice_delivery = NoticeDeliveryService(app.state.redis, app.state.timeline_broker)
     app.state.timeline_write_buffer = TimelineWriteBuffer(
         app.state.store,
         app.state.timeline_broker,

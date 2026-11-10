@@ -156,13 +156,15 @@ class RedisCoordinator:
             return
         await asyncio.wait_for(self._client.ping(), timeout=timeout_seconds)
 
-    async def server_epoch(self) -> str:
+    async def server_epoch(self, *, client: Any | None = None) -> str:
         """Return the Redis process identity used to detect stale AOF recovery."""
 
         if self._client is None:
             return "local"
         try:
-            info = await self._client.info(section="server")
+            # A watched pipeline supplies its pinned connection, making this
+            # observation part of the same connection-bound CAS boundary.
+            info = await (client if client is not None else self._client).info(section="server")
         except ResponseError:
             if type(self._client).__module__.startswith("fakeredis"):
                 return f"fakeredis:{id(self._client)}"

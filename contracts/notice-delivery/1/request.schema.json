@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "NoticeDeliveryItem": {
+      "additionalProperties": false,
+      "properties": {
+        "deliveryId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Deliveryid",
+          "type": "string"
+        },
+        "leaseId": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leaseid"
+        },
+        "notice": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notice"
+        },
+        "operation": {
+          "enum": [
+            "admit",
+            "reset",
+            "upsert"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "runtime": {
+          "const": "opencode",
+          "title": "Runtime",
+          "type": "string"
+        },
+        "runtimeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Runtimeid",
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "sourceNamespace": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sourcenamespace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "deliveryId",
+        "operation",
+        "runtime",
+        "runtimeId",
+        "sessionId",
+        "sourceNamespace"
+      ],
+      "title": "NoticeDeliveryItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "deliveryVersion": {
+      "const": 1,
+      "title": "Deliveryversion",
+      "type": "integer"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/NoticeDeliveryItem"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "required": [
+    "deliveryVersion",
+    "items"
+  ],
+  "title": "NoticeDeliveryRequest",
+  "type": "object"
+}
