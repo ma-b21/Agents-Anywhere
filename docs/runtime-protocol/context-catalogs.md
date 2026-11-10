@@ -44,14 +44,25 @@ revision, optional context, and agents. Each Agent has `id`, `displayName`,
 `selectionId`, optional description, and metadata containing enabled/disabled
 state. Duplicate IDs or selection IDs are invalid. The Server rejects an Agent
 catalog whose runtime/instance differs from the authorized request binding.
+The same binding validation applies to OpenCode model catalogs and model
+requests with an explicit `cwd`. Scope failures return HTTP 502 with code
+`invalid_runtime_catalog_scope`, not an empty or fallback catalog.
 The generated JSON Schema checks the wire structure; uniqueness of `id` and
 `selectionId` is an additional Server model/business validation, not a promise
 that a schema-only consumer enforces those cross-item rules.
 
 Public context is `{ "cwd": "D:/project", "sessionId": "aa_session" }`;
 either member can be null. The native session ID is not copied into this echo.
-Context describes the resolved catalog scope; revision describes that scope's
-content, **not response ordering**. Clients must separately track local request
+When a request supplies `cwd` or a stored session binding, context is mandatory:
+`sessionId` must exactly echo the authorized AA session ID (null for a
+Connector-level request), and a supplied `cwd` must echo that exact request
+string. Resolve the actual native session location before querying; a stale
+or mismatched supplied location must not silently query a different project.
+Cache keys may canonicalize paths internally, but the public echo preserves
+request spelling so clients and the Server can fence cross-project replies.
+Without a requested context, a response may omit context, but must not claim
+another session ID. Revision describes that scope's content,
+**not response ordering**. Clients must separately track local request
 generations and reject stale/context-mismatched responses. Query/limit and
 configuration generation must also be considered by any runtime cache.
 
@@ -62,10 +73,18 @@ OpenCode bounded cache, TTL, invalidation, and resolved-context implementation.
 `AgentRuntime.list_model_catalog(query, limit)` remains unchanged. Its new
 `list_model_catalog_for_context(context, query, limit, refresh)` defaults to the
 legacy method, so old Providers do not receive new keywords. A legacy/global
-model response omits context, even for a contextual request; clients must not
-treat that fallback as a proven project-scoped catalog. The new
+model response may omit context. The old no-context non-OpenCode model API
+paths retain that behavior (including legacy responses without `runtimeId`).
+An explicit Connector-level `cwd` request is a strict new path: a legacy
+Provider fallback that cannot prove the context is rejected, not presented as
+a project-scoped result. Session-level OpenCode model requests and every new
+Agent catalog request also enforce runtime/instance and context binding.
+Legacy non-OpenCode session model paths remain compatible. The new
 `list_agent_catalog` defaults to unsupported. Existing Codex inputRequest,
-permission and model semantics are not changed.
+permission and no-context model semantics are not changed. Updating the
+`agent` selection requires the instance's effective `catalog.agent` capability
+to be supported, available and allowed, before runtime activation or selection
+RPC; unrelated legacy model/permission selections gain no Agent requirement.
 
 Canonical JSON Schemas are generated from Server models, and Windows/Web
 types from those Schemas. Old model fixtures must still round-trip without

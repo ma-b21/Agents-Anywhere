@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2。P1b-3可靠notice已完成实现/回归与独立收尾审阅，见13.10；P1收尾审计发现Agent选择准入、目录响应绑定与管理统计等需补齐，不能据此称完整P1或OpenCode已可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c收尾测试/审阅通过，P1协议与Server阶段完成。接下来P2只读Connector，尚未实现OpenCode Provider或宣称可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -229,7 +229,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 新协议采取可选能力/独立目录/独立组件，不改变既有 model、permission、Codex v1 notice 的语义；两份现有 contracts 的扩展字段、枚举和 unknown-field 行为必须用旧 fixture/旧解析器验证。
 - 采用明确的按请求门禁，不依赖不存在的UI握手：拟新增非秘密HTTP头X-AA-Client-Features，已完整适配客户端声明opencode-ui-v1。Server先正常鉴权、解析真实会话/Connector/runtimeId绑定，再判断OpenCode写请求；缺标识返回409及稳定错误码client_upgrade_required，包含升级/原生处理提示。不能相信请求自报runtime字符串绕过检查，该声明也不是权限或认证凭据。
 - 门禁覆盖创建/创建即发送/分离创建后启动、send、steer、interrupt、takeover、selection、command、interaction respond全部入口。三端统一API客户端加头，Web CORS允许该头；不改token刷新或Codex旧入口逻辑。读取不要求声明，不以某个账号曾用过新版就放开该账号所有旧客户端。
-- 未识别typedForm时旧客户端可能仍显示通用action并发空input，因此不仅隐藏按钮：Server写门禁必须拦截。notice保留旧端已验证可显示的通用阻塞标题/正文“需升级或在原生处理”，原生pending事实不丢；不能把普通文本提示宣称为交互支持。P1用旧解析器/旧卡片实测，并冻结头格式/大小限制及错误契约，P2前完成。
+- 未识别typedForm时旧客户端可能仍显示通用action并发空input，因此不仅隐藏按钮：Server写门禁必须拦截。notice须保留通用阻塞标题/正文“需升级或在原生处理”，原生pending事实不丢；不能把普通文本提示宣称为交互支持。P1验证旧解析器不误认、真实Server阻断旧端空input，并冻结头格式/大小限制及错误契约；完整三端旧卡片显示/交互留P5–P7验收，不用parser测试代替UI实测。
 - 生成 TS 类型通过现有 generate/check 流程，不直接编辑 generated；Android DTO 同步。若必须数据库迁移，先补 migration/回滚和旧版本读取测试，不能默认为“肯定不需要”。
 
 ### 7.4 三端用户操作与行为
@@ -383,10 +383,11 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
   - [x] P1b-1：冻结并实现Server的X-AA-Client-Features请求门禁，覆盖创建/发送/steer/停止/接管/选择/命令/交互全部入口；测试真实绑定、防伪造、旧Codex路径与CORS，独立复核通过，见13.8。三端尚未完整适配前不提前声明支持。
   - [x] P1b-2：定义独立typedForm v1受限契约和有类型值/条件验证，补共享fixture与旧inputRequest兼容；同源Connector模块/schema/TS生成、测试和独立复核通过，见13.9。具体OpenCode原生投影仍在P4b。
   - [x] P1b-3：实现独立可靠notice delivery及有序settled防重开规则，测试部分ACK/rejected/ACK丢失/重试；不改变旧Codex普通通知通道，见13.10。
-- [ ] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧消费者、全部写入口和CORS测试。
+- [x] 定义Agent上下文目录/selection、typedForm、X-AA-Client-Features门禁/错误格式；补旧解析器兼容、全部写入口和CORS测试。真实卡片验收边界见13.11。
 - [x] 定义notice可靠ingest及迟到open/settled tombstone有序规则；冻结新增wire字段，证明部分ACK/rejected行为，不改变旧Codex普通通知路径。live lease与跨lease原生校准边界见13.10和notice-delivery文档。
-- [ ] 加Server Agent目录API/鉴权/按请求scope、接管权属/取消语义、原生交互转发；核验ID白名单、旧catalog不串用、管理统计。
-- [ ] 跑协议/Server测试及Codex相关回归；若需要DB迁移另行审阅，不捎带变更旧数据语义。
+- [x] 加Server Agent目录API/鉴权/按请求scope；核验接管权属/取消及既有interaction RPC转发契约、ID白名单、旧catalog不串用、管理统计。原生OpenCode接管执行/交互映射仍分别P3/P4，不伪称已有Provider enforcement。
+- [x] P1c收尾：Agent selection能力准入、新context/OpenCode model响应绑定验证、管理统计实际runtime维度及快照重算；冻结OpenCode接管RPC/旧端降级安全边界，真实Provider接管与三端UI验收仍分别在P3/P5–P7。
+- [x] 跑协议/Server测试及Codex相关回归；不需DB迁移，不捎带变更旧数据语义。Windows旧附件路径断言失败与P1a已复现基线一致，见13.11。
 - 完成条件：旧Codex数据/客户端行为不变；未知新能力明确禁用；生成类型检查通过。
 - 建议提交：协议与Server（必要时拆协议测试与Server实现两次，保持可构建）。
 
@@ -490,7 +491,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 独立子代理审阅与复核 | 已完成（计划层面） | 架构/实施与无上下文10题读者审阅；两者复核均同意交用户确认，未发现新增P0a阻断；最后措辞建议已补齐 |
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
-| P1 | P1a、P1b-1、P1b-2已提交；P1b-3测试/独立复核通过，P1收尾待完成 | Agent/context目录、写入口门禁、typedForm与可靠notice完成，见13.7–13.10。收尾缺口见13.10；三端尚未增加UI。P1a扩大回归的7个Windows基线失败已在HEAD归档复现；完整P1尚未完成 |
+| P1 | 协议与Server阶段完成，P1c测试/独立复核通过 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
 | P0b、P2–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -587,3 +588,16 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 审阅修正：review_opencode_p1b_gate发现并复核修正Redis AOF恢复epoch与WATCH前竞态、真实session绑定校验前进入有副作用fence、旧OpenCode旁路、跨lease压缩丢revision/settled、磁盘失败未fail-closed和superseded误确认；Host新方法keyword-only与既有接口测试冲突已修。最终文件级复核通过，无剩余阻断；独立Connector173、CI对应Server四模块80通过，新Server模块Ruff通过。已知旧Host显式return None的Ruff RET501不捎改。
 - 维护与范围：Server新模块在server工作目录下Ruff通过，Connector新模块和限定diff检查通过；生成独立Connector wire schemas/共享Unicode packet并检查新鲜度。新增notice-delivery CI分别装配明确workspace环境，固定Server Pydantic2.14.1以检查精确schema；未推送、未运行hosted CI，不将其配置当已通过。未改Codex普通通知/宽松ingest队列，不含主力环境、真实服务/模型、Android/Windows/Web UI、打包、部署或推送；用户原文件修改保留。
 - P1收尾只读审计：Agent selection缺catalog.agent准入；新context model响应未校验实际runtime/instance；管理统计仍固定三运行时；OpenCode接管通知与旧卡片降级验收需明确P1/P3边界。可靠notice过审提交后逐项收尾，不把Provider/原生交互未实现算已交付。
+
+### 13.11 P1c完成记录（2026-11-10）
+
+- 先补SessionRunService对agent→catalog.agent的supported/available/allowed准入，拒绝时不启动Runtime/不发selection RPC；旧Codex未选agent路径不新增要求。
+- 对OpenCode和新context model目录响应验证实际runtime/runtimeId及已请求的cwd/session context；旧无context Codex响应缺runtimeId继续兼容。以错类型/错实例/错context/缺字段负例验证，不靠fake简单回显。
+- 管理统计按实际runtime维度聚合，OpenCode/未知值可见，保持旧三运行时零值与每设备/type去重，不引入per-user列/DB迁移；快照版本提升并测试重算。
+- 接管边界：P1冻结复用session.takeover.set、真实归属/feature头准入与取消不自动stop/清inbox；目前旧helper仅同步Codex。P3须实现OpenCode Provider持久授权、Server→Connector ACK/撤销拒写及重连恢复，写能力开放前测试；本阶段不虚构已有Connector enforcement。
+- 降级边界：旧端不能声明opencode-ui-v1，故即使把typedForm当普通卡片误发空input，也在真实Server入口409拒绝且不触及Provider。P1b覆盖全部写入口/CORS及旧解析器不误认；完整Android/Windows/Web旧卡片标题/正文/阻塞交互与空baseline竞态仍在P5–P7验收，不把parser返回null当完整UI验收。
+- 已完成上述三项实现。runtime-protocol/context-catalogs.md同步严格返回绑定：显式cwd、OpenCode模型和全部Agent新入口验证runtime/runtimeId/context；public context精确回显请求字符串，路径仅缓存内部规范化。旧无context非OpenCode模型路径继续兼容缺runtimeId响应。
+- 主代理扩大Server回归：14模块487项通过（目录/门禁/notice/typedForm/协议/配置/能力/实例/共享状态/Redis/新旧管理统计）；旧backend_mvp会话/接管/交互/命令/steer定向111通过、12跳过、120未选择。Connector目录/协议/实例/控制/参数/Codex通知及完整Codex runtime合跑251通过、1失败；失败是旧Windows附件路径反斜杠与POSIX断言不符，同P1a已在HEAD归档复现的基线，不改无关代码。
+- 独立审阅review_opencode_p1b_gate通过，无剩余阻断；独立目录+门禁135、管理统计9、旧目录/selection API11通过。审阅发现的上下文协议文档漂移已修正并复核；无cwd session/Connector额外边界建议留P4上下文实现测试。
+- 静态检查：新测试Ruff和限定diff检查通过；API/旧服务文件仍有HEAD已有的FastAPI B008、sessions I001/BLE001/UP041及dashboard FURB162告警，不宣称全文件零告警、不捎带清理。使用工作区解释器与独立临时测试数据，清空外部DB/Redis；主代理扩大合跑显式设置工作区TEMP/TMP，独立审阅部分模板数据库仍用系统私有临时目录，均非生产数据库。没有uv、主力环境修改、真实服务/模型、UI构建、部署或推送。
+- P1协议与Server收尾完成后继续P2只读Provider；OpenCode原生接管执行/三端UI和D4限制保持上述边界。

@@ -24,6 +24,7 @@ from agent_server.api.connector_runtimes import (
     parse_runtime_agent_catalog_response,
     parse_runtime_model_catalog_response,
     parse_runtime_permission_catalog_response,
+    validate_runtime_catalog_scope,
 )
 from agent_server.api.session_client_features import (
     require_create_and_start_client_features,
@@ -769,10 +770,13 @@ async def session_runtime_model_catalog(
         query=query,
         refresh=refresh,
     )
-    return ProtocolModelCatalogResponse(
-        catalog=parse_runtime_model_catalog_response(result),
-        serverTime=utc_now(),
-    )
+    catalog = parse_runtime_model_catalog_response(result)
+    if session.runtime == "opencode":
+        validate_runtime_catalog_scope(
+            catalog, runtime=session.runtime, runtime_id=_session_runtime_id(session),
+            cwd=session.cwd or None, session_id=session.id,
+        )
+    return ProtocolModelCatalogResponse(catalog=catalog, serverTime=utc_now())
 
 
 @router.get(
@@ -803,8 +807,10 @@ async def session_runtime_agent_catalog(
         query=query, refresh=refresh,
     )
     catalog = parse_runtime_agent_catalog_response(result)
-    if catalog.runtime != runtime.runtimeType or catalog.runtimeId != runtime.runtimeId:
-        raise HTTPException(status_code=502, detail={"code": "invalid_runtime_catalog_scope"})
+    validate_runtime_catalog_scope(
+        catalog, runtime=runtime.runtimeType, runtime_id=runtime.runtimeId,
+        cwd=session.cwd or None, session_id=session.id,
+    )
     return ProtocolAgentCatalogResponse(catalog=catalog, serverTime=utc_now())
 
 

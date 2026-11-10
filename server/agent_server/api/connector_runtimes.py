@@ -322,10 +322,12 @@ async def get_connector_runtime_model_catalog(
         )
     except DeviceRuntimeError as exc:
         _raise_device_runtime_error(exc)
-    return ProtocolModelCatalogResponse(
-        catalog=parse_runtime_model_catalog_response(result),
-        serverTime=utc_now(),
-    )
+    catalog = parse_runtime_model_catalog_response(result)
+    if runtime.runtimeType == "opencode" or cwd is not None:
+        validate_runtime_catalog_scope(
+            catalog, runtime=runtime.runtimeType, runtime_id=runtime.runtimeId, cwd=cwd,
+        )
+    return ProtocolModelCatalogResponse(catalog=catalog, serverTime=utc_now())
 
 
 @router.get(
@@ -353,8 +355,9 @@ async def get_connector_runtime_agent_catalog(
     except DeviceRuntimeError as exc:
         _raise_device_runtime_error(exc)
     catalog = parse_runtime_agent_catalog_response(result)
-    if catalog.runtime != runtime.runtimeType or catalog.runtimeId != runtime.runtimeId:
-        raise_invalid_runtime_response("invalid_runtime_catalog_scope")
+    validate_runtime_catalog_scope(
+        catalog, runtime=runtime.runtimeType, runtime_id=runtime.runtimeId, cwd=cwd,
+    )
     return ProtocolAgentCatalogResponse(catalog=catalog, serverTime=utc_now())
 
 
@@ -468,6 +471,34 @@ def parse_runtime_capability_response(result: Any) -> ProtocolCapabilitySet:
             status_code=502,
             detail={"code": "invalid_runtime_capabilities", "message": str(exc)},
         ) from exc
+
+
+def validate_runtime_catalog_scope(
+    catalog: ProtocolAgentCatalog | ProtocolModelCatalog,
+    *,
+    runtime: str,
+    runtime_id: str,
+    cwd: str | None = None,
+    session_id: str | None = None,
+) -> None:
+    """New contextual catalogs must echo request identity, not a cached scope.
+
+    Cache keys may normalize paths internally. The public context echoes the
+    authorized request strings so callers can fence late cross-project replies.
+    Legacy no-context model requests intentionally do not call this helper.
+    """
+    if catalog.runtime != runtime or getattr(catalog, "runtimeId", None) != runtime_id:
+        raise_invalid_runtime_response("invalid_runtime_catalog_scope")
+    context = catalog.context
+    if cwd is not None or session_id is not None:
+        if (
+            context is None
+            or context.sessionId != session_id
+            or (cwd is not None and context.cwd != cwd)
+        ):
+            raise_invalid_runtime_response("invalid_runtime_catalog_scope")
+    elif context is not None and context.sessionId is not None:
+        raise_invalid_runtime_response("invalid_runtime_catalog_scope")
 
 
 def parse_runtime_agent_catalog_response(result: Any) -> ProtocolAgentCatalog:

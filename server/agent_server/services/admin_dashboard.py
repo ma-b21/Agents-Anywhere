@@ -55,7 +55,7 @@ from agent_server.infra.repositories.store_support import _json_loads
 from agent_server.services.repository_ports import AdminDashboardRepository
 
 DASHBOARD_SETTINGS_KEY = "settings"
-DASHBOARD_SNAPSHOT_VERSION = 5
+DASHBOARD_SNAPSHOT_VERSION = 6
 SNAPSHOT_REFRESH_SECONDS = 300
 METRIC_KEYS = {
     "totalUsers": "users.total",
@@ -75,7 +75,9 @@ AGENT_LABELS = {
     "codex": "Codex",
     "claude": "Claude Code",
     "dsh": "DeepSeek Harness",
+    "opencode": "OpenCode",
 }
+LEGACY_AGENT_TYPES = ("codex", "claude", "dsh")
 DEVICE_LABELS = {
     "macos": "macOS",
     "windows": "Windows",
@@ -224,8 +226,8 @@ class AdminDashboardService:
             sessionHistogram=session_histogram,
             userSegments=user_segments,
             deviceBreakdown=_breakdown(latest_metrics, "devices.by_os", DEVICE_LABELS),
-            agentBreakdown=_breakdown(latest_metrics, "agents.installed", AGENT_LABELS),
-            sessionAgentBreakdown=_breakdown(latest_metrics, "sessions.by_agent", AGENT_LABELS),
+            agentBreakdown=_agent_breakdown(latest_metrics, "agents.installed"),
+            sessionAgentBreakdown=_agent_breakdown(latest_metrics, "sessions.by_agent"),
             settings=effective_settings.model_copy(update={"serverTime": utc_now()}),
             serverTime=utc_now(),
         )
@@ -318,7 +320,11 @@ class AdminDashboardService:
                     dimension_value=key,
                 )
             )
-        for key in ("codex", "claude", "dsh"):
+        agent_types = dict.fromkeys((
+            *LEGACY_AGENT_TYPES,
+            *sorted(device_snapshot.agent_counts.keys() | session_agent_counts.keys()),
+        ))
+        for key in agent_types:
             metrics.append(
                 _metric(
                     target_date,
@@ -543,10 +549,12 @@ class AdminDashboardService:
             item = by_user[connector.userId]
             item["devices"] += 1
             item[f"{os_key}_devices"] += 1
-            for agent in ("codex", "claude", "dsh"):
-                if agent in runtimes_by_connector.get(connector.id, set()):
+            for agent in runtimes_by_connector.get(connector.id, set()):
+                # The legacy per-user columns stay unchanged; the aggregate
+                # metric dimensions can represent every provider without a migration.
+                if agent in LEGACY_AGENT_TYPES:
                     item[f"{agent}_agents"] += 1
-                    agent_counts[agent] += 1
+                agent_counts[agent] += 1
         return DeviceSnapshot(
             total_devices=len(connectors),
             by_os=by_os,
@@ -673,9 +681,7 @@ class AdminDashboardService:
                 )
             ).mappings().all()
         for row in [*session_rows, *timeline_rows]:
-            runtime = row["runtime"]
-            if runtime in {"codex", "claude", "dsh"}:
-                active[row["id"]] = runtime
+            active[row["id"]] = row["runtime"]
         return Counter(active.values())
 
     async def _count_active_users_between(self, *, start_utc: str, end_utc: str) -> int:
@@ -966,6 +972,21 @@ def _summary_from_series(point: DashboardSeriesPoint | None) -> DashboardSummary
     if point is None:
         return DashboardSummary()
     return DashboardSummary(**point.model_dump(exclude={"date"}))
+
+
+def _agent_breakdown(
+    metrics: dict[tuple[str, str, str], float],
+    metric_key: str,
+) -> list[DashboardBreakdownItem]:
+    # Retain the old three zero rows. New providers appear when observed and
+    # unknown provider labels use their canonical identity, not a guessed name.
+    labels = {key: AGENT_LABELS[key] for key in LEGACY_AGENT_TYPES}
+    for key in sorted(
+        value for metric, dimension, value in metrics
+        if metric == metric_key and dimension == "agent"
+    ):
+        labels.setdefault(key, AGENT_LABELS.get(key, key))
+    return _breakdown(metrics, metric_key, labels)
 
 
 def _breakdown(

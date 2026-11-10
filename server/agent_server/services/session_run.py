@@ -9,6 +9,7 @@ from typing import Any
 
 from agent_server.core.api_namespace import api_v2_path
 from agent_server.core.capabilities import (
+    CATALOG_AGENT,
     CATALOG_MODEL,
     CATALOG_PERMISSION,
     RUNTIME_ATTACHMENT,
@@ -562,6 +563,7 @@ class SessionRunService:
         for selection_type, capability_id in (
             ("model", CATALOG_MODEL),
             ("permission", CATALOG_PERMISSION),
+            ("agent", CATALOG_AGENT),
         ):
             if selection_type in payload.selections:
                 await self._require_session_capability(
