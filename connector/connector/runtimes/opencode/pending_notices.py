@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
@@ -182,14 +183,23 @@ class PendingNoticeReader:
         return notices, budget
 
     async def read(
-        self, native_session_id: str, *, ticket: WindowTicket
+        self,
+        native_session_id: str,
+        *,
+        ticket: WindowTicket,
+        guard: Callable[[], None] | None = None,
     ) -> PendingReadResult:
+        def check():
+            self._check(native_session_id, ticket)
+            if guard is not None:
+                guard()
+
         OpenCodeClient._session_path(native_session_id)
-        self._check(native_session_id, ticket)
+        check()
         session_id = self._identity.session_id(self._source, native_session_id)
         # Projection consumes/releases the raw permission result before form GET.
         raw = await self._client.pending_permissions(native_session_id)
-        self._check(native_session_id, ticket)
+        check()
         permissions, budget = self._project(
             raw,
             native_session_id=native_session_id,
@@ -200,7 +210,7 @@ class PendingNoticeReader:
         )
         del raw
         raw = await self._client.pending_forms(native_session_id)
-        self._check(native_session_id, ticket)
+        check()
         forms, _ = self._project(
             raw,
             native_session_id=native_session_id,
@@ -221,5 +231,5 @@ class PendingNoticeReader:
         if len(payload) > MAX_PENDING_BYTES:
             raise OpenCodeProtocolError()
         await asyncio.sleep(0)
-        self._check(native_session_id, ticket)
+        check()
         return PendingReadResult(session_id, len(permissions), len(forms), payload)

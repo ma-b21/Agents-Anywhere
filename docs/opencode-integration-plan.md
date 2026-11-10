@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72与SSE订阅ab34f56c已提交；只读pending投影通过测试与独立审阅，接下来推进可靠通知回执/恢复接线。各单元提交与证据见13.12–13.34。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c与只读pending投影44c31645已提交；单会话可靠通知回执接线通过测试与独立审阅，接下来推进整message消失证据/恢复接线。各单元提交与证据见13.12–13.34。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -878,7 +878,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 本单元仅完成原生pending的安全只读读取/投影，不发通知或清dirty，默认Provider仍关闭。后续13.34接可靠outbox与实际scoped Host；不推送/部署或操作真实服务/模型。
 - Server10模块最新版275 passed，13项跨解释器桥接全部执行。首跑桥接因未传显式Connector隔离路径被安全门禁拒绝（零真实连接），补齐DATA_DIR/KV/ATTACHMENTS后重跑exit0；Server数据库/Redis环境始终清空。限定diff通过。
 
-### 13.34 P2c-3 pending可靠通知校准与回执接线（设计审阅中）
+### 13.34 P2c-3 pending可靠通知校准与回执接线完成记录
 
 - 下一单元新增单native session的NoticeReconciler，使用13.33 reader与既有ReliableNoticeOutbox，通过实际matching RuntimeInstanceHost.publish_notice_delivery接专用可靠通道，不走legacy ingest、fallback队列或普通通知。调用方传原WindowTicket与runtime共用publication lock，另提供该outbox/session唯一owner的reconcile lock，锁不同、顺序session→publication；不创建跨会话cache、任务、重连或无限等待队列，owner数量/等待者由后续runtime限流。
 - outbox key对Host namespace、runtime ID、source generation和AA session做tuple哈希，scope字段必须与scoped Host实际绑定一致；构造与每网络边界校验Host身份、source、endpoint、原session ticket，不拿新ticket给旧结果背书。新来源/新AA session不继承旧notice状态。一个storage key只能有一个owner，runtime须复用同一协调器，不能并发创建多个outbox实例。
@@ -886,3 +886,11 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 校准后最多显式drain八个有界batch，每批后让出并复验；遇reject/superseded/needsResync或无进展立即返回未完成，不自动重试。既有outbox只对严格ACK单位CAS更新，旧open从完整pending消失才结算；坏尾读取不结算、已settled身份重现仍报native_identity_conflict。容量包括terminal/fact，不能为新pending静默驱逐旧open；容量不足显式失败，不宣称原生数据有误。
 - 结果仅含本轮读到的permission/form数、upsert checkpoint数、请求数、拒绝/取代数及snapshot_ready，不携带原生正文；snapshot方法每次检查原来源/窗口，再委托outbox.authoritative_snapshot，只有所有当前意图ACK且无重校准需求才能返回。仍不清session/window dirty，不把notice ready等同history/meta/inventory或整个P2完成。窗口稍后失效时本方法拒绝旧snapshot；空闲时不会主动推送失效，runtime仍须先invalidate window并取消/await旧owner。
 - 测试实际Client→reader→outbox→scoped Host→严格receipt（合成原生数据）：admit/reset先于两GET，空集合/消失结算/稳定ID升级，512分批、partial/坏尾/超时/拒绝/来源变化/锁等待/取消、KV失败与重启、snapshot门禁、无fallback/无隐私外泄；独立审阅、测试、文档更新后独立提交。默认Provider、真实服务/模型、部署与push仍关闭。
+- 独立设计审阅通过，无新用户决策。完整锁顺序session→outbox内部send→publication；调用方不得持publication调用reconcile。锁等待取消/校验失败尚不拥有attempt，不失效他人正在运行的校准。获锁复核后才建立本次attempt；invalidate同时废止attempt和最后snapshot ticket，sender在publication锁前/后、HTTP后检查原attempt身份，防单独invalidate后在途控制请求继续。请求数只计delivery控制/upsert请求，不含两个GET或ACK条数。
+- snapshot仅代表最后完整pending校准且全部ACK的当前原ticket，不接受新ticket为旧值背书；窗口清理移除ticket后也拒绝。长期清dirty后的RPC snapshot证书/恢复属于后续整体runtime门禁，本单元不放松检查、不注册RPC。八批是硬上限，不保证未来大typed项都能送完，也不保证新旧notice能在512容量中任意周转。
+- 已实现NoticeReconciler及IO-free outbox.invalidate，PendingNoticeReader增加单次调用guard；明确单独owner失效时也能在permission返回后阻止form GET，而非只依赖source/window。首组四模块237 passed、扩大Connector36模块1698 passed；新增来源换代/容量不驱逐/每yield/跨owner发布锁6项后，四模块243 passed。新来源测试最初错误认为同target fence必需确认，已改不同startup连接世代后真实确认new，不修改来源连续性行为。
+- 新增Server双向鉴权离线桥接2 passed：实际Client/reader/outbox/Host请求原样进入/connector/notice-delivery，Server回执原样回传；正例两轮open→消失resolved，同IDrevision1→2与lease换代；负例AA session已绑定Codex，admit拒绝且零原生GET。只使用合成原生响应，无真实服务或模型；最终扩大回归/独立审阅中。
+- 最新正式用例notice_sync57项，含构造损坏/超额持久状态统一脱敏与6个真实task取消；四模块251 passed。主代理扩大Server14模块525 passed，新增2项及既有13项跨解释器桥接全部执行，无skip，均exit0；Server桥接Ruff check/format通过。
+- 独立最终审阅通过，无剩余阻断：最新版四模块251 passed、四文件Ruff check/format与限定diff通过；此前独立扩大34模块1726 passed、桥接2 passed及额外15组真实取消/Host换代探针通过。不与重叠组合相加。构造载入持久outbox统一脱敏，只在reconcile保留已知identity/capacity/protocol类型；两文档已统一。
+- 本单元只提供当前校准原ticket上的notice证据，不清dirty、不注册RPC/Provider；长期snapshot、owner/持久key回收、整message消失和整体恢复调度仍是门禁。独立本地提交后继续下一单元，不推送/部署或使用真实OpenCode/模型。
+- 主代理最新版扩大Connector36模块1712 passed，四文件Ruff check/format通过，exit0；不与此前1698/1704或独立组合重复相加。

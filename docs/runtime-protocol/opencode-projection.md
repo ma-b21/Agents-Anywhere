@@ -709,16 +709,72 @@ still an identity conflict, never permission to choose a new ID. The reader's
 revision 1 is a template, not a revision allocator or receipt.
 
 This helper does not send notice requests, create tasks, write KV, clear dirty
-or certify noticeSnapshot readiness. Reliable outbox admit/reset, fenced delivery
-and authoritative pending/settled snapshots remain the next integration unit.
+or certify noticeSnapshot readiness. Reliable outbox coordination is separate.
 No typed form or native permission reply/cancel is enabled by this projection.
+
+## Fenced single-session reliable pending delivery
+
+`NoticeReconciler` owns one session/source-scoped `ReliableNoticeOutbox` and joins
+the native reader to the actual matching `RuntimeInstanceHost` dedicated notice
+channel. There is no legacy ingest/fallback publication. It creates no tasks,
+retry queue, owner cache or runtime. The future runtime must bound owner count,
+waiting tasks and persisted key lifecycle, and use exactly one owner per key.
+Keys hash a tuple of Host namespace, runtime ID, source generation and AA session;
+scope fields match the Host's real binding. Full Host binding, original source,
+normalized endpoint and original session ticket are checked, not re-created.
+
+The caller provides distinct locks. Ordering is session/reconcile -> outbox
+internal send -> runtime-wide publication. Callers must never hold publication
+while invoking reconcile. A cancelled or invalid session-lock waiter has no
+attempt ownership and cannot revoke the running owner's state. Validation must
+pass after acquiring before starting admit/reset or changing outbox readiness.
+
+Each run admits/resets its scope before reading the two native pending GETs.
+Each sender checks original attempt identity before/after publication-lock
+acquisition and after the actual Host await, before returning a receipt to the
+outbox's CAS checkpoint. Native reading also accepts a per-call owner guard so
+independent `invalidate()` during the permission GET blocks the subsequent form
+GET, even if the event window has not changed. Invalidating is IO-free, revokes
+both in-flight attempt and last snapshot ticket, and invalidates outbox readiness
+under its RLock. It cannot retract a request already accepted by the Server.
+No cleanup storage write may mask cancellation or the original failure.
+
+The complete pending baseline settles previously open identities absent from
+both successful GETs. Bad tails do not settle old identities. Stable native IDs
+reuse the same notice ID/revision allocator; settled reappearance remains an
+identity conflict. Bounds include old terminal/fact entries: a full 512-entry
+outbox cannot guarantee arbitrary new pending admission without capacity
+recovery, and never evicts open notices to make room.
+
+At most eight bounded upsert drain batches run explicitly. Each yields and
+checks the original attempt again. Partial rejection, supersession, resync need
+or zero progress stops immediately, with only strictly accepted units locally
+checkpointed. There is no automatic replay. Eight batches are a ceiling, not a
+promise that future large typed payloads will fit. Host/storage failures are
+sanitized; during reconcile, known native identity/capacity/protocol error
+classes and cancellation are preserved. Constructor failures loading persisted
+outbox state, including malformed/over-capacity state, uniformly return safe
+projection-unavailable without exposing local storage diagnostics. A failed run
+revokes its owned readiness, retaining intent for a new
+native reconcile. Request counts include delivery admit/reset/upsert calls,
+not native GETs or individual acknowledgement entries.
+
+`snapshot_ready` requires a complete baseline and all current intents ACKed.
+`snapshot()` additionally requires the last successful run's original registered
+ticket and matching attempt/source/Host. It accepts no new ticket to legitimize
+old state. It returns a detached authoritative pending/settled outbox snapshot;
+it does not clear window/session dirty or prove history/meta/inventory readiness.
+Clearing the ticket also revokes this helper's snapshot access. Long-lived RPC
+snapshot authorization after whole-session clean, task/owner eviction and Server
+reconnect recovery remain runtime-enablement gates; this is current-calibration
+evidence only, not an enabled noticeSnapshot RPC or native end-to-end claim.
 
 ## Remaining integration requirements
 
 No enabled runtime history API, live adapter or complete
 synchronization is delivered here. The bounded native history reader now joins
 the projection/index/journal/publisher helpers in isolated tests; the runtime still
-needs scheduling, pending delivery reconciliation, recovery, shared-lock ownership and
+needs scheduling, whole-session reconciliation, recovery, shared-lock ownership and
 default registration gates. Native end-to-end behavior is not yet validated.
 
 The session parser and source-identity anchors preserve fractional timestamps as

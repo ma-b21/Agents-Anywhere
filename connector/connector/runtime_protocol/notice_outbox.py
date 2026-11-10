@@ -126,6 +126,15 @@ class ReliableNoticeOutbox:
         with self._lock:
             return not self._ready or self._state["needsResync"]
 
+    def invalidate(self) -> None:
+        """Revoke in-memory readiness without IO, including during cancellation.
+
+        The owning coordinator must also fence its in-flight sender/attempt.
+        This alone cannot retract a request already accepted by the server.
+        """
+        with self._lock:
+            self._fence()
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return copy.deepcopy(self._state)
