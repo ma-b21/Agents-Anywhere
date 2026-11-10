@@ -7,6 +7,7 @@ consume opencodeProjection before this runtime can be registered by default.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 
@@ -170,3 +171,65 @@ def canonical_timeline_item(
         raise OpenCodeProtocolError()
     identity.assert_current(source)
     return result
+
+
+def canonical_hidden_item(
+    item_id: str,
+    *,
+    native_message_id: str,
+    native_session_id: str,
+    identity: SourceIdentityStore,
+    source: VerifiedSource,
+    runtime_id: str,
+    order_seq: int,
+    revision: int,
+) -> RuntimeTimelineItem:
+    """Represent a removed part from a verified local ledger row, not omission.
+
+    This helper validates wire shape, not the authority to hide an arbitrary ID.
+    PartLedger must first resolve that saved row under the current AA/native
+    message scope and a complete fenced read. No deleted native tool ID/body is
+    required or reconstructed. This flag is neither deletion nor confidentiality.
+    """
+    session_id = identity.session_id(source, native_session_id)
+    if (
+        not _text(native_session_id).startswith("ses")
+        or not _text(native_message_id).startswith("msg_")
+        or not isinstance(item_id, str)
+        or re.fullmatch(r"opencode-item-[0-9a-f]{64}", item_id) is None
+        or type(order_seq) is not int
+        or not 0 <= order_seq <= MAX_ORDER_SEQ
+        or type(revision) is not int
+        or not 1 <= revision <= MAX_SAFE_INTEGER
+    ):
+        raise OpenCodeProtocolError()
+    _text(runtime_id, limit=128)
+    content = {
+        "kind": "runtime",
+        "text": "",
+        PROJECTION_CONTENT_KEY: {
+            "version": 1,
+            "sourceGeneration": source.generation,
+            "hidden": True,
+            "partial": False,
+        },
+    }
+    return RuntimeTimelineItem(
+        id=item_id,
+        session_id=session_id,
+        type="system",
+        status="done",
+        role="system",
+        order_seq=order_seq,
+        revision=revision,
+        content=content,
+        content_hash=timeline_content_hash("system", "done", "system", content),
+        source={
+            "runtime": "opencode",
+            "runtimeId": runtime_id,
+            "sessionId": native_session_id,
+            "itemId": native_message_id,
+            "itemType": "removed",
+            "derivedKey": json.dumps(["removed", item_id], separators=(",", ":")),
+        },
+    )

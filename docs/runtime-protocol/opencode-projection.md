@@ -315,9 +315,50 @@ needed; actual storage exhaustion can also prevent writes. Busy is retryable onl
 with caller backoff; storage/corruption failures fence publication. Error strings
 and exception chains do not expose underlying paths or storage errors.
 
-This unit does not persist part slots/digests/tombstones, ACK journals or payloads,
-provide a wire adapter, reconcile removed items, publish history or clear dirty
-flags. Those are separate integration requirements below.
+SQLite schema v2 adds the part facts described below; the small JsonKV binding
+format remains v1. Initialization validates the entire v1 database before adding
+the table and moving both schema versions in one transaction. Interrupted DDL
+rolls back to usable v1; older code cannot read v2 and fails closed. Generation
+rotation removes parts before message rows under enforced composite foreign keys.
+`TimelineIndex` itself does not assign part slots or acknowledge publication;
+`PartLedger` owns part preparation. Neither module publishes history, stores
+payloads or clears dirty flags.
+
+## Persistent part slots and removal tombstones
+
+`PartLedger.prepare_message` requires a previously committed message block and a
+canonicalizable `MessageProjection`. It validates the exact source/runtime/native
+message, unique leading root, unique IDs/orders and a strict completeness boolean.
+A complete representation cannot contain partial items. The root occupies slot
+zero; known parts must form an ordered subsequence of prior slots and new IDs
+may only be appended. The input array index, supplied order and next-order hint
+are not durable part-slot allocators. Removed slots are never reused.
+
+The SQLite `parts` table uses the AA session plus hashed native message as a
+composite foreign key, never implicit rowid. It stores only the stable item hash,
+slot, canonical digest excluding revision, latest preparation revision and hidden
+fact. It stores no raw native tool ID, body, file path or replayable notification.
+There are at most 250,000 part identities and 1,026 cumulative slots per message,
+including its root and removed parts. The 63 MiB main-file cap can be reached
+before the row ceiling; no simultaneous full-capacity guarantee is made.
+
+Only a complete, caller-fenced native representation can hide absent saved parts.
+For each missing row resolved in the current AA/native message scope, preparation
+returns a same-ID/same-slot higher-revision system tombstone with empty text and
+`opencodeProjection.hidden=true`. Already hidden missing parts are returned again:
+local digests are not evidence of Server receipt, especially after a reconnect.
+A reappearing part returns at the original slot with a higher revision. Partial
+representations never hide absent rows. Layout/capacity failure rolls back all
+updates, including removal decisions, instead of partly hiding existing content.
+
+Each prepare reserves a fresh global revision and commits slots/digests/hidden
+facts before the JsonKV revision floor and before returning. A database-ahead
+crash can repair its floor at initialization; it cannot justify replaying old
+payloads or skipping native reads. `PreparedMessage` is bounded to 1,026 items,
+128 KiB per canonical item and 2 MiB for the whole serialized list, **including
+historical tombstones**. Existing identities may still update/hide at identity
+capacity; physical disk exhaustion can stop all writes. These facts are not an
+ACK journal, live cache, complete inventory, or authority to clear window dirty.
 
 ## Canonical timeline wire adapter
 
@@ -343,11 +384,19 @@ content member, refusing an input content object already containing it:
 ```
 
 `hidden`/`partial` are strict booleans. A gap is required only for partial items
-and is one of the fixed projector gap codes, never a raw native error. A hidden
-item currently must be the empty, nonpartial system assistant root. It is a
+and is one of the fixed projector gap codes, never a raw native error. For
+`canonical_timeline_item`, a hidden item must be the empty, nonpartial system
+assistant root. It is a
 same-ID update clearing an old error root, not omission, deletion or a secrecy
 boundary. An otherwise empty partial item gets the fixed visible native-client
 fallback. Arbitrary metadata and extra source fields are not copied.
+
+`canonical_hidden_item` separately creates removed-part tombstone wire shapes.
+It validates shape, not permission to hide arbitrary item IDs: `PartLedger` must
+first resolve the saved ID under the current source/AA/native message scope and
+require a complete fenced read. It uses the existing native message source,
+`itemType=removed` and a derived `[removed,itemID]` tuple; deleted tool IDs/bodies
+are neither persisted nor reconstructed.
 
 Only finite, bounded JSON is deep-copied before hashing. The canonical status and
 content (including visibility/partial facts) determine the recomputed hash;

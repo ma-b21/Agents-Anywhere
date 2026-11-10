@@ -18,10 +18,13 @@ from agent_server.infra.repositories.facade import Store
 from agent_server.services.connector_notifications import TimelineNotificationHandler
 
 _CONNECTOR_SCRIPT = r"""
-import asyncio, copy, json
+import asyncio, copy, json, tempfile
+from pathlib import Path
 from connector.runtimes.opencode.identity import SourceIdentityError, SourceIdentityStore, SourceTarget
 from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_wire import canonical_timeline_item
+from connector.runtimes.opencode.timeline_index import TimelineIndex
+from connector.runtimes.opencode.timeline_parts import PartLedger
 from connector.server.runtime_host import _timeline_item_payload
 
 class KV:
@@ -30,7 +33,8 @@ class KV:
     def set(self, key, value): self.values[key] = copy.deepcopy(value)
 
 async def run():
-    identity = SourceIdentityStore(KV(), owner="conn_a/rti_open")
+    kv = KV()
+    identity = SourceIdentityStore(kv, owner="conn_a/rti_open")
     target = SourceTarget("isolated-bridge", ("isolated", 1, "http://127.0.0.1:43212", "2.2.5"))
     async def never(_): raise AssertionError("no native requests are allowed")
     try:
@@ -50,6 +54,22 @@ async def run():
     for name, (value, revision) in values.items():
         projection = project_native_message(value, **args, first_order_seq=0, revision=revision)
         result[name] = [_timeline_item_payload(canonical_timeline_item(item, **args)) for item in projection.items]
+    with tempfile.TemporaryDirectory(prefix="parts-bridge-") as directory:
+        index = TimelineIndex(kv, identity, Path(directory)/"index.sqlite")
+        index.initialize(source)
+        scan = index.begin_layout(source, "ses_bridge")
+        index.append_layout_page(source, scan, ["msg_bridge"])
+        index.finish_layout(source, scan, complete=True)
+        ledger = PartLedger(index, runtime_id="rti_open")
+        def tool(tool_id):
+            return dict(type="tool", id=tool_id, name="fixture", time={"created":1},
+                        state={"status":"completed", "input":{}, "content":[{"type":"text", "text":"output"}]})
+        for name, parts in (("ledger_initial", [tool("tool_a"), tool("tool_b")]),
+                            ("ledger_removed", [tool("tool_b")]),
+                            ("ledger_restored", [tool("tool_a"), tool("tool_b")])):
+            projection = project_native_message({**native, "content":parts}, **args, first_order_seq=0, revision=1)
+            prepared = ledger.prepare_message(source, "ses_bridge", "msg_bridge", projection)
+            result[name] = [_timeline_item_payload(item) for item in prepared.items]
     print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result)))
 asyncio.run(run())
 """
@@ -189,5 +209,38 @@ def test_adapter_runtime_id_remains_checked_before_pydantic_drops_extra_field(
         with pytest.raises(OpenCodeTimelineError, match="scope"):
             await apply(handler, pair, method, items)
         assert not await store.timeline.read(pair.session_id)
+
+    asyncio.run(run())
+
+
+def test_actual_ledger_removed_part_tombstone_and_return_replace_same_server_row(
+    store, bridge
+):
+    async def run():
+        pair = bridge
+        await upsert(store, pair.session_id, external="ses_bridge")
+        handler = TimelineNotificationHandler(store)
+        initial, removed, restored = (
+            pair.items[key]
+            for key in ("ledger_initial", "ledger_removed", "ledger_restored")
+        )
+        await apply(handler, pair, "timeline.sync", initial)
+        assert len(await store.timeline.read(pair.session_id)) == 3
+        await apply(handler, pair, "timeline.sync", removed)
+        rows = await store.timeline.read(pair.session_id)
+        assert rows[1].id == initial[1]["id"] and rows[1].orderSeq == 1
+        assert rows[1].content["opencodeProjection"]["hidden"]
+        assert rows[1].source.itemType == "removed" and rows[1].type == "system"
+        await apply(handler, pair, "timeline.sync", restored)
+        rows = await store.timeline.read(pair.session_id)
+        assert rows[1].id == initial[1]["id"] and rows[1].orderSeq == 1
+        assert (
+            rows[1].type == "tool"
+            and not rows[1].content["opencodeProjection"]["hidden"]
+        )
+        assert rows[1].revision > removed[1]["revision"]
+        with pytest.raises(OpenCodeTimelineError, match="stale"):
+            await apply(handler, pair, "timeline.sync", removed)
+        assert len(await store.timeline.read(pair.session_id)) == 3
 
     asyncio.run(run())

@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471、有界窗口已提交bc284ce1、单会话读取/ACK已提交8b51e354、Server来源隔离已提交ee342f30、严格增量时间线已提交1a3d55e1，本单元补Connector持久message块/全局revision索引；只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST已提交22419983、会话/状态投影已提交21d73646、精确锚点已提交6fe66480、时间线已提交9e0a0471、有界窗口已提交bc284ce1、单会话读取/ACK已提交8b51e354、Server来源隔离已提交ee342f30、严格增量时间线已提交1a3d55e1、message块索引已提交88c6fb35、canonical wire已提交caf600e0；当前part槽/墓碑审阅收尾。只读同步接线仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -759,3 +759,17 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主代理新增Connector 57项及Server桥接5项，Connector 23模块1246 passed；Server首组3模块117 passed（含全部桥接），扩大回归另记。独立review_opencode_p1b_gate最终Connector 18模块973 passed、Server 6模块162 passed，均exit0、5桥接未skip；三新文件Ruff check/format通过。独立额外UTF-8近96KiB/hash/嵌套null/双向深拷贝探针通过，不合计为新增正式项，重叠组合不相加为唯一总数。
 - 主代理扩大Server 8模块253 passed、exit0，覆盖旧timeline buffer/reconciliation、实例路由、dashboard与client feature门禁；未运行真实PG/Redis。索引已提交88c6fb35；本单元只新增纯wire模块与测试/契约，未改Server模型或旧Runtime路径。
 - 独立最终无代码阻断，已修旧contract仍称adapter未实现的矛盾；完成仅为canonical转换/实际Server ingest合同，不是原生或三端UI验收，不启用Provider。本地提交后继续part槽/digest/tombstone和有界发布接线，不推送或操作真实服务。
+
+### 13.26 P2c-3 持久part槽与墓碑完成记录
+
+- 前置索引已提交88c6fb35，canonical wire已提交caf600e0。下一单元扩展SQLite v2，保留既有message块与全局revision；parts用(session AA hash,native message hash)复合外键引用messages，不把隐式rowid当持久身份（不能合法FK且VACUUM可改变）。每part只存稳定item哈希、槽、digest、revision和hidden事实，不存工具ID/正文/原始事件。
+- v1完整校验后在单SQLite事务增加parts并升级header/user_version；KV绑定格式仍为v1，不把格式版本误当数据库schema版本，generation/incarnation/message槽/revision floor不退。迁移事务失败保持完整v1，成功保持完整v2；旧代码不能理解v2时fail closed，不降级、不空建。最多250000part且仍受63MiB主文件先到先停约束；不保证能同时装满所有行配额，不LRU回收持久槽。
+- 每message root固定块首，已知part保持旧顺序subsequence，未知只能观察到的suffix追加；累计删除/再现不复用槽。单message累计槽耗尽明确partial/冷却，不能为腾位改旧ID的顺序。partial表示不具备缺失项隐藏权，只有完整原生message表示且window/source稳定才为缺失旧part准备同ID/同槽高revision墓碑。
+- 墓碑由已校验ledger记录生成，不要求恢复已删除工具的原始ID；使用canonical system/done、空正文、opencodeProjection.hidden=true和既有消息scope。正常part再现用同槽高revision恢复；三端缓存移除/恢复验收仍为Provider启用门禁。
+- prepare先落槽/digest/revision再KV floor，成功返回才可发布；落盘digest不是Server ACK。同digest也不凭历史ACK跳过重启/重连校准。ACK journal及100项/512KiB公平发布由后续调度单元落实，不能把本地prepare当同步完成。
+- 已实现TimelineIndex schema v2原子迁移与PartLedger，普通wire adapter仍只允许隐藏root，删除part另由canonical_hidden_item验证shape；隐藏权限来自当前source/AA/native message范围查到的ledger记录，不接受任意caller ID。每次prepare也复核row/root/槽范围，避免运行中损坏生成负数或巨量order。
+- Prepared含历史墓碑总计最多1026项/2MiB、每项128KiB；增量计字节且失败整个回滚。partial不隐藏；complete必须严格bool且不得含partial条目。重复校准仍返回已隐藏墓碑并分配新revision，digest不是跳过重连补发的依据。
+- 主代理首组part29+index68+wire57共154 passed、5文件Ruff通过；另补来源轮换带parts、错误runtime、运行中message槽损坏正式回归，及真实Connector→Server删除/再现同ID原槽桥接。最终扩大回归和独立结论待补，不把正在运行的测试写成通过。
+- 主代理最终全部OpenCode及旧strict/instance/catalog/notice/runtime protocol/control共24模块1281 passed；Server 8模块254 passed（6桥接未skip），均exit0；5个Connector文件Ruff check/format通过。独立审阅结论另列，重叠组合不相加为唯一总数。未运行真实PG/Redis、原生服务或模型。
+- 独立review_opencode_p1b_gate最终审阅通过：Connector三模块160 passed，此前15模块878 passed；Server六模块158 passed/6桥接未skip，exit0，Connector五文件及Server一文件Ruff check/format通过。补充1026历史槽/1024墓碑极限、下一槽原子拒绝、迁移commit后KV失败恢复、跨message哈希冲突及热槽损坏探针通过；探针不另计正式测试数。两份文档与实现一致，无剩余阻断。
+- 完成仅为持久布局/删除part准备，不是发布/ACK或实时同步。默认Provider仍关闭；原生E2E与三端hidden/partial缓存替换未完成。本地提交后继续有界批次规划及receipt journal/接线，不推送、部署、启动真实服务或调用模型。

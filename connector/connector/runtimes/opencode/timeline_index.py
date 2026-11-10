@@ -28,13 +28,19 @@ MAX_ORDER_SEQ = 2_147_483_647  # Server's PostgreSQL INTEGER column.
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _TOKEN = re.compile(r"[0-9a-f]{32}\Z")
 _SESSION = re.compile(r"opencode-[0-9a-f]{64}\Z")
-_SCHEMA = {
+_SCHEMA_V1 = {
     "header": "CREATE TABLE header(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER, "
     "generation TEXT, incarnation TEXT, revision INTEGER, scan TEXT, scan_session TEXT)",
     "sessions": "CREATE TABLE sessions(id TEXT PRIMARY KEY)",
     "messages": "CREATE TABLE messages(session TEXT, native TEXT, slot INTEGER, "
     "PRIMARY KEY(session,native), UNIQUE(session,slot))",
     "staging": "CREATE TABLE staging(position INTEGER PRIMARY KEY, native TEXT UNIQUE)",
+}
+_SCHEMA = {
+    **_SCHEMA_V1,
+    "parts": "CREATE TABLE parts(session TEXT, native TEXT, item TEXT PRIMARY KEY, "
+    "slot INTEGER, digest TEXT, revision INTEGER, hidden INTEGER, "
+    "UNIQUE(session,native,slot), FOREIGN KEY(session,native) REFERENCES messages(session,native))",
 }
 
 
@@ -58,6 +64,7 @@ class IndexLimits:
     max_sessions: int = 1024
     max_messages: int = 100000
     max_staged: int = 100000
+    max_parts: int = 250000
     # Leave 1 MiB for rollback-journal framing within its separate 64 MiB cap.
     max_main_bytes: int = 63 * 1024 * 1024
 
@@ -66,6 +73,7 @@ class IndexLimits:
             (self.max_sessions, 1024),
             (self.max_messages, 100000),
             (self.max_staged, 100000),
+            (self.max_parts, 250000),
             (self.max_main_bytes, 63 * 1024 * 1024),
         ):
             if type(value) is not int or not 1 <= value <= ceiling:
@@ -209,6 +217,7 @@ class TimelineIndex:
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
             if conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 raise OpenCodeIndexError()
@@ -226,7 +235,7 @@ class TimelineIndex:
         if (
             row is None
             or type(row["version"]) is not int
-            or row["version"] != 1
+            or row["version"] not in (1, 2)
             or not _uuid(row["generation"])
             or not _uuid(row["incarnation"])
             or type(row["revision"]) is not int
@@ -312,9 +321,9 @@ class TimelineIndex:
                 with closing(self._connect()) as conn, conn:
                     for statement in _SCHEMA.values():
                         conn.execute(statement)
-                    conn.execute("PRAGMA user_version=1")
+                    conn.execute("PRAGMA user_version=2")
                     conn.execute(
-                        "INSERT INTO header VALUES(1,1,?,?,0,NULL,NULL)",
+                        "INSERT INTO header VALUES(1,2,?,?,0,NULL,NULL)",
                         (source.generation, binding["incarnation"]),
                     )
             except (OSError, sqlite3.Error, OpenCodeIndexError):
@@ -324,20 +333,21 @@ class TimelineIndex:
             self._persist_binding(source, binding, expected=None)
 
         def validate(conn, head):
+            schema = _SCHEMA_V1 if head["version"] == 1 else _SCHEMA
             objects = conn.execute(
                 "SELECT name,type,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
             ).fetchall()
             if (
-                len(objects) != len(_SCHEMA)
-                or {row["name"] for row in objects} != set(_SCHEMA)
+                len(objects) != len(schema)
+                or {row["name"] for row in objects} != set(schema)
                 or any(
-                    row["type"] != "table" or row["sql"] != _SCHEMA[row["name"]]
+                    row["type"] != "table" or row["sql"] != schema[row["name"]]
                     for row in objects
                 )
             ):
                 raise OpenCodeIndexError()
             if (
-                conn.execute("PRAGMA user_version").fetchone()[0] != 1
+                conn.execute("PRAGMA user_version").fetchone()[0] != head["version"]
                 or conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
             ):
                 raise OpenCodeIndexError()
@@ -351,6 +361,33 @@ class TimelineIndex:
                     > ceiling
                 ):
                     raise OpenCodeIndexError()
+            if head["version"] == 2:
+                if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise OpenCodeIndexError()
+                if conn.execute("SELECT COUNT(*) FROM parts").fetchone()[0] > 250000:
+                    raise OpenCodeIndexError()
+                if conn.execute(
+                    "SELECT 1 FROM parts GROUP BY session,native HAVING MIN(slot)<>0 LIMIT 1"
+                ).fetchone():
+                    raise OpenCodeIndexError()
+                for row in conn.execute(
+                    "SELECT p.*,m.slot AS message_slot FROM parts p LEFT JOIN messages m "
+                    "ON m.session=p.session AND m.native=p.native"
+                ):
+                    if (
+                        row["message_slot"] is None
+                        or not isinstance(row["item"], str)
+                        or not _HEX.fullmatch(row["item"])
+                        or not isinstance(row["digest"], str)
+                        or not _HEX.fullmatch(row["digest"])
+                        or type(row["slot"]) is not int
+                        or not 0 <= row["slot"] < MESSAGE_SLOT_WIDTH
+                        or type(row["revision"]) is not int
+                        or not 1 <= row["revision"] <= head["revision"]
+                        or type(row["hidden"]) is not int
+                        or row["hidden"] not in (0, 1)
+                    ):
+                        raise OpenCodeIndexError()
             if conn.execute("SELECT COUNT(*) FROM header").fetchone()[0] != 1:
                 raise OpenCodeIndexError()
             for row in conn.execute("SELECT id FROM sessions"):
@@ -378,10 +415,16 @@ class TimelineIndex:
                     or not _HEX.fullmatch(row["native"])
                 ):
                     raise OpenCodeIndexError()
+            if head["version"] == 1:
+                # The KV version describes the unchanged binding format, not
+                # SQLite's schema. DDL + schema version move atomically together.
+                conn.execute(_SCHEMA["parts"])
+                conn.execute("UPDATE header SET version=2 WHERE id=1")
+                conn.execute("PRAGMA user_version=2")
             if binding["generation"] != source.generation:
                 # A verified NEW generation changes all AA IDs. Reset only this
                 # owned index, after validating its old binding/incarnation.
-                for table in ("messages", "sessions", "staging"):
+                for table in ("parts", "messages", "sessions", "staging"):
                     conn.execute(f"DELETE FROM {table}")
                 fresh = {
                     "version": 1,

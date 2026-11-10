@@ -279,7 +279,7 @@ def test_half_storage_or_corruption_fences_without_reset(tmp_path, kind):
         ("UPDATE messages SET session=?", ("opencode-" + "0" * 64,)),
         ("UPDATE sessions SET id=NULL", ()),
         ("UPDATE header SET scan=1,scan_session='bad'", ()),
-        ("UPDATE header SET version=2", ()),
+        ("UPDATE header SET version=999", ()),
         ("INSERT INTO staging VALUES(0,?)", (hashlib.sha256(b"x").hexdigest(),)),
         ("ALTER TABLE staging ADD COLUMN extra TEXT", ()),
         ("CREATE TABLE unexpected(x)", ()),
