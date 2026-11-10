@@ -636,7 +636,19 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 严格入口限制100项/512KiB/JSON深度128；请求在await前冻结，HTTP响应有界，401最多共用刷新一次后重试，网络/5xx/取消不自行重放。Host强制实例绑定，并对自定义callback再次验证回执；notice仍走已有独立lease通道，不能混入旧notice.upsert。
 - P2c-2：可选权威notice snapshot方法/RPC，保留scope+lease+完整pending列表（含空），不依赖首条upsert建立generation，也不在admit/reset时清旧卡；客户端原子消费留P5–P7。
 - P2c-3：库存/历史/状态投影与有界事件窗口/恢复调度，所有meta/state/timeline/inventory按strict receipt分单位ACK后更新generation隔离的checkpoint；pending notice先原生校准再通过可靠通道发布。完成断线/部分失败/超大项退化/资源预算测试并审阅后才默认注册Provider。
-- P2c-1已完成；P2c-2/3尚非完成或原生实测结论，不启动真实OpenCode、不调用模型、不部署/推送。
+- P2c-1/2已完成；P2c-3尚非完成或原生实测结论，不启动真实OpenCode、不调用模型、不部署/推送。
+- P2c-1已本地提交`cf45b7e9`。P2c-2只读快照等待当前意图ACK，不因读取触发换lease/flush；Server在同session锁下验证当前lease/epoch与原始pending digest，保留兼容notices字段及独立authority envelope，完成记录见13.15。
 - P2c-1最终验证：新增严格receipt/HTTP模块和Host/Backend接线，逐项假200/索引/部分拒绝/控制字段/预算/无自动重放/刷新/取消清理/回调复核用例73项通过；扩大到OpenCode全部离线、RuntimeControl、Codex notice、Dsh events、实例Host与旧队列共16模块638 passed。新增模块及Host/实例层Ruff通过；client.py有6条HEAD原有异常处理lint，已用git show HEAD管道对照，本单元不扩大改动修无关代码。
 - P2c-1独立审阅修正：拒绝非identity响应编码后再读取，防先解压大chunk；托管一次HTTP请求/响应的shield任务覆盖共享响应close，取消caller无ACK且不触发401刷新/重发，后续请求/Backend退出先join，不累积无限在途任务；原始stream/close/auth异常统一脱敏。明确HTTP60秒为现有分操作timeout，不冒充总时长上限。独立12模块515 passed及额外重复取消探针通过，最终审阅通过、本提交交付。Server wire与旧宽松队列未修改；ACK不等于每类数据已数据库提交。
 - P2c-2审阅前置：权威baseline除scope/lease/完整pending列表还需有界notice revision/settled水位，防同lease迟到open重开；须从同一持久校准视图原子生成，pending与非settled水位一一对应。settled sticky、超限拒绝而非截断，三端合并不得用迟到snapshot覆盖更高revision；旧方法默认None，失败不伪造complete空列表。
+
+### 13.15 P2c-2完成记录
+
+- 交付：可选`get_session_notice_snapshot`、outbox原子权威视图、实例/RPC严格绑定，以及Server两条读取API的`noticeSnapshot` envelope。保留旧notices列表；新方法默认None，旧Runtime无需实现。scope+lease+complete pending（含空）+revision/settled水位不依赖首条事件才能建立baseline。详见runtime-protocol/notice-snapshot.md。
+- 读取条件：必须原生校准且全部当前意图ACK；dirty/在途/断线/冷启动只返回not-ready，读取不fence、不换lease、不flush。压缩与重启保留settled事实；pending和水位在同一持久视图锁下复制，512 pending/4608水位/每项128KiB/总8MiB/depth128，超限显式失败而非截断成complete。
+- Server核验：先按真实session归属绑定，读同session锁；每个当前guard的revision/settled必须完全相同，pending原始JSON digest必须同已ACK内容，跨lease已压缩settled事实可无当前guard。Redis document+lock WATCH、同连接run_id和只读PING EXEC，不创建/续期lease或触发写缓冲flush。旧租约/缺失/过期/竞态/后端故障不伪造complete空baseline；快照主API可返回null，独立notices API明确失败。
+- 审阅修正：JSON错误在handler外抛出，不保留含原始远端payload的异常context/cause；Server对NoticeIn补默认字段后的公开envelope再次跑完整合同及预算，防原始恰128KiB而公开body超限。单元覆盖raw/public边界、取消不吞掉、旧RPC兼容、未ACK/迟到ACK、同lease迟到open/水位遗漏、lease重置/Redis epoch与锁丢失、空baseline和容量。
+- 主代理验证：Connector新增snapshot36项，扩大到全部OpenCode离线及notice/strict/实例/旧协议/Codex控制/目录/队列共16模块641 passed；Server新增snapshot24项，与notice/协议/客户端门禁/配置/共享状态/ingress/Redis共9模块245 passed。均隔离fake/私有KV/SQLite，不是原生或UI验收。
+- 独立review_opencode_p1b_gate最终审阅通过，无剩余阻断；独立Connector11模块281 passed、Server7模块140 passed，相关Ruff及生成副本--check通过。两组合不合并冒充唯一总数。主代理新增模块/模型/协议Ruff通过；旧sessions.py的107 B008/2 BLE001/I001/UP041与HEAD逐code对照数量一致，不捎改既有lint。
+- 维护：独立标准库validator确定性生成到Connector；更新notice-delivery CI检查副本及两边新测试，未推送/未跑hosted CI。现有协议export及Windows/Web generate/check通过，双端TypeScript --noEmit通过；仅生成类型，不改UI行为，没有打包/部署/真实服务/模型调用。文档协作的边界/读者核验用于完成记录，Python均用明确隔离解释器；用户原改动保留。
+- 下一步继续P2c-3；先冻结原生REST envelope解包/完整库存过滤及投影，再接有界事件/ACK恢复和默认注册。核对固定OpenAPI时发现内部来源锚点探针fake返回裸Session.Info而真实HTTP是data envelope，P2c-3首单元补此边界，不能直接把fake通过当真实可接续。

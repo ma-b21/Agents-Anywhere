@@ -11,6 +11,7 @@ from agent_server.core.models import (
     Approval,
     ConnectorStatus,
     NoticeIn,
+    NoticeSnapshot,
     RuntimeName,
     SessionStatus,
     TimelineItem,
@@ -243,6 +244,7 @@ class ProtocolSessionSnapshotResponse(ProtocolWireModel):
     timeline: ProtocolTimelineSnapshot
     approvals: list[Approval] = Field(default_factory=list)
     notices: list[NoticeIn] = Field(default_factory=list)
+    noticeSnapshot: NoticeSnapshot | None = None
     effectiveCapabilities: ProtocolCapabilitySet
     runtimeCapabilities: ProtocolCapabilitySet
     catalogs: dict[str, Any] = Field(default_factory=dict)

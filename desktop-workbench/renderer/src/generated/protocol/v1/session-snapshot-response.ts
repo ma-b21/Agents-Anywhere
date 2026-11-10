@@ -33,6 +33,8 @@ export type Version = string
 export type Capabilities = ProtocolCapability[]
 export type Revision = number
 export type Eventcursor = string
+export type Complete = true
+export type Leaseid = string
 export type Actionid = string
 export type Required = boolean
 export type Schema = {
@@ -60,12 +62,29 @@ export type Approvalid = string | null
 export type Component = string | null
 export type Operationid = string | null
 export type Runtime2 = ("codex" | "claude" | "opencode" | "acp" | "dsh") | "platform" | null
+export type Runtimeid = string | null
 export type Timelineitemid = string | null
 export type Status1 =
   "open" | "responding" | "response_accepted" | "resolving" | "resolved" | "closed" | "expired" | "cancelled" | "failed"
 export type Title1 = string
 export type Type = "notification" | "interaction"
+/**
+ * @maxItems 512
+ */
 export type Notices = NoticeIn[]
+export type Runtime3 = "opencode"
+export type Runtimeid1 = string
+export type Sessionid4 = string
+export type Sourcenamespace = string
+export type Version1 = 1
+export type Noticeid1 = string
+export type Revision2 = number
+export type Settled = boolean
+/**
+ * @maxItems 4608
+ */
+export type Watermarks = NoticeSnapshotWatermark[]
+export type Notices1 = NoticeIn[]
 export type Servertime = string
 export type Archivesource = ("user" | "runtime" | "both") | null
 export type Archived = boolean
@@ -84,7 +103,7 @@ export type Latestturnendseq = number
 export type Pinned = boolean
 export type Pinnedat = string | null
 export type Projectid = string | null
-export type Runtime3 = "codex" | "claude" | "opencode" | "acp" | "dsh"
+export type Runtime4 = "codex" | "claude" | "opencode" | "acp" | "dsh"
 export type Sortat = string | null
 export type Sourceavailability = "available" | "archived" | "unavailable" | "deleted" | "missing" | "unknown"
 export type Sourceavailabilityreason = string | null
@@ -102,8 +121,8 @@ export type Error = {
   [k: string]: unknown
 } | null
 export type Externalsessionid1 = string | null
-export type Runtime4 = "codex" | "claude" | "opencode" | "acp" | "dsh"
-export type Sessionid4 = string
+export type Runtime5 = "codex" | "claude" | "opencode" | "acp" | "dsh"
+export type Sessionid5 = string
 export type Status3 = "idle" | "waiting" | "pending" | "running" | "stopping" | "waiting_approval" | "error" | "blocked"
 export type Statusreason = string | null
 export type Updatedat = string
@@ -114,16 +133,16 @@ export type Contenthash = string
 export type Createdat3 = string
 export type Id2 = string
 export type Orderseq = number
-export type Revision2 = number
+export type Revision3 = number
 export type Role = ("user" | "assistant" | "system" | "tool") | null
-export type Sessionid5 = string
+export type Sessionid6 = string
 export type Clientmessageid = string | null
 export type Derivedkey = string | null
 export type Event = string | null
 export type Itemid1 = string | null
 export type Itemtype = string | null
-export type Runtime5 = ("codex" | "claude" | "opencode" | "acp" | "dsh") | "platform"
-export type Sessionid6 = string | null
+export type Runtime6 = ("codex" | "claude" | "opencode" | "acp" | "dsh") | "platform"
+export type Sessionid7 = string | null
 export type Status4 = "pending" | "running" | "waiting_approval" | "done" | "failed" | "cancelled" | "interrupted"
 export type Type1 = "message" | "tool" | "artifact" | "marker" | "system"
 export type Updatedat1 = string
@@ -136,7 +155,8 @@ export interface ProtocolSessionSnapshotResponse {
   catalogs: Catalogs
   effectiveCapabilities: ProtocolCapabilitySet
   eventCursor: Eventcursor
-  notices: Notices
+  noticeSnapshot: NoticeSnapshot | null
+  notices: Notices1
   runtimeCapabilities: ProtocolCapabilitySet
   serverTime: Servertime
   session: SessionView
@@ -195,6 +215,14 @@ export interface ProtocolCapability {
 export interface Parameters {
   [k: string]: unknown
 }
+export interface NoticeSnapshot {
+  complete: Complete
+  leaseId: Leaseid
+  notices: Notices
+  scope: NoticeSnapshotScope
+  version: Version1
+  watermarks: Watermarks
+}
 export interface NoticeIn {
   actions?: Actions
   blocking?: NoticeBlocking | null
@@ -245,8 +273,20 @@ export interface NoticeSource {
   component?: Component
   operationId?: Operationid
   runtime?: Runtime2
+  runtimeId?: Runtimeid
   timelineItemId?: Timelineitemid
   [k: string]: unknown
+}
+export interface NoticeSnapshotScope {
+  runtime: Runtime3
+  runtimeId: Runtimeid1
+  sessionId: Sessionid4
+  sourceNamespace: Sourcenamespace
+}
+export interface NoticeSnapshotWatermark {
+  noticeId: Noticeid1
+  revision: Revision2
+  settled: Settled
 }
 export interface SessionView {
   archiveSource?: Archivesource
@@ -266,7 +306,7 @@ export interface SessionView {
   pinned?: Pinned
   pinnedAt?: Pinnedat
   projectId?: Projectid
-  runtime: Runtime3
+  runtime: Runtime4
   sortAt?: Sortat
   sourceAvailability?: Sourceavailability
   sourceAvailabilityReason?: Sourceavailabilityreason
@@ -286,9 +326,9 @@ export interface SessionRuntimeState {
   error?: Error
   externalSessionId?: Externalsessionid1
   metadata?: Metadata1
-  runtime: Runtime4
+  runtime: Runtime5
   selections?: Selections
-  sessionId: Sessionid4
+  sessionId: Sessionid5
   status?: Status3
   statusReason?: Statusreason
   updatedAt: Updatedat
@@ -314,9 +354,9 @@ export interface TimelineItem {
   createdAt: Createdat3
   id: Id2
   orderSeq: Orderseq
-  revision?: Revision2
+  revision?: Revision3
   role?: Role
-  sessionId: Sessionid5
+  sessionId: Sessionid6
   source: TimelineSource
   status: Status4
   type: Type1
@@ -333,7 +373,7 @@ export interface TimelineSource {
   event?: Event
   itemId?: Itemid1
   itemType?: Itemtype
-  runtime: Runtime5
-  sessionId?: Sessionid6
+  runtime: Runtime6
+  sessionId?: Sessionid7
   [k: string]: unknown
 }

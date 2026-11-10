@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from connector.core.json_kv import JsonKeyValueStore
+from connector.runtime_protocol.errors import RuntimeUnavailableError
 from connector.runtime_protocol.notice_delivery import (
     MAX_DELIVERY_BYTES,
     MAX_DELIVERY_ITEMS,
@@ -28,6 +29,7 @@ from connector.runtime_protocol.notice_delivery import (
     validate_delivery_response,
     validate_notice,
 )
+from connector.runtime_protocol.notice_snapshot_contract import validate_notice_snapshot
 
 DeliverySender = Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
 PendingReconciler = Callable[[], Awaitable[list[dict[str, Any]]]]
@@ -41,6 +43,12 @@ class NoticeOutboxIdentityConflict(NoticeOutboxResyncRequired):
     """A settled identity reappeared in the same stable native source."""
 
     code = "native_identity_conflict"
+
+
+class NoticeSnapshotNotReady(RuntimeUnavailableError):
+    """Read unavailable while calibration/delivery is pending; never resets it."""
+
+    code = "notice_snapshot_not_ready"
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +129,47 @@ class ReliableNoticeOutbox:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return copy.deepcopy(self._state)
+
+    def authoritative_snapshot(self) -> dict[str, Any]:
+        """Atomically copy one persisted, calibrated and fully ACKed view.
+
+        Reading never fences delivery or rotates a lease. Dirty intent is not
+        authority until acknowledged; callers may retry after the next drain.
+        """
+        with self._lock:
+            state = self._state
+            if (
+                self.needs_resync
+                or state["leaseId"] is None
+                or any(entry["dirty"] for entry in state["entries"].values())
+            ):
+                raise NoticeSnapshotNotReady("Notice snapshot is not ready")
+            pending, watermarks = [], []
+            for notice_id, entry in state["entries"].items():
+                settled = entry["notice"]["status"] in SETTLED_NOTICE_STATUSES
+                watermarks.append(
+                    {
+                        "noticeId": notice_id,
+                        "revision": entry["revision"],
+                        "settled": settled,
+                    }
+                )
+                if not settled:
+                    pending.append(copy.deepcopy(entry["notice"]))
+            watermarks.extend(
+                {"noticeId": notice_id, "revision": fact["revision"], "settled": True}
+                for notice_id, fact in state["facts"].items()
+            )
+            return validate_notice_snapshot(
+                {
+                    "version": 1,
+                    "scope": dict(self._scope),
+                    "leaseId": state["leaseId"],
+                    "complete": True,
+                    "notices": pending,
+                    "watermarks": watermarks,
+                }
+            )
 
     def put(self, notice: dict[str, Any]) -> int:
         """Persist the latest native observation, assigning a local revision."""

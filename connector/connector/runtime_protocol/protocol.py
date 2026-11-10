@@ -156,6 +156,14 @@ class AgentRuntime(ABC):
     ) -> tuple[SessionNotice, ...]:
         return ()
 
+    async def get_session_notice_snapshot(
+        self,
+        session_id: str,
+        external_session_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Optional authority envelope. None means unsupported, never empty authority."""
+        return None
+
     async def get_session_capabilities(
         self,
         session_id: str,

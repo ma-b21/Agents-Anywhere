@@ -27,6 +27,7 @@ from agent_server.core.notice_delivery import (
     canonical_json,
     delivery_digest,
 )
+from agent_server.core.notice_snapshot_contract import validate_notice_snapshot
 from agent_server.infra.redis_coordinator import RedisCoordinator
 from agent_server.infra.timeline_broker import TimelineBroker
 
@@ -51,6 +52,74 @@ class NoticeDeliveryService:
         self._max_scopes = max_scopes
         self._max_notices = max_notices
         self._local: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    async def validate_snapshot(
+        self, store: Any, connector_id: str, snapshot: dict[str, Any]
+    ) -> None:
+        """Read-only lease/ACK check. Never admit/reset, renew TTL or flush writes."""
+        validate_notice_snapshot(snapshot)
+        item = NoticeDeliveryItem(
+            **snapshot["scope"], deliveryId="snapshot-read", operation="admit"
+        )
+        await self._binding(store, connector_id, item)
+        lock_name = f"session-revision:{item.sessionId}"
+        async with self._coordinator.lock(lock_name):
+            await self._binding(store, connector_id, item)
+            key = self._key(connector_id, item)
+            if not self._coordinator.distributed:
+                epoch = await self._coordinator.server_epoch()
+                guard = await self._load(key)
+                self._validate_snapshot_guard(snapshot, guard, epoch)
+                return
+            try:
+                lock_key, token = self._coordinator.lock_fence(lock_name)
+                async with self._coordinator.client.pipeline(transaction=True) as pipe:
+                    await pipe.watch(lock_key, key)
+                    current_token = await pipe.get(lock_key)
+                    if isinstance(current_token, bytes):
+                        current_token = current_token.decode("utf-8")
+                    if current_token != token:
+                        raise NoticeDeliveryError("snapshot_stale")
+                    raw = await pipe.get(key)
+                    guard = json.loads(raw) if raw is not None else None
+                    epoch = await self._coordinator.server_epoch(client=pipe)
+                    self._validate_snapshot_guard(snapshot, guard, epoch)
+                    # Read-only EXEC verifies WATCH without modifying guard/TTL.
+                    pipe.multi()
+                    pipe.ping()
+                    await pipe.execute()
+            except WatchError:
+                raise NoticeDeliveryError("snapshot_stale") from None
+
+    @staticmethod
+    def _validate_snapshot_guard(
+        snapshot: dict[str, Any], guard: dict[str, Any] | None, epoch: str
+    ) -> None:
+        if (
+            guard is None
+            or guard["serverEpoch"] != epoch
+            or guard["leaseId"] != snapshot["leaseId"]
+            or guard["sourceNamespace"] != snapshot["scope"]["sourceNamespace"]
+        ):
+            raise NoticeDeliveryError("snapshot_stale")
+        facts = {fact["noticeId"]: fact for fact in snapshot["watermarks"]}
+        for notice_id, previous in guard["notices"].items():
+            fact = facts.get(notice_id)
+            if (
+                fact is None
+                or fact["revision"] != previous["revision"]
+                or fact["settled"] != previous["settled"]
+            ):
+                raise NoticeDeliveryError("snapshot_stale")
+        for notice in snapshot["notices"]:
+            previous = guard["notices"].get(notice["noticeId"])
+            if (
+                previous is None
+                or previous["settled"]
+                or previous["revision"] != notice["revision"]
+                or previous["digest"] != delivery_digest(notice)
+            ):
+                raise NoticeDeliveryError("snapshot_not_acknowledged")
 
     async def deliver(
         self, store: Any, connector_id: str, payload: NoticeDeliveryRequest

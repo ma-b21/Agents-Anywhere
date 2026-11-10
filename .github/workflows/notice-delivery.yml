@@ -56,12 +56,13 @@ jobs:
         if: matrix.project == 'server'
         run: |
           "$UV_PROJECT_ENVIRONMENT/bin/python" -m scripts.export_notice_delivery_schemas --check
-          "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest tests/test_notice_delivery.py tests/test_connector_ingress_dispatch.py tests/test_redis_infrastructure.py tests/test_runtime_state_sharing.py -q -p no:cacheprovider
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -m scripts.export_notice_snapshot_module --check
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest tests/test_notice_snapshot.py tests/test_notice_delivery.py tests/test_connector_ingress_dispatch.py tests/test_redis_infrastructure.py tests/test_runtime_state_sharing.py -q -p no:cacheprovider
       - name: Connector strict ACK, outbox and compatibility tests
         if: matrix.project == 'connector'
         run: >-
           "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest
-          tests/test_notice_delivery.py tests/test_ingest_recovery.py
+          tests/test_notice_snapshot.py tests/test_notice_delivery.py tests/test_ingest_recovery.py
           tests/test_connector_runtime_host.py tests/test_runtime_instance_binding.py
           tests/test_runtime_protocol.py tests/test_codex_notices.py
           tests/test_runtime_control_v2.py tests/test_runtime_rpc_params.py

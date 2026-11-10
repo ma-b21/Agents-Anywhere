@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from agent_server.core.email_settings import EmailSettingsUpdate, EmailSettingsView
+from agent_server.core.notice_snapshot_contract import validate_notice_snapshot
 from agent_server.core.runtime_identity import (
     RuntimeIdentity,
     RuntimeIdentityError,
@@ -1061,6 +1062,7 @@ class NoticeAction(BaseModel):
 
 class NoticeSource(BaseModel):
     runtime: RuntimeName | Literal["platform"] | None = None
+    runtimeId: str | None = None
     component: str | None = None
     approvalId: str | None = None
     timelineItemId: str | None = None
@@ -1094,8 +1096,46 @@ class Notice(NoticeIn):
     updatedAt: str
 
 
+class NoticeSnapshotScope(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    runtime: Literal["opencode"]
+    runtimeId: str = Field(min_length=1, max_length=256)
+    sessionId: str = Field(min_length=1, max_length=256)
+    sourceNamespace: str = Field(min_length=1, max_length=256)
+
+
+class NoticeSnapshotWatermark(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    noticeId: str = Field(min_length=1, max_length=256)
+    revision: int = Field(ge=1, le=2**53 - 1)
+    settled: bool
+
+
+class NoticeSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: Literal[1]
+    scope: NoticeSnapshotScope
+    leaseId: str = Field(pattern=r"^[a-f0-9]{64}$")
+    complete: Literal[True]
+    notices: list[NoticeIn] = Field(max_length=512)
+    watermarks: list[NoticeSnapshotWatermark] = Field(max_length=4608)
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_raw_snapshot(cls, value: Any) -> Any:
+        return validate_notice_snapshot(value)
+
+    @model_validator(mode="after")
+    def validate_public_snapshot(self) -> NoticeSnapshot:
+        # NoticeIn defaults/aliases can expand the public body past a wire
+        # budget even when the original ACKed JSON fits. Fail, never truncate.
+        validate_notice_snapshot(self.model_dump(mode="json", by_alias=True))
+        return self
+
+
 class RuntimeNoticeListResponse(BaseModel):
     notices: list[NoticeIn] = Field(default_factory=list)
+    noticeSnapshot: NoticeSnapshot | None = None
     serverTime: str
 
 

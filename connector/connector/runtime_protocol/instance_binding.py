@@ -34,6 +34,10 @@ from connector.runtime_protocol.models import (
     SessionSourceObservation,
     SessionState,
 )
+from connector.runtime_protocol.notice_snapshot_contract import (
+    NoticeSnapshotError,
+    validate_notice_snapshot,
+)
 from connector.runtime_protocol.protocol import AgentRuntime
 
 
@@ -648,6 +652,24 @@ class RuntimeInstance(AgentRuntime):
         return tuple(
             session_notice_for_instance(notice, self.instance) for notice in notices
         )
+
+    async def get_session_notice_snapshot(
+        self,
+        session_id: str,
+        external_session_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        value = await self.native_runtime.get_session_notice_snapshot(session_id, external_session_id)
+        if value is None:
+            return None
+        validate_notice_snapshot(value)
+        if (
+            value["scope"]["runtime"] != self.instance.runtime_type
+            or value["scope"]["runtimeId"] != self.instance.runtime_id
+            or value["scope"]["sessionId"] != session_id
+        ):
+            raise NoticeSnapshotError("Notice snapshot does not match runtime instance")
+        # Do not rebind/normalize raw notice bodies: their digest was ACKed.
+        return value
 
     async def get_session_capabilities(
         self,

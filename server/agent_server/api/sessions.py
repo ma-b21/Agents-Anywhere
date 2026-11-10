@@ -18,6 +18,7 @@ from fastapi import (
     WebSocket,
 )
 from loguru import logger
+from redis.exceptions import RedisError
 from starlette.requests import HTTPConnection
 
 from agent_server.api.connector_runtimes import (
@@ -50,6 +51,7 @@ from agent_server.core.models import (
     InteractionRespondRequest,
     MessageCreateRequest,
     NoticeIn,
+    NoticeSnapshot,
     RpcError,
     RpcResponsePayload,
     RuntimeNoticeListResponse,
@@ -121,6 +123,7 @@ from agent_server.services.effective_capabilities import (
     read_session_capability_facts,
 )
 from agent_server.services.event_recovery import EventRecoveryService
+from agent_server.services.notice_delivery import NoticeDeliveryError, NoticeDeliveryService
 from agent_server.services.session_meta_projection import (
     project_session_meta_for_dashboard,
 )
@@ -949,6 +952,7 @@ async def session_timeline(
 async def session_snapshot(
     session_id: str,
     background_tasks: BackgroundTasks,
+    connection: HTTPConnection,
     limit: int = Query(100, ge=1, le=500),
     user_id: str = Depends(current_user_id),
     db: Store = Depends(get_store),
@@ -980,7 +984,9 @@ async def session_snapshot(
         log_snapshot_stage("authorization", stage_started_at)
 
         stage_started_at = time.monotonic()
-        notices = await read_session_notices_for_snapshot(manager, session)
+        notice_result = await read_session_notice_result_for_snapshot(
+            manager, session, db=db, delivery=connection.app.state.notice_delivery
+        )
         log_snapshot_stage("notices", stage_started_at)
 
         stage_started_at = time.monotonic()
@@ -1057,7 +1063,8 @@ async def session_snapshot(
         ),
         timeline=ProtocolTimelineSnapshot(items=items, nextSeq=next_seq, hasMore=has_more),
         approvals=[],
-        notices=notices,
+        notices=notice_result.notices,
+        noticeSnapshot=notice_result.noticeSnapshot,
         effectiveCapabilities=effective_capabilities,
         runtimeCapabilities=runtime_capabilities,
         catalogs={
@@ -1605,6 +1612,7 @@ async def steer_session(
 @router.get("/{session_id}/runtime/notices", response_model=RuntimeNoticeListResponse)
 async def list_session_runtime_notices(
     session_id: str,
+    connection: HTTPConnection,
     user_id: str = Depends(current_user_id),
     db: Store = Depends(get_store),
     manager: ConnectorRpcManager = Depends(get_rpc),
@@ -1613,10 +1621,8 @@ async def list_session_runtime_notices(
         session = await db.get_session(session_id, user_id=user_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="session not found") from None
-    notices = await read_session_notices_from_connector(manager, session)
-    return RuntimeNoticeListResponse(
-        notices=notices,
-        serverTime=utc_now(),
+    return await read_session_notice_result(
+        manager, session, db=db, delivery=connection.app.state.notice_delivery
     )
 
 
@@ -1912,6 +1918,17 @@ async def read_session_notices_from_connector(
     manager: ConnectorRpcManager,
     session: SessionView,
 ) -> list[NoticeIn]:
+    # Legacy callers need notice context only, not a clearing authority claim.
+    return (await read_session_notice_result(manager, session)).notices
+
+
+async def read_session_notice_result(
+    manager: ConnectorRpcManager,
+    session: SessionView,
+    *,
+    db: Store | None = None,
+    delivery: NoticeDeliveryService | None = None,
+) -> RuntimeNoticeListResponse:
     params: dict[str, Any] = {
         "sessionId": session.id,
         "runtime": session.runtime,
@@ -1951,12 +1968,42 @@ async def read_session_notices_from_connector(
             },
         )
     try:
-        return [NoticeIn.model_validate(notice) for notice in raw_notices]
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "invalid_runtime_notices", "message": str(exc)},
-        ) from exc
+        raw_snapshot = result.get("noticeSnapshot")
+        snapshot = None
+        if raw_snapshot is not None:
+            snapshot = NoticeSnapshot.model_validate(raw_snapshot)
+            if (
+                snapshot.scope.runtime != session.runtime
+                or snapshot.scope.runtimeId != _session_runtime_id(session)
+                or snapshot.scope.sessionId != session.id
+                or raw_snapshot["notices"] != raw_notices
+            ):
+                raise ValueError("Notice snapshot scope or pending set mismatch")
+            if db is not None and delivery is not None:
+                # Digest check must precede normalization/default injection.
+                authority_unavailable = False
+                try:
+                    await delivery.validate_snapshot(db, session.connectorId, raw_snapshot)
+                except (RedisError, RuntimeError, OSError):
+                    authority_unavailable = True
+                if authority_unavailable:
+                    raise HTTPException(
+                        status_code=503,
+                        detail={"code": "runtime_notice_snapshot_unavailable", "message": "notice authority is unavailable"},
+                    )
+            else:
+                snapshot = None  # Legacy context-only read, no authority claim.
+        return RuntimeNoticeListResponse(
+            notices=[NoticeIn.model_validate(notice) for notice in raw_notices],
+            noticeSnapshot=snapshot,
+            serverTime=utc_now(),
+        )
+    except (ValueError, NoticeDeliveryError):
+        pass
+    raise HTTPException(
+        status_code=502,
+        detail={"code": "invalid_runtime_notices", "message": "invalid or stale runtime notice snapshot"},
+    )
 
 
 async def interaction_input_with_runtime_notice_context(
@@ -2036,6 +2083,20 @@ async def read_session_notices_for_snapshot(
         return await read_session_notices_from_connector(manager, session)
     except HTTPException:
         return []
+
+
+async def read_session_notice_result_for_snapshot(
+    manager: ConnectorRpcManager,
+    session: SessionView,
+    *,
+    db: Store,
+    delivery: NoticeDeliveryService,
+) -> RuntimeNoticeListResponse:
+    try:
+        return await read_session_notice_result(manager, session, db=db, delivery=delivery)
+    except HTTPException:
+        # Empty compatibility list is NOT an authoritative complete empty set.
+        return RuntimeNoticeListResponse(notices=[], noticeSnapshot=None, serverTime=utc_now())
 
 
 def _session_runtime_id(session: SessionView) -> str:

@@ -5,6 +5,10 @@ from typing import Any
 
 from connector.logging import logger
 from connector.runtime_protocol import AgentRuntime, RuntimeHostClient
+from connector.runtime_protocol.notice_snapshot_contract import (
+    NoticeSnapshotError,
+    validate_notice_snapshot,
+)
 from connector.server.runtime_rpc_params import (
     SessionCapabilityParams,
     SessionDiscoverParams,
@@ -159,6 +163,16 @@ async def read_session_notices(
     params: dict[str, Any],
 ) -> dict[str, Any]:
     parsed = SessionReadParams.parse(params)
+    snapshot = await runtime.get_session_notice_snapshot(parsed.session_id, parsed.external_session_id)
+    if snapshot is not None:
+        validate_notice_snapshot(snapshot)
+        if (
+            snapshot["scope"]["sessionId"] != parsed.session_id
+            or snapshot["scope"]["runtime"] != runtime.identity.runtime
+            or snapshot["scope"]["runtimeId"] != runtime.identity.runtime_id
+        ):
+            raise NoticeSnapshotError("Notice snapshot does not match requested session")
+        return {"notices": snapshot["notices"], "noticeSnapshot": snapshot}
     notices = await runtime.get_session_notices(
         parsed.session_id,
         parsed.external_session_id,

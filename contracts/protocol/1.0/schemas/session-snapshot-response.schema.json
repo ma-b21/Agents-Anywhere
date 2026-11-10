@@ -438,6 +438,119 @@
       "title": "NoticeIn",
       "type": "object"
     },
+    "NoticeSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "const": true,
+          "title": "Complete",
+          "type": "boolean"
+        },
+        "leaseId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Leaseid",
+          "type": "string"
+        },
+        "notices": {
+          "items": {
+            "$ref": "#/$defs/NoticeIn"
+          },
+          "maxItems": 512,
+          "title": "Notices",
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/NoticeSnapshotScope"
+        },
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "watermarks": {
+          "items": {
+            "$ref": "#/$defs/NoticeSnapshotWatermark"
+          },
+          "maxItems": 4608,
+          "title": "Watermarks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "scope",
+        "leaseId",
+        "complete",
+        "notices",
+        "watermarks"
+      ],
+      "title": "NoticeSnapshot",
+      "type": "object"
+    },
+    "NoticeSnapshotScope": {
+      "additionalProperties": false,
+      "properties": {
+        "runtime": {
+          "const": "opencode",
+          "title": "Runtime",
+          "type": "string"
+        },
+        "runtimeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Runtimeid",
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "sourceNamespace": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sourcenamespace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime",
+        "runtimeId",
+        "sessionId",
+        "sourceNamespace"
+      ],
+      "title": "NoticeSnapshotScope",
+      "type": "object"
+    },
+    "NoticeSnapshotWatermark": {
+      "additionalProperties": false,
+      "properties": {
+        "noticeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Noticeid",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "settled": {
+          "title": "Settled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "noticeId",
+        "revision",
+        "settled"
+      ],
+      "title": "NoticeSnapshotWatermark",
+      "type": "object"
+    },
     "NoticeSource": {
       "properties": {
         "approvalId": {
@@ -498,6 +611,18 @@
           ],
           "default": null,
           "title": "Runtime"
+        },
+        "runtimeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runtimeid"
         },
         "timelineItemId": {
           "anyOf": [
@@ -1319,6 +1444,17 @@
       "title": "Eventcursor",
       "type": "string"
     },
+    "noticeSnapshot": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoticeSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "notices": {
       "items": {
         "$ref": "#/$defs/NoticeIn"
@@ -1357,6 +1493,7 @@
     "timeline",
     "approvals",
     "notices",
+    "noticeSnapshot",
     "effectiveCapabilities",
     "runtimeCapabilities",
     "catalogs",
