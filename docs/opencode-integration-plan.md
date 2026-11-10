@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a只读发现/传输测试及独立审阅通过，接下来P2b Provider与来源身份，尚未实现完整只读同步或宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已通过测试及独立审阅、本提交交付；P2c严格ACK/只读同步待完成，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -394,7 +394,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 ### P2：Connector Provider + 只读同步
 
 - [x] P2a：实现可独立验证的loopback endpoint、注册文件读取、认证/版本探针与有界GET/SSE传输；不注册Provider、不导入会话、不开放写能力，见13.12。
-- [ ] P2b：Provider注册/非秘密配置、资源声明、持久来源generation与连续性隔离、可取消生命周期；不把连接世代当数据身份。
+- [x] P2b：内部Provider/非秘密配置、资源声明、持久来源generation与连续性隔离、可取消生命周期；不把连接世代当数据身份。默认Provider注册延至P2c只读闭环完成。
 - [ ] P2c：库存/历史/状态投影、事件窗口与恢复、严格分单位ingest ACK、notice权威pending baseline与故障注入；P2全部门禁通过才称只读运行时完成。
 - [ ] 实现attach发现、版本/认证、Provider注册、资源声明、可取消生命周期。
 - [ ] 实现REST/SSE fake覆盖、库存/历史/active/pending、稳定ID、分单位ACK checkpoint及notice同步白名单/校验、短stamp终态恢复和重连补偿。
@@ -495,7 +495,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
 | P1 | 协议与Server阶段完成，P1c已提交7367a938 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
-| P2 | P2a测试/审阅通过，随后P2b | 只读发现/传输完成，Provider/来源与同步投影待完成；见13.12 |
+| P2 | P2a已提交14bec2a2；P2b本提交交付 | 发现/传输、内部Provider/来源完成；只读投影与默认注册待P2c；见13.12–13.13 |
 | P0b、P3–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -616,3 +616,16 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 验证：主代理及独立审阅P0+P2a四模块269项通过（本阶段新增236）；6模块/3测试Ruff通过。实际客户端序列化对照固定OpenAPI及14条GET fixture；包含分页失败/循环/预算、逐字节Unicode/CRLF、EOF/取消、响应关闭OSError/HTTP异常、代理/重定向、错误体零读取及异常链检查。UNC/device预拒绝与stat→opened-handle替换不read/关闭已补正式测试。
 - 审阅修正：review_opencode_p1b_gate发现并复核修正非法authority后缀、异常上下文保留密码、凭据lone surrogate、UNC/device文件路径、查询编码预算、下一cursor非法/超限、分页中途失败及close错误回收。最终实现与增量测试均通过，无剩余阻断。旧核心四模块35通过；另一个含旧CodexProvider组合52通过/1跳过/4失败，为P1a已记录的Windows shell执行/权限/symlink/大小写基线，相关旧Provider/默认注册相对HEAD零差异。
 - 边界：未注册Provider、未发布库存/状态、未读取用户真实注册/密钥、未运行真实OpenCode/模型/uv，未构建UI/部署/推送。session分页结束仅证明传输完整，原生archived/parentID默认过滤和完整库存ACK仍由P2c核验；未把fake通过写成原生兼容性结论。保留用户既有改动及未归属临时目录，不混入提交。
+
+### 13.13 P2b完成记录
+
+- 交付内部Provider、静态非秘密配置、资源声明、attach生命周期和持久source身份；默认Provider注册推迟到P2c只读同步闭环完成，当前不对外广告半成品。配置验证只检查形状/安全参数，不消费来源确认、不探测/启动原生进程。
+- source身份在传入的实例KV中单文档保存固定owner、随机generation、最多8个已ACK的原生id+created锚点、pending challenge及最近消费回执。Supervisor传create_runtime前绑定已有RuntimeConfig.runtime_id，避免读取迁移自legacy KV的其他实例身份；不强转具体Host或拿可变session_namespace当owner。
+- 启动及连接世代变化先隔离，完整KV经所有锚点校准后至少一匹配且无明确冲突才延续；401/超时/非法响应不是404。首次、空/坏source字段或owner不匹配只允许显式new；整个共享KV不可读/写失败则阻断且不覆盖其他数据。逻辑来源变化只允许new；全部锚点消失/空锚点需continue或new。
+- 确认入口复用静态配置sourceDecision(none/continue/new)+sourceConfirmation，challenge在现有runtime错误说明中显示，绑定owner/旧generation/当前目标/nonce；同token同action重试不再次换代，旧token不能授权未来变更。首次消费后首次完整库存ACK前可幂等续接，已ACK空库在下次冷启动仍需重新确认。成功落盘后才允许来源发布；密码轮换不自动换generation。
+- Windows/Web现有通用schema配置可操作确认字段；Android当前仅渲染少量专用字段，P5须补通用字段/错误详情，P2内部可先从桌面配置。首次绑定多一次明确确认，是现有身份保护的实现步骤，不改变D1–D3范围。
+- 测试：只用fake transport/锚点和独立KV；覆盖首次/重启/删锚点/冲突/401/密码轮换/目标变更、消费与落盘崩溃、旧token/跨实例/坏KV、generation fence、只关自身资源和旧Supervisor/Provider回归。P2c再实现所有发布/ACK及notice权威baseline；本步不以健康探针通过代替同步验收。
+- 实现：内部Provider/schema/attach、单文档来源身份及实例绑定。停止请求在等待连接I/O前立即fence，迟到探针不能恢复已停止身份；关闭异常不吞掉原始来源确认提示。首版single/max=1在配置实例准入即阻断discovery/manual别名，静态claims另覆盖同逻辑来源/可规范化endpoint，不为声明资源擅自探测服务。
+- 主代理组合回归：P0/P2a、identity、Provider和Supervisor七模块397 passed；相关旧九模块233 passed /2 skipped /5 deselected。五项为既有Windows限制：两个POSIX shell可执行检查、两个无符号链接权限检查、一个Codex路径大小写精确断言，均在未修改Provider直接路径失败；未更改/掩盖其实现。身份模块63项，含原子写已落盘但本地回执丢失的恢复测试；新模块Ruff通过。
+- 独立审阅发现停止/启动失败的清理await若被取消会丢客户端所有权，已修正为runtime保有的shield关闭任务：调用方取消仍继续关闭，重试stop或新start先join同一清理，任务完成才释放引用，不记录可能敏感的关闭异常。两种取消路径均有新增测试；独立复核397项通过，最终审阅通过，本提交交付。
+- 边界：未默认注册OpenCode、未发布库存/会话/notice、未操作真实原生服务或模型；P2c正在另一个工作单元补严格ACK，不能以本提交验证替代完整同步或日用验收。

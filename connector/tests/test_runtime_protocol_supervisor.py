@@ -33,6 +33,7 @@ class FakeHost(RuntimeHostClient):
 
 def test_storage_is_prepared_before_provider_creation_and_failure_blocks_start(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
+
     from connector.server.runtime_host import ConnectorRuntimeHost
     from connector.server.sync_state import JsonSyncStateStore
 
@@ -852,3 +853,39 @@ def test_runtime_protocol_supervisor_enforces_single_policy() -> None:
 
 async def _append(target: list[Any], value: Any) -> None:
     target.append(value)
+
+
+@pytest.mark.parametrize("runtime_id", ["fake", "rti_bound"])
+def test_create_runtime_receives_instance_bound_config(runtime_id):
+    async def run():
+        provider = FakeProvider()
+        original_validate = provider.validate_config
+
+        async def validate(values):
+            from dataclasses import replace
+
+            config = await original_validate(values)
+            return replace(
+                config, metadata={"custom": "preserved", "runtimeId": "untrusted"}
+            )
+
+        provider.validate_config = validate
+        supervisor = RuntimeSupervisor((provider,), FakeHost())
+        spec = RuntimeInstanceSpec(runtime_id, "fake", "Bound")
+        runtime = await supervisor.start(spec, {"mode": "auto"}, revision=17)
+        created = provider.created[0]
+        assert created.runtime_id == runtime_id
+        assert created.runtime == "fake"
+        assert created.revision == 17
+        assert created.metadata == {
+            "custom": "preserved",
+            "runtimeType": "fake",
+            "runtimeId": runtime_id,
+        }
+        assert created.values == {"mode": "auto"}
+        assert runtime.identity.runtime_id == runtime_id
+        # Binding is provider-facing, not a mutation of the validated config.
+        assert supervisor.entry(runtime_id).config.runtime_id is None
+        await supervisor.stop(runtime_id)
+
+    asyncio.run(run())

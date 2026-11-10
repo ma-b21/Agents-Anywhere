@@ -15,6 +15,7 @@ from connector.runtime_protocol.host import RuntimeHostClient
 from connector.runtime_protocol.instance_binding import (
     RuntimeInstance,
     RuntimeInstanceHost,
+    runtime_config_for_instance,
 )
 from connector.runtime_protocol.instance_models import (
     MAX_CONFIG_REVISION,
@@ -334,7 +335,9 @@ class RuntimeSupervisor:
                 source_key=_provider_source_key(entry.provider, config),
                 status_reporter=report_health,
             )
-            native_runtime = await entry.provider.create_runtime(config, scoped_host)
+            native_runtime = await entry.provider.create_runtime(
+                runtime_config_for_instance(config, instance), scoped_host,
+            )
             bound_runtime = RuntimeInstance(
                 instance=instance,
                 native_runtime=native_runtime,
