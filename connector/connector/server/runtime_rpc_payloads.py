@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from typing import Any
 
@@ -189,6 +190,41 @@ def server_payload_without_turn_data(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [server_payload_without_turn_data(item) for item in value]
     return value
+
+
+def opencode_timeline_payload_without_turn_data(
+    params: dict[str, Any], *, items_key: str
+) -> dict[str, Any]:
+    """Keep only the recognized timeline item.content path opaque.
+
+    Call after strict JSON freezing. A tool argument named turnId is data, not a
+    runtime-owned turn identifier. Do not exempt metadata/source or arbitrary
+    other fields named content; legacy Runtime callers keep the old cleaner.
+    """
+    cleaned = server_payload_without_turn_data(
+        {key: value for key, value in params.items() if key != items_key}
+    )
+    if items_key not in params:
+        return cleaned
+
+    def clean_item(value):
+        if not isinstance(value, Mapping):
+            return server_payload_without_turn_data(value)
+        result = server_payload_without_turn_data(
+            {key: item for key, item in value.items() if key != "content"}
+        )
+        if "content" in value:
+            result["content"] = copy.deepcopy(value["content"])
+        return result
+
+    value = params[items_key]
+    if items_key == "items" and isinstance(value, list):
+        cleaned[items_key] = [clean_item(item) for item in value]
+    elif items_key == "item":
+        cleaned[items_key] = clean_item(value)
+    else:
+        cleaned[items_key] = server_payload_without_turn_data(value)
+    return cleaned
 
 
 def _operation_result_without_turn_data(value: Any) -> Any:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any, ClassVar
 
 from loguru import logger
@@ -91,7 +92,16 @@ class ConnectorNotificationService:
         method: str,
         params: dict[str, Any],
     ) -> IngestEffect:
-        if method != "session.turnEnded":
+        if (
+            method in {"timeline.sync", "timeline.itemUpsert"}
+            and params.get("runtime") == "opencode"
+        ):
+            # Only item.content is application JSON. The normal handler still
+            # checks the immutable session binding before accepting OpenCode.
+            params = _opencode_timeline_without_runtime_turn_ids(
+                params, items_key="items" if method == "timeline.sync" else "item"
+            )
+        elif method != "session.turnEnded":
             params = _without_runtime_turn_ids(params)
         if method == "approval.requested":
             raise NotificationValidationError(
@@ -1667,3 +1677,33 @@ def _without_runtime_turn_ids(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_runtime_turn_ids(item) for item in value]
     return value
+
+
+def _opencode_timeline_without_runtime_turn_ids(
+    params: dict[str, Any], *, items_key: str
+) -> dict[str, Any]:
+    """Preserve recognized item.content, not runtime-owned control fields."""
+    cleaned = _without_runtime_turn_ids(
+        {key: value for key, value in params.items() if key != items_key}
+    )
+    if items_key not in params:
+        return cleaned
+
+    def clean_item(value):
+        if not isinstance(value, dict):
+            return _without_runtime_turn_ids(value)
+        result = _without_runtime_turn_ids(
+            {key: item for key, item in value.items() if key != "content"}
+        )
+        if "content" in value:
+            result["content"] = copy.deepcopy(value["content"])
+        return result
+
+    value = params[items_key]
+    if items_key == "items" and isinstance(value, list):
+        cleaned[items_key] = [clean_item(item) for item in value]
+    elif items_key == "item":
+        cleaned[items_key] = clean_item(value)
+    else:
+        cleaned[items_key] = _without_runtime_turn_ids(value)
+    return cleaned

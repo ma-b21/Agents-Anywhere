@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba已提交；有界批次规划通过测试/独立审阅，接下来先补Host/Server合法工具参数保真门禁，再接receipt journal及历史/实时发布。各单元提交与证据见13.12–13.28。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba与有界批次规划2ab02a71已提交；Host/Server合法工具参数保真门禁已通过测试与独立审阅，接下来接receipt journal及历史/实时发布。各单元提交与证据见13.12–13.28。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -785,3 +785,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立审阅另发现Host递归去turn清理会修改合法工具参数内的turnId/turn_id，而不重算contentHash；目前纯planner和直接Server handler桥接不经过该路径，不能据此声称Host保真/ACK闭环。下一独立单元先修OpenCode strict通道、保留旧Runtime行为并补真实Host回归，再继续receipt journal/发布。
 - 主代理最终5模块277 passed（含44项planner），两文件Ruff check/format通过。独立review_opencode_p1b_gate最终Connector19模块1028 passed、Server3模块119 passed/7桥接未skip，全部exit0；planner两文件及Server桥接一文件Ruff check/format和限定diff通过。两份文档与纯规划边界一致，审阅无剩余阻断；重叠组合不相加为唯一总数。
 - 追查发现Server ConnectorNotificationService分发层也调用递归去turn函数，直接handler桥接绕过了它；下一单元须连同真实Server分发/HTTP一起修复测试，不止修改Connector Host。该缺口不影响当前纯计划独立提交，但阻断实际发布/Provider启用。未推送/部署或操作真实服务。
+
+### 13.28 OpenCode严格时间线opaque content保真完成记录
+
+- 前置纯planner已提交2ab02a71。根因是Connector strict Host与Server通知分发都把所有嵌套turnId/turn_id当运行时控制字段删除，合法工具input中的同名参数也丢失，contentHash/ledger digest随之不再对应传输事实。不能通过重算hash掩盖正文丢失。
+- 修复仅在OpenCode strict Host的timeline.sync/items[*].content与timeline.itemUpsert/item.content，以及Server显式runtime=opencode的这两条通知路径保留opaque JSON原值；通知/条目/source等外层控制字段仍按原规则清理。来源权限仍由实际immutable session binding核验，不凭raw runtime或content字段授权。其他Runtime、普通通知、notice与session.turnEnded规则不变。
+- 先strict有限JSON/预算冻结再做路径明确的保真；不全局豁免所有名为content的字段，也不因缺content填造新值。测试需包含多层dict/list同名键、正文字符串/标量、坏形状/循环/预算、调用前后变更隔离、外层turn字段仍移除、旧Runtime递归行为、spoofed binding拒绝及实际Host→Server分发/HTTP→SQLite的hash/参数保真。
+- 仍不接Runtime启动、真实服务、模型或Provider注册；测试与独立审阅通过后单独本地提交，随后继续receipt journal及发布接线。
+- 已实现两个精确路径清理器：先有限JSON/预算冻结，仅直接item.content深拷贝原值，外层/source/metadata和其他名为content的字段仍清理；缺字段/坏容器不填造有效数据。Connector首组5模块118 passed；Server首组2模块23 passed，包含实际Host→真实分发、HTTP及immutable绑定spoof拒绝；新增真实Host输出原样→带鉴权HTTP的桥接，扩大回归/独立审阅进行中。
+- 主代理扩大Connector30模块1362 passed；Server9模块271 passed（含新增鉴权HTTP两项前的9桥接），均exit0。再补的实际Host输出→鉴权HTTP两项2 passed/9 deselected；首跑新fixture误把rti_open当provider类型，保留前缀校验正确拒绝，已改用opencode descriptor+正式create_device_runtime，仅固定随机实例ID，未修改请求或绕过准入。最终桥接共11项，独立全组结果待补。
+- 独立review_opencode_p1b_gate最终审阅通过：Connector22模块1161 passed、Server6模块204 passed（当时9桥接），最新版11桥接另行全量复跑11 passed、未skip；新增2项HTTP单跑也通过，不将重叠组合相加。原失败Host探针、Unicode/non-BMP/null/bool hash保真及content/source/metadata共享alias隔离探针通过；Connector三文件、Server三文件Ruff check、新测试三文件format及限定diff通过。
+- 无剩余代码/文档阻断。本单元仅关闭实际Host/Server路径的content清理门禁，不是receipt持久化、发布调度、原生E2E或三端UI验收；默认Provider仍关闭。独立本地提交后继续receipt journal，不推送、部署或操作真实服务。

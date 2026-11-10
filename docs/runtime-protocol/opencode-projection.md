@@ -455,16 +455,24 @@ The planner sends nothing and does not perform fairness/coalescing across
 sessions, enforce a runtime's in-flight task count, acknowledge delivery or clear
 dirty. The later scheduler must send at most one bounded request at a time and
 yield between batches. Current cross-project planning tests exercise Connector
-plans directly through Server models/handler with isolated SQLite; they do not
-claim that the real Host preserves every possible tool argument yet.
+plans directly through Server models/handler with isolated SQLite. The separate
+Host-content tests below additionally exercise its actual notification boundary.
 
-An additional Host/Server integration gate was found during independent review:
-`server_payload_without_turn_data` currently strips keys named `turnId`/`turn_id`
-recursively, including legitimate tool input JSON. The strict OpenCode Host path
-and Server notification dispatcher must preserve opaque timeline content while
-removing runtime-owned turn fields, with a real-Host and dispatcher/HTTP
-hash/argument round trip, before publication is wired in. Other
-Runtime sanitization behavior must remain unchanged.
+Independent review found recursive turn-key cleanup changing legal tool arguments
+without updating content hashes. The OpenCode strict Host and explicit
+`runtime=opencode` Server dispatcher now preserve and detach opaque JSON **only**
+at `timeline.sync`'s `items[*].content` and `timeline.itemUpsert`'s `item.content`.
+This keeps legitimate nested `turnId`/`turn_id` arguments, lists and arbitrary
+JSON values intact. Other fields, including item/source/metadata control fields
+and other objects named `content`, retain their existing recursive cleanup.
+Missing content is not invented, malformed item containers are not normalized
+into valid input, and strict Host JSON/budget checks still precede the exemption.
+The raw runtime opt-in does not authorize a session: actual handler/repository
+immutable binding checks still reject spoofed legacy sessions. Ordinary channels,
+other Runtimes, notices and dedicated `session.turnEnded` semantics are unchanged.
+Separate tests cover real scoped Host→Server dispatcher/authenticated HTTP→SQLite
+tool input and matching hash round trips. This closes that content-cleaning gate,
+not the remaining scheduler, native calibration or receipt-journal requirements.
 
 ## Remaining integration requirements
 

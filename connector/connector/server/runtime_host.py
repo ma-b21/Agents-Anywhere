@@ -31,6 +31,7 @@ from connector.server.runtime_rpc_payloads import (
     DeferredServerPayload,
     capability_set_payload,
     model_catalog_payload,
+    opencode_timeline_payload_without_turn_data,
     permission_catalog_payload,
     server_payload_without_turn_data,
     session_notice_payload,
@@ -151,7 +152,16 @@ class ConnectorRuntimeHost(RuntimeHostClient):
                     **item["params"], "runtime": "opencode", "runtimeId": runtime_id or runtime,
                 },
             })
-        frozen = server_payload_without_turn_data(strict_ingest_request(bound)["notifications"])
+        frozen = strict_ingest_request(bound)["notifications"]
+        for item in frozen:
+            method = item["method"]
+            if method in {"timeline.sync", "timeline.itemUpsert"}:
+                item["params"] = opencode_timeline_payload_without_turn_data(
+                    item["params"],
+                    items_key="items" if method == "timeline.sync" else "item",
+                )
+            else:
+                item["params"] = server_payload_without_turn_data(item["params"])
         # A custom callback must satisfy exactly the same complete receipt
         # boundary as HTTP. Its mutation cannot alter index/method bindings.
         receipt = await self._strict_ingest_notifications(copy.deepcopy(frozen))

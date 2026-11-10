@@ -8,26 +8,36 @@ import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from runtime_fixtures import describe_inventory
+from test_backend_mvp import create_connector_and_session, make_client
 from test_opencode_session_identity import RUNTIME_ID, upsert
 from test_opencode_timeline_ingest import store as store  # noqa: PLC0414 -- pytest fixture re-export
 
 from agent_server.core.models import TimelineItemIn
 from agent_server.core.opencode_timeline import OpenCodeTimelineError, validate_batch
+from agent_server.infra.repositories import device_runtimes as runtime_repository
 from agent_server.infra.repositories.facade import Store
-from agent_server.services.connector_notifications import TimelineNotificationHandler
+from agent_server.services.connector_notifications import (
+    ConnectorNotificationService,
+    TimelineNotificationHandler,
+)
 
 _CONNECTOR_SCRIPT = r"""
 import asyncio, copy, json, tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock
+from connector.runtime_protocol import RuntimeInstanceSpec
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.identity import SourceIdentityError, SourceIdentityStore, SourceTarget
 from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_wire import canonical_timeline_item
 from connector.runtimes.opencode.timeline_index import TimelineIndex
 from connector.runtimes.opencode.timeline_parts import PartLedger
 from connector.runtimes.opencode.timeline_batches import plan_message_batches
-from connector.server.runtime_host import _timeline_item_payload
+from connector.server.runtime_host import ConnectorRuntimeHost, _timeline_item_payload
 
 class KV:
     def __init__(self): self.values = {}
@@ -65,7 +75,7 @@ async def run():
         ledger = PartLedger(index, runtime_id="rti_open")
         def tool(tool_id):
             return dict(type="tool", id=tool_id, name="fixture", time={"created":1},
-                        state={"status":"completed", "input":{}, "content":[{"type":"text", "text":"output"}]})
+                        state={"status":"completed", "input":{"turnId":"argument","nested":[{"turn_id":"nested","keep":1}]}, "content":[{"type":"text", "text":"output"}]})
         for name, parts in (("ledger_initial", [tool("tool_a"), tool("tool_b")]),
                             ("ledger_removed", [tool("tool_b")]),
                             ("ledger_restored", [tool("tool_a"), tool("tool_b")])):
@@ -79,7 +89,19 @@ async def run():
         batches = plan_message_batches(prepared, **args)
         planned = [json.loads(batch.payload) for batch in batches]
         mappings = [[[dict(id=item.item_id, revision=item.revision, digest=item.digest) for item in unit] for unit in batch.units] for batch in batches]
-    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result, planned=planned, mappings=mappings)))
+    hosted = {}
+    async def capture(notifications):
+        hosted[notifications[0]["method"]] = copy.deepcopy(notifications)
+        return dict(accepted=len(notifications), rejected=[])
+    host = RuntimeInstanceHost(ConnectorRuntimeHost("conn_a", AsyncMock(), AsyncMock(), strict_ingest_notifications=capture), RuntimeInstanceSpec("rti_open", "opencode", "Open"))
+    for method in ("timeline.sync", "timeline.itemUpsert"):
+        items = copy.deepcopy(result["ledger_initial"])
+        items[-1]["turnId"] = "runtime-control"
+        items[-1]["source"]["turn_id"] = "runtime-control"
+        params = dict(runtime="opencode", runtimeId="rti_open", sessionId=identity.session_id(source,"ses_bridge"), externalSessionId="ses_bridge", turnId="runtime-control")
+        params.update(dict(items=items, complete=False) if method=="timeline.sync" else dict(item=items[-1]))
+        await host.publish_runtime_notifications_strict("opencode", [dict(method=method, params=params)])
+    print(json.dumps(dict(session_id=identity.session_id(source, "ses_bridge"), generation=source.generation, items=result, planned=planned, mappings=mappings, hosted=hosted)))
 asyncio.run(run())
 """
 
@@ -315,3 +337,96 @@ def test_actual_planner_obeys_server_expanded_model_budget_and_ingests_all_parts
         assert sum(row.content["opencodeProjection"]["hidden"] for row in rows) == 3
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["timeline.sync", "timeline.itemUpsert"])
+def test_real_host_through_server_dispatcher_preserves_nested_tool_input_and_hash(
+    store, bridge, method
+):
+    async def run():
+        await upsert(store, bridge.session_id, external="ses_bridge")
+        realtime = SimpleNamespace(apply=AsyncMock(return_value=False))
+        service = ConnectorNotificationService(store, realtime)
+        values = bridge.hosted[method]
+        for value in values:
+            await service.apply(
+                connector_id="conn_a", method=value["method"], params=value["params"]
+            )
+        rows = await store.timeline.read(bridge.session_id)
+        expected = bridge.items["ledger_initial"][-1]
+        row = next(item for item in rows if item.id == expected["id"])
+        assert (
+            row.content == expected["content"]
+            and row.contentHash == expected["contentHash"]
+        )
+        assert row.content["input"] == {
+            "turnId": "argument",
+            "nested": [{"turn_id": "nested", "keep": 1}],
+        }
+        captured = realtime.apply.await_args.kwargs["params"]
+        assert "turnId" not in captured
+        item = captured["items"][-1] if method == "timeline.sync" else captured["item"]
+        assert "turnId" not in item and "turn_id" not in item["source"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["timeline.sync", "timeline.itemUpsert"])
+def test_real_host_bytes_through_authenticated_http_preserve_tool_content(
+    tmp_path, bridge, method, monkeypatch
+):
+    with make_client(tmp_path) as client:
+        connector_id, token, _, _ = create_connector_and_session(client)
+        value = client.app.state.store
+        discovery = describe_inventory(
+            {
+                "runtimes": [
+                    {
+                        "runtimeId": "opencode",
+                        "displayName": "OpenCode",
+                        "status": "running",
+                    }
+                ]
+            }
+        )
+        asyncio.run(
+            value.replace_connector_runtime_types(connector_id, discovery.runtimeTypes)
+        )
+        # Create a real named instance with a deterministic fixture ID, not a
+        # provider type using the reserved rti_ prefix.
+        monkeypatch.setattr(
+            runtime_repository, "generate_runtime_instance_id", lambda: RUNTIME_ID
+        )
+        asyncio.run(
+            value.create_device_runtime(
+                connector_id,
+                runtime_type="opencode",
+                name="OpenCode",
+                config={},
+                active=True,
+            )
+        )
+        asyncio.run(
+            upsert(
+                value,
+                bridge.session_id,
+                connector=connector_id,
+                runtime_id=RUNTIME_ID,
+                external="ses_bridge",
+            )
+        )
+        response = client.post(
+            "/connector/ingest",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"notifications": bridge.hosted[method]},
+        )
+        assert response.status_code == 200 and response.json()["accepted"] == 1, (
+            response.text
+        )
+        rows = asyncio.run(value.timeline.read(bridge.session_id))
+        expected = bridge.items["ledger_initial"][-1]
+        row = next(item for item in rows if item.id == expected["id"])
+        assert (
+            row.content == expected["content"]
+            and row.contentHash == expected["contentHash"]
+        )
