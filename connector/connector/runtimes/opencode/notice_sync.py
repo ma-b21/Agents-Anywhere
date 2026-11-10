@@ -25,6 +25,10 @@ from connector.runtimes.opencode.identity import (
     SourceIdentityStore,
     VerifiedSource,
 )
+from connector.runtimes.opencode.notice_storage import (
+    BudgetedNoticeStore,
+    OpenCodeNoticeStorageError,
+)
 from connector.runtimes.opencode.pending_notices import PendingNoticeReader
 from connector.runtimes.opencode.session_sync import (
     OpenCodeCalibrationChanged,
@@ -43,6 +47,7 @@ _SAFE_ERRORS = (
     OpenCodeTransportError,
     NoticeOutboxResyncRequired,
     NoticeDeliveryProtocolError,
+    OpenCodeNoticeStorageError,
 )
 
 
@@ -84,6 +89,7 @@ class NoticeReconciler:
         runtime_id: str,
         session_lock: asyncio.Lock,
         publication_lock: asyncio.Lock,
+        notice_store: BudgetedNoticeStore | None = None,
     ):
         if (
             not isinstance(session_lock, asyncio.Lock)
@@ -116,16 +122,22 @@ class NoticeReconciler:
             separators=(",", ":"),
         )
         self._key = "opencode.notices." + hashlib.sha256(key.encode()).hexdigest()
+        if notice_store is not None:
+            if not isinstance(notice_store, BudgetedNoticeStore):
+                raise TypeError("OpenCode notices require a budgeted storage owner")
+            notice_store.assert_binding(host.runtime_kv, identity, source)
         failed = False
         try:
             self._outbox = ReliableNoticeOutbox(
-                host.runtime_kv,
+                notice_store if notice_store is not None else host.runtime_kv,
                 self._key,
                 session_id=self._session_id,
                 runtime_id=runtime_id,
                 source_namespace=host.session_namespace,
                 deliver=self._deliver,
             )
+        except OpenCodeNoticeStorageError:
+            raise
         except Exception:  # noqa: BLE001 -- storage paths/errors stay local
             failed = True
         if failed:

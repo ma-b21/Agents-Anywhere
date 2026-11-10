@@ -307,6 +307,17 @@ class LiveEventWindow:
         self._mark_dirty(native_id)
         return True
 
+    def release_session_proof(self, proof: SessionCleanProof) -> bool:
+        """Forget only an original clean cache capability, not accepted facts.
+
+        Idle owner eviction is not a new native change: it must not dirty a
+        previously calibrated session or revoke unrelated inventory work.
+        """
+        if not self.is_sealed(proof):
+            return False
+        self._clean.pop(proof.session_id)
+        return True
+
     def mark_inventory_reconciled(self, ticket: WindowTicket) -> bool:
         """Not a business-complete inventory ACK; only release a stable window."""
         if (

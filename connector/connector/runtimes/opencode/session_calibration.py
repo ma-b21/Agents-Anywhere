@@ -80,6 +80,7 @@ class SessionCalibrationOwner:
         history_lock: asyncio.Lock,
         publication_lock: asyncio.Lock,
         snapshot_bytes: int = MAX_CACHED_SNAPSHOT_BYTES,
+        notice_store=None,
     ):
         locks = (session_lock, history_lock, publication_lock)
         if (
@@ -135,6 +136,7 @@ class SessionCalibrationOwner:
             runtime_id=runtime_id,
             session_lock=asyncio.Lock(),
             publication_lock=publication_lock,
+            notice_store=notice_store,
         )
         self._check_scope()
 
@@ -218,6 +220,23 @@ class SessionCalibrationOwner:
         """
         self._generation += 1
         self._discard(self._attempt)
+
+    def release_cache(self) -> None:
+        """IO-free idle eviction, not a new native change or discarded ACK.
+
+        Never use this to abandon in-flight work. Runtime cancellation/recovery
+        still needs invalidate(), which marks its original session dirty.
+        """
+        if self._session_lock.locked() or (
+            self._attempt is not None and self._proof is None
+        ):
+            raise OpenCodeCalibrationChanged()
+        proof = self._proof
+        self._generation += 1
+        self._attempt = self._proof = self._layout = self._snapshot = None
+        if proof is not None:
+            self._originals[-1].release_session_proof(proof)
+        self._notices.invalidate()
 
     def _freeze(self, value):
         encoded = bytearray()

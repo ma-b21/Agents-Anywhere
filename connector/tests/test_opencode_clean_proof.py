@@ -290,3 +290,42 @@ def test_closed_window_cannot_grant_forged_clean_proof():
     window = LiveEventWindow()
     assert not window.is_sealed(SessionCleanProof(0, 1, "ses_one"))
     assert window.clean_proof_count == 0 and not window.connected
+
+
+def test_release_clean_cache_revokes_only_proof_without_inventing_inventory_work():
+    window = opened()
+    _, proof = sealed(window)
+    _, other = sealed(window, "ses_other")
+    inventory = window.begin_inventory()
+    original = window.epoch, window._serial, window.runtime_dirty, window.dirty_sessions
+    assert window.release_session_proof(proof)
+    assert not window.is_sealed(proof) and window.is_sealed(other)
+    assert original == (
+        window.epoch,
+        window._serial,
+        window.runtime_dirty,
+        window.dirty_sessions,
+    )
+    assert window.is_current(inventory)
+    assert window.mark_inventory_reconciled(inventory)
+    assert not window.runtime_dirty
+
+
+@pytest.mark.parametrize("kind", ["copy", "old", "foreign", "ticket", "none"])
+def test_failed_release_cannot_revoke_new_owner_or_inventory(kind):
+    window = opened()
+    _, old = sealed(window)
+    ticket, proof = sealed(window)
+    foreign = opened()
+    _, foreign_proof = sealed(foreign)
+    invalid = {
+        "copy": replace(proof),
+        "old": old,
+        "foreign": foreign_proof,
+        "ticket": ticket,
+        "none": None,
+    }[kind]
+    inventory = window.begin_inventory()
+    assert not window.release_session_proof(invalid)
+    assert window.is_sealed(proof) and window.is_current(inventory)
+    assert not window.dirty_sessions

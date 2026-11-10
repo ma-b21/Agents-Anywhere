@@ -1070,6 +1070,67 @@ This helper is currently exercised only with synthetic native REST and offline
 real Host/Server HTTP receipts; it is not wired to a Provider or noticeSnapshot
 RPC, and does not establish live OpenCode end-to-end behavior.
 
+## Bounded calibration scheduling and persistent notice budget
+
+`CalibrationPool` owns at most four resident session owners/workers and admits
+at most 32 awaiting callers, including each leader. These limits and its per-owner
+256 KiB frozen snapshot budget can only be reduced. Same-session callers share
+one shielded task; cancellation only removes that caller. With no callers, a
+worker still completes or fails once, and its exception is observed. There is no
+automatic retry, timer or waiting work queue. A fifth session when all slots are
+busy fails explicitly; only an idle LRU owner's cache may be released and evicted.
+`snapshot` uses existing owners only and never schedules calibration.
+
+Idle eviction is not a native change. `release_cache` requires an idle, non-held
+overall lock and no unsealed attempt; it releases only the original registered
+clean proof and notice readiness. `release_session_proof` is an original-object
+CAS that leaves dirty, inventory ticket, epoch and serial unchanged. This avoids
+an endless dirty/recalibration cycle when the inventory exceeds four sessions.
+Native revocation/reset/close still use dirty-producing invalidation. Copies,
+stale/foreign proofs and already FIFO-evicted proofs cannot release a replacement.
+
+Cancelled-but-unfinished workers retain their slots and exclusive outbox-key
+ownership. IO-free `revoke` invalidates and cancels once, but cannot immediately
+replace that key's owner. Done callbacks only observe errors and CAS-clear the
+original entry. Each returning caller rechecks generation, entry, original scope
+and, for ready, the worker's exact sealed attempt: a revoke or newer attempt
+between worker completion and caller resumption cannot certify an old result.
+
+`reset` and permanent `close` first reject admission, invalidate all owners and
+cancel owned workers, then await them through one retained shielded cleanup task.
+Concurrent callers reuse that task; close can upgrade an ongoing reset to a
+permanent stop. Repeated cancellation of a caller cannot disown cleanup. Old
+waiters remain counted until their own finally; lifecycle changes never zero
+their counter. All control methods check their original event loop before any
+mutation, without storage IO. The pool borrows its client and window: it neither
+closes/opens them nor clears runtime/inventory dirty. Reset only resumes the
+original dependencies; replacing a source/client requires closing the old pool.
+An explicit first yield registers cleanup ownership before an empty drain can
+complete under an eager task factory. Original shared locks and configured limits
+are also fixed by identity; later owners cannot silently use replacement locks.
+
+All pool owners explicitly receive one `BudgetedNoticeStore`, bound to the Host's
+original real `JsonKeyValueStore`, identity and verified source; the Host's global
+KV reference is never replaced. Under that KV object's RLock, each operation
+reloads and validates the document, and each write preserves all unrelated keys.
+There is no document cached across an await. Every reserved
+`opencode.notices.<64 lower-case hex>` key in that file counts, across all source
+generations and runtime IDs: at most 1024 keys, 4 MiB per value and 16 MiB in
+aggregate. These are canonical UTF-8 **value** bytes, excluding keys/framing,
+other KV data and process RSS. Replacement counts the new value once, not old
+plus new. No open, settled or old-generation fact is automatically deleted.
+
+Malformed reserved keys, non-object values, nonfinite JSON, invalid Unicode,
+depth over 64 and storage IO errors fail closed with sanitized errors and fence
+the source. Legitimate capacity exhaustion is explicit but does not fence source
+identity or modify disk; existing over-budget data is not silently truncated.
+Reconstructing a handle or confirming a new source cannot reset the aggregate
+budget. Capacity discovered by a later outbox write can follow accepted
+meta/history requests; those facts remain, but the session must not seal ready.
+Only an error already discovered on construction/read implies no later sends.
+Future explicit storage-recovery policy, live subscription/inventory wiring and
+runtime registration are still separate gates.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live adapter or complete

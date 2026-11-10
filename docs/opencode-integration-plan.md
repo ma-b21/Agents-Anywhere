@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。同原ticket护栏5a222498、原对象clean证明5e6accf1已提交；单session整体只读校准owner通过扩大回归及最终独立审阅，接下来推进恢复调度/运行时接线。各单元提交与证据见13.12–13.41。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。整体校准owner已提交d7a36563；runtime有界调度与notice聚合预算已通过扩大回归和独立审阅，接下来推进完整库存strict ACK接线。各单元提交与证据见13.12–13.42。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -980,3 +980,16 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 新模块稳定112 passed，补state_calibrated=false仍ready、三类seal后错误/精确UTF-8阈值、旧task/newproof、scope四字段/数量/最后notice返回失效及整message隐藏闭环。首次扩大2153 passed/1 failed采集了该测试修正前的断言，把仍存在msg_one自己的隐藏root也计入msg_two缺失hide；已限定原msg_two IDs，稳定文件重跑扩大中，未放宽生产校验。Server14模块531 passed（21跨解释器桥接全部执行，无skip），独立owner+timeline真实HTTP桥接8 passed。owner的layout护栏在整体join边界执行；Notice内部已接受的pending事实可保留，但布局变更后整体必拒绝seal，不承诺内部逐await零ACK。
 - 稳定文件主最终Connector2154 passed（exit0），六相关模块独立395 passed，同进程缺失hide用例重复10次均通过；未见fixture/patch泄漏。独立真实组件五组额外探针通过：seal后known/unknown/cancel精确撤proof且accepted KV不改，unknown无敏感context/cause；旧cleanup不脏新proof；generation旧waiter拒绝；UTF-8恰限接受/少1字节拒绝、合法>1MiB不截断；原window撤销与foreign window隔离。三Connector文件、Server桥接Ruff check/format和限定diff通过；扩大独立/两文档最终审阅收尾中，默认Provider/真实服务/模型/push/部署门禁不变。
 - 最终独立42模块2174 passed（含owner112）、Server真实鉴权HTTP/strict两模块8 passed无skip、五组额外探针、Ruff/format、根目录限定diff和两文档完整差异均通过，无剩余阻断；与主2154/首轮2156等重叠组合不相加。单独本地提交后继续runtime恢复/资源调度；本单元没有Provider/RPC/订阅接线，不等于P2c-3完成或原生E2E，不push/部署/操作真实服务。
+
+### 13.42 P2c-3 runtime有界校准调度与notice持久聚合预算（完成）
+
+- 前置整体owner已提交d7a36563。本单元组合实际owner的runtime-owned调度池：最多4个resident owner/在途worker、32个等待调用者；同session单飞，调用者取消只离开等待，不取消共享worker。全busy或等待者满立即返回安全容量错误，不隐式创建无限等待队列；空闲LRU只释放clean缓存证明再移除，不伪造native变更。失败/not-ready只结束本轮，无自动重试或定时器；未来SSE/恢复层显式决定下一次请求。
+- 同runtime所有owner共享原index-wide history/publication锁；每owner缓存预算收紧为256KiB，四份共1MiB。outbox现有每owner4MiB以及临时副本必须计入部署内存预估；这些是encoded边界，不承诺等量RSS。每个worker和完成回调都由pool登记并观察异常；revoke同步IO-free撤原owner与cancel原task，旧finally凭entry身份不能移除替换owner。reset/close先停止admit、撤所有owner并cancel，再由唯一owned cleanup任务await所有worker；调用者取消不disown清理，reset完成后才允许新请求，close永久拒绝。
+- 持久notice不能因LRU驱逐或source-new无限累积。已实现runtime-owned BudgetedNoticeStore，只包Notice outbox get/set，同步从真实JsonKeyValueStore reload，校验所有代的opencode.notices.<hash>键≤1024、单份≤4MiB、聚合≤16MiB；write完整保留其他runtime-owned KV事实，不跨await缓存document。standalone旧接口保持不变，pool强制注入统一budget。容量显式拒绝，不自动删open/settled/旧代facts，重启/换代不能绕过；需要回收时另走明确存储恢复流程。本单元不实现破坏性GC，也不把磁盘容量当可安全丢弃settled身份的许可。
+- 测试真实owner的同会话合并/不同会话硬界/空闲LRU、取消等待者/最后等待者/worker错误、reset/close途中取消和重复close、旧任务不伤新owner；真实临时KV的单项/总量/键数/重启跨代/损坏/写盘故障/保留无关键。构造/get已发现坏或超预算才承诺零发送；set增长时才触容量可保留此前meta/history ACK，但不得seal/ready，不宣称整轮零网络。实现、扩大测试、独立审阅与两文档后单独提交；本单元不接Provider/RPC/SSE/库存，不清runtime dirty，不使用真实服务/模型或push/部署。
+- 独立设计审阅通过，无新增用户决策。4个slot包括已cancel但未done的retiring worker；同key直到旧task实际结束才可重新admit，不能因revoke提前释放容量。32waiter含leader和上一代尚未执行finally的调用，只增减不reset；worker无waiter仍完成一次，done回调取异常并按原entry CAS清引用，不自动重试。reset/close并发复用唯一shielded cleanup，close可将reset升级为永久关闭；全部控制入口先IO-free检查原event loop，异loop不能先撤任务或改状态。借入client/window不关闭、不重绑；换source/client必须close旧pool后新建。
+- BudgetedNoticeStore持原JsonKV._lock覆盖完整read→validate→write，同步reload无跨await缓存，set按替换后总量计算，保留所有非notice键。reserved前缀坏suffix/非object/非有限JSON/非法Unicode/depth>64均安全storage错误并fence来源；合法容量触顶不fence来源，不删任何代的facts。预算按canonical UTF-8 value bytes计，key/framing、其他KV数据和RSS不包含。真实默认1024键、4MiB×4恰16MiB、实际source-new后旧键仍计数、原子写失败及零敏感context已正式化；三模块213 passed（新storage30），首跑211 passed/1 failed仅测试误用只接受Mapping的JsonKV.set注入non-object，现用正常write_document构造坏raw值，生产未放宽。
+- pool代码已实现，测试补齐中；审阅发现worker完成至caller恢复之间仍可能revoke，已让内部worker携带原attempt，caller返回前重检原pool generation/entry/scope，ready必须同原attempt仍sealed，不能返回新attempt背书的旧ready。重复revoke/reset只cancel一次，防第二次cancel打断worker的已拥有清理。
+- 实现审阅又落实两个活性修正：idle LRU若用invalidate会把已ACK会话重新标dirty，库存超过4会话时可能循环；现新增window.release_session_proof原对象CAS仅撤缓存能力、不动dirty/inventory/epoch/serial，owner.release_cache拒绝持锁或未seal的活动校准，只有确认idle的pool LRU使用。native revoke/reset/close仍按原规则invalidate。window6项新用例证明copy/stale/foreign释放零副作用、原inventory仍可完成，三相关模块173 passed。eager_task_factory下空/idle _drain可能create_task内同步结束后被重装为done cleanup，已加首行sleep(0)登记屏障，测试代理补正式回归。原history/pub锁与pool/storage limits也固定原对象，不能给新owner静默换一套锁或预算。
+- 最终稳定主回归：Connector全部OpenCode及13个相邻模块2277 passed；Server14模块531 passed，21项跨解释器桥接均执行、无skip。独立44模块2297 passed，并通过retiring slot、旧回调、foreign loop、坏JSON及取消清理探针，以及eager空/idle reset/close、12会话LRU库存活性和原锁/预算等值换对象拒绝探针。上述组合有重叠，不累加。8个相关生产/测试文件Ruff check、format --check、限定diff检查及两文档完整差异审阅均通过；正式独立结论无剩余阻断。
+- 本单元完成并单独本地提交；下一单元为完整库存strict ACK编排。仍未接Provider/RPC/SSE/库存，也不代表P2c-3完成；未启动真实OpenCode、调用模型、push或部署。
