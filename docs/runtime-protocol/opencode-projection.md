@@ -513,12 +513,48 @@ The journal neither clears a window ticket nor sends network requests or enables
 the Provider. The isolated journal implementation has passed tests and independent
 review; native reading and actual publication remain separate integration work.
 
+## Single-message strict publication coordinator
+
+`TimelinePublisher` joins `MessageProjection` -> `PartLedger` ->
+`TimelineReceiptJournal` -> the actual matching scoped `RuntimeInstanceHost`.
+It performs no native reads, starts no background tasks, and does not subscribe
+to events or mark a session ticket reconciled. The caller must already have read
+native facts under the **original** session `WindowTicket`, committed a complete
+message-block layout, and supply the runtime's publication lock. Acquiring that
+lock is an await: the original verified source and ticket are checked after
+acquisition before any ledger/journal preparation, not replaced with fresh ones.
+
+The publisher re-prepares local facts and intent on every call, sends only one
+bounded request at a time, then checks source/ticket before recording its fully
+validated indexed receipt. It checks again after the commit and after yielding
+between batches. A stale source, event, reconnect, changed part ledger or swapped
+scoped Host cannot authorize an old response. The lock covers this message;
+cross-session fairness, bounded caller task admission and sharing it with other
+runtime publishers remain later integration requirements, not claims made here.
+
+`MessagePublishResult` reports planned/sent request counts, planned/accepted item
+counts, the message revision and representation completeness. A partial receipt
+records its accepted units and stops before any further batch; rejected and
+unsent items remain pending. `fully_accepted` is independent of representation
+completeness and is never whole-session readiness. Errors do not replay payloads;
+network/Host errors are sanitized, while cancellation propagates through lock,
+network and inter-batch yield points. Finally abandons only the original attempt
+by identity, releases memory/lock and never clears pending disk facts or dirty.
+
+Offline cross-interpreter tests pass actual Publisher/scoped Host requests into
+authenticated Server HTTP unchanged and return the original Server response to
+the child's Host and journal. They cover both successful writes and immutable
+native-binding rejection; all data is synthetic and no native service is run.
+This proves that isolated publication boundary, not native history/SSE recovery,
+default Provider readiness, frontend rendering or a complete synchronization.
+
 ## Remaining integration requirements
 
 No runtime history API, live adapter, notice projection or complete synchronization
-is delivered here. The runtime still needs bounded event projection, receipt-specific
-checkpointing, source-generation isolation on persistence, pending reconciliation,
-recovery scheduling and default registration gates.
+is delivered here. The runtime still needs to wire the completed bounded
+projection/index/journal/publisher helpers into native reading and scheduling,
+pending reconciliation, recovery, shared-lock ownership and default registration
+gates.
 
 The session parser and source-identity anchors preserve fractional timestamps as
 allowed by the upstream schema, without converting them to integers. Source

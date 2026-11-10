@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71和Host/Server内容保真b27b2e2e已提交；持久receipt journal通过测试与独立审阅，接下来接严格发布coordinator及历史/实时读取。各单元提交与证据见13.12–13.30。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e与持久receipt journal 1ddaea53已提交；单message严格发布coordinator通过测试与独立审阅，接下来接历史/实时读取。各单元提交与证据见13.12–13.30。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -813,7 +813,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立最终审阅通过，无剩余代码/文档阻断：最新版Connector21模块1105 passed（确认包含journal68项）、Server6模块226 passed/桥接未skip，均exit0；五文件Ruff check、三文件format及限定diff通过。额外多batch部分/复制ACK继续其他批、被拒项pending和坏尾token零推进探针通过。此前“采集时未包含新增两项”的推测已由实际重跑纠正，不重复计数。
 - 本单元仅完成有界持久意图/Server receipt事实，不发送网络、不清dirty、不提供原生E2E；本地独立提交后推进13.30，不推送、部署、启用Provider或操作真实服务。
 
-### 13.30 P2c-3 单message严格发布coordinator（下一单元设计）
+### 13.30 P2c-3 单message严格发布coordinator完成记录
 
 - 在已读原生事实与已提交完整message布局的前提下，接起MessageProjection→PartLedger→TimelineReceiptJournal→实际RuntimeHost strict发布→逐notification回执；本单元不做原生读取、SSE订阅或Runtime启动，不能据此称历史/实时同步完成。
 - 调用方传入包围原生读取的既有WindowTicket，必须与native session匹配；发布前、每次await返回和ACK提交后同时复核source/current ticket。publisher不自行创建一个新ticket来冒充此前读取稳定；事件、断线、同generation重新校准、来源更换或原生重新prepare使旧ACK失效，不能清dirty。
@@ -822,3 +822,10 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 返回本message的revision、计划/已发请求数、计划/accepted项数与representation_complete。全部accepted只说明这次请求的回执已记录；partial表示可以被accepted，不据此授权隐藏缺失part或清会话ticket。metadata/source/state/notices、原生分页与多会话公平仍是后续门禁。
 - 测试真实scoped Host输出/回执/参数保真，部分回执/多batch未发意图、网络失败/坏尾、发送中事件/断线/换source、取消/锁等待、重发同ID高revision及hidden/partial。通过测试、独立审阅和文档同步后单独本地提交，默认Provider保持关闭。
 - 设计独立审阅通过：获锁后先校验原source/ticket再prepare；ACK返回及让出后重验；要求runtime一致的scoped Host，拒绝Host重绑后把另一实例回执记到当前journal；不清ticket，区分representation partial与receipt partial；取消在锁等待、网络或让出点均传播并只释放本次attempt。
+- 前置journal已提交1ddaea53。已实现TimelinePublisher和MessagePublishResult，注入matching RuntimeInstanceHost与调用方publication lock；严格保留原source/ticket，串行批次、回执后及yield后复核。网络错误只给脱敏projection unavailable，取消透传；partial立即返回accepted项数，finally只abandon原attempt。没有创建订阅、原生请求或后台任务。
+- 首跑两项fixture假设错误已修正：同target的no-op校准不换凭据，改为fence后同generation真实重新校准；scoped Host是frozen dataclass，改为replace后替换publisher引用，不直接给instance赋值。修正后publisher26+journal68共94 passed；又补锁等待来源更换、混合partial且后批未发、ACK落盘后窗口失效3正式用例，四模块201 passed，exit0。
+- 新双向跨解释器桥接2项通过：实际Publisher→scoped Host原始请求→带鉴权Server HTTP→Server原样响应→Host验证→journal。正常绑定及已存在冲突native绑定分别确认accepted清pending/rejected不清；首次负例错误把“未知会话”当必拒绝，实际已有解析器可正常导入，改用immutable绑定冲突，未改生产行为。子进程只处理合成数据，finally回收；不连接原生OpenCode或模型。
+- 扩大回归与最终独立审阅进行中；仍不启用Provider，不声称原生历史/实时或三端UI完成。
+- 主代理最终扩大Connector32模块1460 passed、Server10模块275 passed（含新双向2项及既有11项桥接，均执行），exit0。按独立建议新增首次HTTP后立即读DB核对工具参数/hash/revision，再返回Server原响应，避免只检查后来被tombstone覆盖的末态。
+- 独立最终审阅通过，无剩余阻断：最新版Connector22模块1134 passed（含publisher29/journal68），新双向鉴权HTTP桥接2 passed/未skip，exit0；Connector两文件、Server桥接一文件Ruff check/format及限定diff通过。额外ACK后窗口失效保留receipt但拒绝稳定返回、取消finally不abandon他人新attempt探针通过；不与主代理或此前组合相加。
+- 仅完成合成数据上的单message发布边界，不是原生读取/SSE恢复、跨会话公平、默认Provider或三端验收；本地独立提交后继续历史分页接线，不推送或操作真实服务。

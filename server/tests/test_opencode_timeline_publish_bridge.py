@@ -1,0 +1,216 @@
+"""Offline Publisher -> scoped Host -> authenticated HTTP -> real receipt journal."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+from runtime_fixtures import describe_inventory
+from test_backend_mvp import create_connector_and_session, make_client
+from test_opencode_session_identity import RUNTIME_ID, upsert
+
+from agent_server.infra.repositories import device_runtimes as runtime_repository
+
+_SCRIPT = r"""
+import asyncio, copy, json, sys, tempfile
+from dataclasses import asdict
+from pathlib import Path
+from unittest.mock import AsyncMock
+from connector.runtime_protocol import RuntimeInstanceSpec
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
+from connector.runtimes.opencode.identity import SourceIdentityError, SourceIdentityStore, SourceTarget
+from connector.runtimes.opencode.timeline import project_native_message
+from connector.runtimes.opencode.timeline_index import TimelineIndex
+from connector.runtimes.opencode.timeline_publish import TimelinePublisher
+from connector.runtimes.opencode.window import LiveEventWindow
+from connector.server.runtime_host import ConnectorRuntimeHost
+
+class KV:
+    def __init__(self): self.values = {}
+    def get(self, key): return copy.deepcopy(self.values.get(key))
+    def set(self, key, value): self.values[key] = copy.deepcopy(value)
+
+async def run():
+    kv = KV()
+    identity = SourceIdentityStore(kv, owner="isolated-publisher/rti_open")
+    target = SourceTarget("isolated-publisher", ("offline", 1, "http://127.0.0.1:43212", "2.2.5"))
+    async def never(_): raise AssertionError("native requests are forbidden")
+    try:
+        await identity.calibrate(target, never)
+    except SourceIdentityError as error:
+        token = error.challenge_token
+    source = await identity.calibrate(target, never, decision="new", confirmation=token)
+    args = dict(identity=identity, source=source, native_session_id="ses_publish", runtime_id="rti_open")
+    async def strict(notifications):
+        print(json.dumps(dict(kind="request", notifications=notifications)), flush=True)
+        return json.loads(await asyncio.to_thread(sys.stdin.readline))
+    host = RuntimeInstanceHost(ConnectorRuntimeHost("isolated-publisher", AsyncMock(), AsyncMock(), strict_ingest_notifications=strict), RuntimeInstanceSpec("rti_open", "opencode", "Open"))
+    window = LiveEventWindow()
+    window.open()
+    with tempfile.TemporaryDirectory(prefix="publish-http-") as directory:
+        index = TimelineIndex(kv, identity, Path(directory)/"index.sqlite")
+        index.initialize(source)
+        scan = index.begin_layout(source, "ses_publish")
+        index.append_layout_page(source, scan, ["msg_publish"])
+        index.finish_layout(source, scan, complete=True)
+        publisher = TimelinePublisher(index=index, host=host, source=source, window=window, runtime_id="rti_open", publication_lock=asyncio.Lock())
+        print(json.dumps(dict(kind="ready", sessionId=identity.session_id(source,"ses_publish"), generation=source.generation)), flush=True)
+        tool = dict(type="tool", id="tool_publish", name="fixture", time={"created":1}, state={"status":"completed", "input":{"turnId":"argument","nested":[{"turn_id":"保真"}]}, "content":[{"type":"text","text":"output"}]})
+        results = []
+        for parts in ([tool], []):
+            ticket = window.begin_session("ses_publish")
+            value = dict(id="msg_publish", type="assistant", time={"created":1}, content=parts)
+            projection = project_native_message(value, **args, first_order_seq=0, revision=1)
+            result = await publisher.publish_message("ses_publish", "msg_publish", projection, ticket=ticket)
+            results.append(dict(**asdict(result), fullyAccepted=result.fully_accepted, ticketCurrent=window.is_current(ticket)))
+        def facts(conn, head):
+            return [dict(row) for row in conn.execute("SELECT * FROM receipts")]
+        rows = index._execute(source, facts)
+        print(json.dumps(dict(kind="done", results=results, receipts=rows, active=publisher._journal._active is not None, dirty=list(window.dirty_sessions))), flush=True)
+asyncio.run(run())
+"""
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
+    tmp_path, monkeypatch, bound
+):
+    interpreter = os.environ.get("OPENCODE_CONNECTOR_TEST_PYTHON")
+    if not interpreter:
+        pytest.skip("Set OPENCODE_CONNECTOR_TEST_PYTHON for the offline bridge")
+    for key in (
+        "AGENT_CONNECTOR_DATA_DIR",
+        "AGENT_CONNECTOR_KV_FILE",
+        "AGENT_CONNECTOR_ATTACHMENTS_ROOT",
+    ):
+        if not os.environ.get(key):
+            pytest.fail("Publisher bridge requires explicit isolated Connector storage")
+
+    with make_client(tmp_path) as client:
+        connector_id, token, _, _ = create_connector_and_session(client)
+        store = client.app.state.store
+        discovery = describe_inventory(
+            {
+                "runtimes": [
+                    {
+                        "runtimeId": "opencode",
+                        "displayName": "OpenCode",
+                        "status": "running",
+                    }
+                ]
+            }
+        )
+        asyncio.run(
+            store.replace_connector_runtime_types(connector_id, discovery.runtimeTypes)
+        )
+        monkeypatch.setattr(
+            runtime_repository, "generate_runtime_instance_id", lambda: RUNTIME_ID
+        )
+        asyncio.run(
+            store.create_device_runtime(
+                connector_id,
+                runtime_type="opencode",
+                name="OpenCode",
+                config={},
+                active=True,
+            )
+        )
+
+        async def exchange():
+            process = await asyncio.create_subprocess_exec(
+                interpreter,
+                "-c",
+                _SCRIPT,
+                cwd=Path(__file__).resolve().parents[2] / "connector",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            requests = []
+            try:
+                ready = json.loads(
+                    await asyncio.wait_for(process.stdout.readline(), 30)
+                )
+                assert ready["kind"] == "ready"
+                # An unknown native session may be imported by normal timeline
+                # resolution. A pre-existing conflicting immutable native
+                # binding, not simple absence, is the actual rejection case.
+                await upsert(
+                    store,
+                    ready["sessionId"],
+                    connector=connector_id,
+                    runtime_id=RUNTIME_ID,
+                    external="ses_publish" if bound else "ses_other",
+                )
+                while True:
+                    packet = json.loads(
+                        await asyncio.wait_for(process.stdout.readline(), 30)
+                    )
+                    if packet["kind"] == "done":
+                        break
+                    assert packet["kind"] == "request"
+                    notifications = packet["notifications"]
+                    requests.append(notifications)
+                    # Original Host output enters HTTP unchanged. Only the actual
+                    # Server response goes back to the child's strict Host.
+                    response = client.post(
+                        "/connector/ingest",
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={"notifications": notifications},
+                    )
+                    assert response.status_code == 200
+                    assert response.json()["accepted"] == (1 if bound else 0)
+                    if bound and len(requests) == 1:
+                        original = notifications[0]["params"]["items"][1]
+                        persisted = await store.timeline.read(ready["sessionId"])
+                        tool = next(
+                            item for item in persisted if item.id == original["id"]
+                        )
+                        assert tool.content == original["content"]
+                        assert tool.contentHash == original["contentHash"]
+                        assert tool.revision == original["revision"]
+                    process.stdin.write(json.dumps(response.json()).encode() + b"\n")
+                    await process.stdin.drain()
+                assert await asyncio.wait_for(process.wait(), 10) == 0, (
+                    await process.stderr.read()
+                ).decode()
+                rows = await store.timeline.read(ready["sessionId"])
+                assert len(requests) == 2 and len(packet["receipts"]) == 2
+                assert packet["active"] is False and packet["dirty"] == ["ses_publish"]
+                first, second = packet["results"]
+                assert second["revision"] > first["revision"]
+                for result in packet["results"]:
+                    assert result["fullyAccepted"] is bound and result["ticketCurrent"]
+                    assert result["accepted_items"] == (2 if bound else 0)
+                for row in packet["receipts"]:
+                    assert (row["pending_revision"] is None) is bound
+                    assert (row["accepted_revision"] == second["revision"]) is bound
+                if bound:
+                    assert len(rows) == 2
+                    original = requests[0][0]["params"]["items"][1]
+                    assert original["content"]["input"] == {
+                        "turnId": "argument",
+                        "nested": [{"turn_id": "保真"}],
+                    }
+                    assert all(row.revision == second["revision"] for row in rows)
+                    assert all(
+                        row.content["opencodeProjection"]["hidden"] for row in rows
+                    )
+                    assert [
+                        item["id"] for item in requests[0][0]["params"]["items"]
+                    ] == [item["id"] for item in requests[1][0]["params"]["items"]]
+                else:
+                    assert rows == []
+            finally:
+                if process.returncode is None:
+                    process.terminate()
+                    try:
+                        await asyncio.wait_for(process.wait(), 10)
+                    except TimeoutError:
+                        process.kill()
+                        await asyncio.wait_for(process.wait(), 10)
+
+        asyncio.run(exchange())
