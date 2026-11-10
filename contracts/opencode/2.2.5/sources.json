@@ -56,6 +56,22 @@
     {
       "path": "packages/cli/src/server-process.ts",
       "blob": "2f64e3ec7b86586cd8b87b20a2e16a12eb4865d2"
+    },
+    {
+      "path": "packages/protocol/src/groups/session.ts",
+      "blob": "a1249ce905468f0dbb4292b51c1f851c8a45f0f5"
+    },
+    {
+      "path": "packages/server/src/handlers/session.ts",
+      "blob": "2b7f8b990337320845c1566fdf6ffbcc85591ee7"
+    },
+    {
+      "path": "packages/core/src/session/store.ts",
+      "blob": "a46f5e04816d1dafc8592f818251b5ddef328468"
+    },
+    {
+      "path": "packages/core/src/session.ts",
+      "blob": "8660a673c9b08fad65a4b1f6b8d5f50247d73f09"
     }
   ]
 }

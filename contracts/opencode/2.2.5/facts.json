@@ -33,6 +33,9 @@
   "verifiedBySource": [
     "/api prefixes",
     "cursor.next / cursor.previous envelopes",
+    "terminal next/previous cursors may be omitted or null",
+    "session detail is a data-wrapped Session.Info, not a bare HTTP object",
+    "omitting archived and parentID includes archived and child sessions",
     "location[directory] deepObject query",
     "model catalog is /api/model, not /api/provider",
     "prompt response is durable inbox admission",

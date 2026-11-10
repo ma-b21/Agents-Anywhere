@@ -250,17 +250,22 @@ class OpenCodeClient:
                 raise failure
             if (
                 not isinstance(value, dict)
+                or value.keys() != {"data", "cursor"}
                 or not isinstance(value.get("data"), list)
                 or not isinstance(value.get("cursor"), dict)
+                or value["cursor"].keys() - {"next", "previous"}
             ):
                 raise OpenCodeIncompleteError()
-            next_cursor = value["cursor"].get("next", ...)
-            if next_cursor is not None and (
-                not isinstance(next_cursor, str)
-                or not next_cursor
-                or len(next_cursor) > 8192
-            ):
-                raise OpenCodeIncompleteError()
+            # Both absent and null cursors are valid terminal encodings in the
+            # pinned SessionsResponse/SessionMessagesResponse OpenAPI schemas.
+            next_cursor = value["cursor"].get("next")
+            for page_cursor in value["cursor"].values():
+                if page_cursor is not None and (
+                    not isinstance(page_cursor, str)
+                    or not page_cursor
+                    or len(page_cursor) > 8192
+                ):
+                    raise OpenCodeIncompleteError()
             if next_cursor is not None:
                 invalid_cursor = False
                 try:

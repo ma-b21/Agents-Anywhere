@@ -56,11 +56,21 @@ cleanup fails; cancellation is propagated to the owning lifecycle.
 Page methods preserve the native `data` / `cursor` envelope. Session pages start
 in descending order, messages in ascending order; cursor requests omit order.
 Iterators detect repeated cursors, malformed envelopes and exceeded budgets.
+The pinned schema permits the terminal `next` key to be absent as well as null;
+unknown cursor keys still fail rather than turning a misspelling into completion.
 HTTP/network/JSON failures are explicit `opencode_incomplete_snapshot` errors.
 Consumers may process pages incrementally, but only successful iterator
 completion proves transport pagination ended. The Provider must separately
 verify native archive/child filters and publication ACKs before reporting a
 complete inventory. No history is accumulated by the iterator itself.
+
+P2c source verification confirms that omitting both `archived` and `parentID`
+includes both archive states and roots/children; no extra location/project
+filter is added by this client. Runtime code must start an inventory without a
+caller-supplied cursor (which may encode filters), reconcile the live window,
+and receive all publication ACKs before claiming business-level completeness.
+`session_detail` preserves `{data: Session.Info}`; the source-anchor callback
+explicitly unwraps it before handing the inner Info to SourceIdentityStore.
 
 SSE parsing supports byte-split UTF-8, CR/LF/CRLF, comments, BOM and multiline
 data. Unknown native event types are preserved for the projector to handle.

@@ -24,7 +24,7 @@ from connector.runtimes.opencode.endpoint import (
     OpenCodeEndpoint,
     endpoint_from_environment,
 )
-from connector.runtimes.opencode.errors import OpenCodeHTTPError
+from connector.runtimes.opencode.errors import OpenCodeHTTPError, OpenCodeProtocolError
 from connector.runtimes.opencode.identity import (
     SourceIdentityStore,
     SourceTarget,
@@ -133,7 +133,7 @@ class OpenCodeRuntime(AgentRuntime):
                     await self._close_client()
                 raise
 
-    async def _fetch_anchor(self, native_id: str) -> dict[str, Any] | list[Any] | None:
+    async def _fetch_anchor(self, native_id: str) -> dict[str, Any] | None:
         client = self._client
         if client is None:
             raise RuntimeUnavailableError("OpenCode connection is unavailable")
@@ -146,7 +146,15 @@ class OpenCodeRuntime(AgentRuntime):
             missing = True
         if missing:
             return None
-        return response
+        # The HTTP contract is {data: Session.Info}; SourceIdentityStore's
+        # fetch callback consumes the inner Info, not the transport envelope.
+        if (
+            not isinstance(response, dict)
+            or response.keys() != {"data"}
+            or not isinstance(response["data"], dict)
+        ):
+            raise OpenCodeProtocolError()
+        return response["data"]
 
     async def stop(self) -> None:
         # Invalidate ongoing probes/ACKs before waiting for lifecycle I/O.

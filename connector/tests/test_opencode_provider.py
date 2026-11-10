@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from test_opencode_client import fixture
 
 from connector.core.json_kv import JsonKeyValueStore
 from connector.runtime_protocol import (
@@ -292,27 +293,28 @@ def test_secret_resolution_only_at_start_and_password_rotation_preserves_source(
 
 
 @pytest.mark.parametrize("status", [200, 401, 404, 500])
-def test_restart_anchor_probe_distinguishes_not_found_from_failed_and_uses_raw_info(
+def test_restart_anchor_probe_distinguishes_not_found_from_failed_and_unwraps_info(
     tmp_path, status
 ):
     async def run():
+        native = fixture("session.failed")["response"]["json"]
+        info = native["data"]
+
         def handler(request):
             if request.url.path == "/api/info":
                 return info_handler(request)
-            assert request.url.path == "/api/session/ses_anchor"
-            return httpx.Response(
-                status, json={"id": "ses_anchor", "time": {"created": 10}}
-            )
+            assert request.url.path == f"/api/session/{info['id']}"
+            return httpx.Response(status, json=native)
 
         runtime, host, clients = await confirm_runtime(tmp_path, handler)
         await runtime.start()
         verified = runtime._verified
         await runtime._identity_store.record_anchor_after_ack(
-            verified, "ses_anchor", 10
+            verified, info["id"], info["time"]["created"]
         )
         await runtime._identity_store.record_inventory_acked(verified)
         await runtime.stop()
-        # Cold attach uses the exact persisted raw native anchor.
+        # Cold attach uses the pinned HTTP envelope and the persisted inner anchor.
         resumed, _, _ = await make_runtime(
             tmp_path, handler, host=host, clients=clients
         )
@@ -327,6 +329,43 @@ def test_restart_anchor_probe_distinguishes_not_found_from_failed_and_uses_raw_i
         else:
             with pytest.raises(SourceProbeError):
                 await resumed.start()
+        host.publish_runtime_notifications.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {},
+        [],
+        {"data": None},
+        {"data": []},
+        {"id": "ses_anchor", "time": {"created": 10}},
+        {"data": {"id": "ses_anchor", "time": {"created": 10}}, "extra": True},
+    ],
+)
+def test_invalid_http_anchor_envelope_never_extends_verified_source(tmp_path, response):
+    async def run():
+        def handler(request):
+            if request.url.path == "/api/info":
+                return info_handler(request)
+            return httpx.Response(200, json=response)
+
+        runtime, host, clients = await confirm_runtime(tmp_path, handler)
+        await runtime.start()
+        verified = runtime._verified
+        await runtime._identity_store.record_anchor_after_ack(
+            verified, "ses_anchor", 10
+        )
+        await runtime._identity_store.record_inventory_acked(verified)
+        await runtime.stop()
+        resumed, _, _ = await make_runtime(
+            tmp_path, handler, host=host, clients=clients
+        )
+        with pytest.raises(SourceProbeError):
+            await resumed.start()
+        assert resumed._verified is None and resumed._client is None
         host.publish_runtime_notifications.assert_not_awaited()
 
     asyncio.run(run())

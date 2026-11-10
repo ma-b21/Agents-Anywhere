@@ -96,6 +96,15 @@ def test_v1_or_invented_request_shapes_are_rejected(name, mutate):
         validator(schema).validate(value["request"]["json"])
 
 
+@pytest.mark.parametrize("name", ["sessions.last", "messages.last"])
+def test_terminal_page_cursor_may_be_omitted_by_pinned_schema(name):
+    value = case(name)
+    operation = API["paths"][value["operation"]["route"]]["get"]
+    value["response"]["json"]["cursor"].pop("next")
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    validator(schema).validate(value["response"]["json"])
+
+
 def test_admission_pagination_and_stop_are_not_invented_turn_protocols():
     admitted = case("prompt.steer")["response"]["json"]["data"]
     assert admitted["type"] == "user"

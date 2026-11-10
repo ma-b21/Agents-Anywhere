@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK本提交交付；P2c权威notice baseline/只读同步待完成，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a已提交5f25bfa4；P1a已提交c7f1bb84；P1b-1写请求特性门禁已提交27b4eeed；P1b-2 typedForm契约已提交2a7bbcd2；P1b-3可靠notice已提交5d718f4d；P1c已提交7367a938，P1协议与Server阶段完成。P2a已提交14bec2a2；P2b Provider与来源身份已提交983d921a；P2c-1严格ACK已提交cf45b7e9；P2c-2权威notice snapshot已提交7d4652e6；P2c-3 REST边界修正本提交交付，投影/只读同步仍在开发，尚不宣称OpenCode可用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -495,7 +495,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
 | P1 | 协议与Server阶段完成，P1c已提交7367a938 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
-| P2 | P2a已提交14bec2a2；P2b已提交983d921a；P2c-1本提交交付 | 发现/传输、内部Provider/来源、严格ACK完成；notice baseline/只读投影与默认注册待P2c；见13.12–13.14 |
+| P2 | P2a已提交14bec2a2；P2b已提交983d921a；P2c-1/2已提交cf45b7e9/7d4652e6；P2c-3实施中 | 发现/传输、内部Provider/来源、严格ACK、权威notice snapshot完成；只读投影/同步闭环与默认注册待完成；见13.12–13.16 |
 | P0b、P3–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
 
 ### 13.3 审阅修订记录
@@ -652,3 +652,12 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立review_opencode_p1b_gate最终审阅通过，无剩余阻断；独立Connector11模块281 passed、Server7模块140 passed，相关Ruff及生成副本--check通过。两组合不合并冒充唯一总数。主代理新增模块/模型/协议Ruff通过；旧sessions.py的107 B008/2 BLE001/I001/UP041与HEAD逐code对照数量一致，不捎改既有lint。
 - 维护：独立标准库validator确定性生成到Connector；更新notice-delivery CI检查副本及两边新测试，未推送/未跑hosted CI。现有协议export及Windows/Web generate/check通过，双端TypeScript --noEmit通过；仅生成类型，不改UI行为，没有打包/部署/真实服务/模型调用。文档协作的边界/读者核验用于完成记录，Python均用明确隔离解释器；用户原改动保留。
 - 下一步继续P2c-3；先冻结原生REST envelope解包/完整库存过滤及投影，再接有界事件/ACK恢复和默认注册。核对固定OpenAPI时发现内部来源锚点探针fake返回裸Session.Info而真实HTTP是data envelope，P2c-3首单元补此边界，不能直接把fake通过当真实可接续。
+
+### 13.16 P2c-3 REST边界修正完成记录
+
+- 实际缺陷：来源连续性探针收到真实HTTP的`{data: Session.Info}`，旧fake却返回裸Info，掩盖冷启动无法接续的问题。现在只解包合法data对象，裸对象/缺失/多余顶层字段明确失败；仍只把原生404当锚点不存在，401/5xx不转成新来源。
+- 分页：固定SessionsResponse/SessionMessagesResponse允许cursor.next省略或null，两者均为合法终页。所有提供的next/previous仍验证形状和预算，未知字段/错误拼写不误判结束；URL预算、循环游标和跨页上限保留。
+- 证据：补固定groups/session.ts、handlers/session.ts、core/session.ts facade、core/session/store.ts的path/blob；reviewer独立核实handler→facade→store不在archived/parentID省略时加默认过滤。当前client不加location/project过滤，包含归档与子会话。但业务完整库存仍须从无外部cursor开始、校准SSE窗口并全部发布ACK，不能由单独分页结束代替。
+- 验证：主代理16模块657 passed；独立review_opencode_p1b_gate 14模块644 passed，5个修改Python文件Ruff通过，最终审阅无阻断。冷启动改用真实shape的固定HTTP fixture；新增非法envelope和两种分页的三类终页编码/无过滤检查。不合并两组重叠测试为唯一总数；均为离线证据。
+- P2c-3后续按可独立测试边界分步：先实现有界白名单会话/状态及历史投影，再实现事件窗口/恢复调度和strict ACK checkpoint，接原生pending可靠校准，最后过全门禁才注册Provider。每单元照常实现→测试→子代理审阅→更新记录→独立提交，不把小修或纯投影标成完整同步。
+- 边界：没有启动真实OpenCode/模型/uv、没有部署/推送，也没有改旧Provider行为；保留用户Markdown路径等既有改动。下一单元正在实现纯会话/状态投影，不在本次REST提交中混入。

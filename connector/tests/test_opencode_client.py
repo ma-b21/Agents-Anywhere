@@ -406,7 +406,9 @@ def test_page_iteration_retains_empty_intermediate_page_and_cursor_until_none(ki
             [{"data": [1, 2], "cursor": {"next": None}}],
             OpenCodeClientLimits(max_items=1),
         ),
-        ([{"data": [], "cursor": {}}], OpenCodeClientLimits()),
+        ([{"data": [], "cursor": {"nextCursor": "typo"}}], OpenCodeClientLimits()),
+        ([{"data": [], "cursor": None}], OpenCodeClientLimits()),
+        ([{"data": [], "cursor": {"previous": False}}], OpenCodeClientLimits()),
         ([{"data": [], "cursor": {"next": ""}}], OpenCodeClientLimits()),
         ([{"data": {}, "cursor": {"next": None}}], OpenCodeClientLimits()),
         ([[]], OpenCodeClientLimits()),
@@ -427,6 +429,31 @@ def test_incomplete_pagination_never_silently_reports_completion(pages, limits):
                     pass
             assert caught.value.incomplete and caught.value.reconcile_required
         assert not remaining
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["sessions", "messages"])
+@pytest.mark.parametrize("terminal_cursor", [{}, {"previous": "prior"}, {"next": None}])
+def test_pinned_schema_allows_omitted_terminal_cursor(kind, terminal_cursor):
+    async def run():
+        calls = []
+
+        async def handler(request):
+            calls.append(dict(request.url.params))
+            return httpx.Response(200, json={"data": [], "cursor": terminal_cursor})
+
+        async with OpenCodeClient(
+            ENDPOINT, transport=httpx.MockTransport(handler)
+        ) as client:
+            iterator = (
+                client.iter_session_pages()
+                if kind == "sessions"
+                else client.iter_message_pages("ses_fixture_a")
+            )
+            assert len([page async for page in iterator]) == 1
+        assert len(calls) == 1
+        assert "parentID" not in calls[0] and "archived" not in calls[0]
 
     asyncio.run(run())
 
