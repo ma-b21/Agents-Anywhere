@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。message块索引88c6fb35、canonical wire caf600e0、part槽/墓碑2ec8c2ba、有界批次规划2ab02a71、Host/Server内容保真b27b2e2e、持久receipt journal 1ddaea53、单message发布a8b3bc2b、有界历史读取ae1fbc72、SSE订阅ab34f56c、只读pending投影44c31645、可靠通知回执a356b076、缺失布局证据6faa190c及隐藏wire/ledger7cc90e60已提交；整message缺失的专用有界批次/回执通过测试与独立审阅，接下来推进两遍历史读取后的隐藏发布及恢复接线。各单元提交与证据见13.12–13.37。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步接线仍在开发。历史/notice、整message缺失布局、专用隐藏wire/ledger与有界批次/回执已提交；两遍历史读取后的整message隐藏发布及恢复接线已通过扩大测试和独立审阅，接下来推进同原ticket的整体校准与恢复调度。各单元提交与证据见13.12–13.38。尚不宣称OpenCode可用，默认Provider未启用。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -932,3 +932,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 新Server模型桥接13 passed（无skip），含合成受控1026个saved slots的专用计划跨批、真实Server nullable source/模型展开后的500KiB通知与512KiB完整请求预算；只模型/格式验证，不称已送达。Server14模块扩大回归与独立审阅进行中，默认Provider/真实服务/模型/部署/push仍关闭。
 - 最终主代理扩大Connector1870 passed、Server14模块527 passed（17跨解释器桥接均执行，无skip）；独立最新版37模块1890 passed、真实Server模型桥接13 passed，四个Connector文件及Server桥接Ruff/check/format、根目录限定diff与两文档审阅通过，无阻断。独立原native planner等价探针：0/1/100/201/1024文本parts及中文/引号/反斜线，5种shape/6请求payload bytes与receipt refs对HEAD旧实现精确一致。与208/266或其他重叠组合不相加。
 - 本单元仅专用计划与本地receipt API；没有网络发布/History接线，不清dirty、不默认注册Provider。单独本地提交后继续两遍历史校准后的隐藏发布与原ticket/Host/endpoint护栏，不推送、部署或操作真实服务/会话。
+
+### 13.38 P2c-3 两遍历史校准后的缺失发布接线完成记录
+
+- 前置专用批次/回执已提交b251bc96。新增MissingMessagePublisher，仅走匹配scoped Host strict通道，共享runtime publication锁和原read ticket；强制同步guard，调用后必须返回None（异步/无效guard不当成已执行）。guard同时证明第二遍完整屏障、原client/endpoint/limits、原layout/ticket。零parts记skipped、不发请求/分配revision，仍guard与yield；部分拒绝立即停止，不自动重试。
+- TimelinePublisher普通路径保留独立调用的可选guard，但History必须传入；两路径每次publication锁前后、Host await返回后且journal ACK前、显式yield后复核原source/ticket与完整Host fingerprint（connector/type/id/sourceKey/namespace）。History另外固定构造时client/endpoint/limits，避免等到publish_message返回后才发现native来源变化、却已ACK。没有把新ticket换给旧读取背书。
+- History只有第二遍合法EOF、count与ID digest完全一致后才进入missing分页，原index-wide history锁保持至结束；完整page审计后逐hash发布，只保留有界页。最多100页、每页1000候选，打满仍有cursor显式incomplete，不误报完成；最后一项/yield之后再复核。扩展尾部candidate/attempted/published/skipped/accepted-items计数，原present计数/representation_complete语义保留，全部本轮单位接受才read_complete=true；这仍非meta/notice/整体session ready，不清dirty。
+- 独立设计审阅通过，无新增用户决策。测试第二遍坏尾/漏项/错序零整message墓碑、消息消失/恢复同ID/槽、无parts skip、历史锁/发布锁等待换代、Host期间endpoint/limits/五字段binding变化零ACK、部分接受/取消/页上限边界及真实Server strict往返回执。实现、测试、独立审阅、两文档后单独本地提交；Provider/真实服务/模型/push/部署继续关闭。
+- 实现已完成。独立审阅指出MissingMessagePublisher继承后会暴露不适用的publish_message，已抽私有共用strict发送基类，两个public publisher各自唯一业务入口；锁前/后都复核，guard返回后再检查source/Host/ticket，防同步回调自身失效。保留既有错误分类，构造/在途不匹配runtime type/id仍ValueError，其余有效Host fingerprint变化为CalibrationChanged。
+- 首次旧三模块135 passed/1 failed来自旧用例假设“整message缺失暂不隐藏”，已更新为分别验证part墓碑与removedMessage墓碑；新增恢复用例首跑109 passed/1 failed将本来隐藏的message根节点误断言为可见，已改为逐ID比较原hidden值，未放松生产逻辑。最新版四模块143 passed；新增Server双向鉴权桥接4 passed（含新增whole missing/restore正反例，原两例保持），均exit0。零parts额外revision、二遍坏尾零hide、原client/endpoint/limits等值换对象和closed状态在ACK前拒绝、缺失计数、部分ACK、压缩上限边界、最后skip/发送yield失效和取消重读均已正式化；继续扩大回归/最终独立审阅。
+- 最终主代理扩大Connector1934 passed、Server14模块529 passed（19项跨解释器桥接均执行，无skip）；独立最新版39模块1954 passed、真实Server strict桥接4 passed及8组额外来源/恢复/分页探针通过。专用publisher正式用例38项，包含native/missing两条路径的Host五字段矩阵和双journal释放断言；六Connector文件及Server桥接Ruff check/format、限定diff与两文档最终审阅通过，无剩余阻断。与143/1949等重叠组合不相加。
+- 本单元只实现合成REST二遍历史→实际strict Host/Server回执→本地checkpoint闭环，不等于原生E2E、整体session clean或实时恢复调度。仍不清dirty、不注册Provider/RPC、不push/部署/操作真实服务；独立本地提交后继续原ticket整体校准前置护栏。

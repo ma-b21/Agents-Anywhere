@@ -109,6 +109,7 @@ def db(s, sql):
 def assert_released(s):
     assert not s.lock.locked() and not s.history_lock.locked()
     assert s.history._publisher._journal._active is None
+    assert s.history._missing_publisher._journal._active is None
     assert not s.client._responses
     assert s.window.dirty_sessions == ("ses_one",) and s.window.runtime_dirty
 
@@ -395,7 +396,7 @@ def test_partial_mixed_receipts_report_accepted_items_not_whole_message(tmp_path
     asyncio.run(run())
 
 
-def test_history_retry_hides_removed_part_but_not_entire_absent_message(tmp_path):
+def test_history_retry_hides_removed_part_and_entire_absent_message(tmp_path):
     async def run():
         native = message()
         native["content"].append(tool(tool_id="tool_old"))
@@ -403,12 +404,26 @@ def test_history_retry_hides_removed_part_but_not_entire_absent_message(tmp_path
         async with s.client:
             assert (await reconcile(s)).read_complete
             old_item = s.sent[0][0]["params"]["items"][-1]
+            old_message = s.sent[1][0]["params"]["items"]
             s.script = [page(message())] * 2
-            assert (await reconcile(s)).read_complete
-            hidden = s.sent[-1][0]["params"]["items"][-1]
+            result = await reconcile(s)
+            assert result.read_complete
+            assert result.published_messages == 1 and result.accepted_items == 3
+            assert result.missing_candidates == result.attempted_missing_messages == 1
+            assert result.published_missing_messages == 1
+            assert result.accepted_missing_items == 2
+            assert result.skipped_missing_messages == 0
+            hidden = s.sent[-2][0]["params"]["items"][-1]
             assert hidden["id"] == old_item["id"]
             assert hidden["content"][PROJECTION_CONTENT_KEY]["hidden"] is True
             assert hidden["revision"] > old_item["revision"]
+            missing = s.sent[-1][0]["params"]["items"]
+            assert [(i["id"], i["orderSeq"]) for i in missing] == [
+                (i["id"], i["orderSeq"]) for i in old_message
+            ]
+            assert all(i["content"][PROJECTION_CONTENT_KEY]["hidden"] for i in missing)
+            assert all(i["source"]["itemType"] == "removedMessage" for i in missing)
+            assert all("itemId" not in i["source"] for i in missing)
             assert db(s, "SELECT COUNT(*) FROM messages") == [(2,)]
             assert s.sent[-1][0]["params"]["complete"] is False
             assert_released(s)

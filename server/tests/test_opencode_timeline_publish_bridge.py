@@ -16,6 +16,7 @@ from agent_server.infra.repositories import device_runtimes as runtime_repositor
 
 _SCRIPT = r"""
 import asyncio, copy, json, sys, tempfile
+import httpx
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -25,6 +26,9 @@ from connector.runtimes.opencode.identity import SourceIdentityError, SourceIden
 from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_index import TimelineIndex
 from connector.runtimes.opencode.timeline_publish import TimelinePublisher
+from connector.runtimes.opencode.client import OpenCodeClient
+from connector.runtimes.opencode.endpoint import OpenCodeEndpoint
+from connector.runtimes.opencode.history_sync import HistoryReconciler
 from connector.runtimes.opencode.window import LiveEventWindow
 from connector.server.runtime_host import ConnectorRuntimeHost
 
@@ -66,17 +70,32 @@ async def run():
             projection = project_native_message(value, **args, first_order_seq=0, revision=1)
             result = await publisher.publish_message("ses_publish", "msg_publish", projection, ticket=ticket)
             results.append(dict(**asdict(result), fullyAccepted=result.fully_accepted, ticketCurrent=window.is_current(ticket)))
+        native_reads = []
+        if sys.argv[1] == "whole":
+            current = []
+            async def native(request):
+                assert request.method == "GET" and request.url.path == "/api/session/ses_publish/message"
+                native_reads.append(dict(request.url.params))
+                return httpx.Response(200, json={"data":current,"cursor":{"next":None}})
+            async with OpenCodeClient(OpenCodeEndpoint(target.connection_generation[2]), transport=httpx.MockTransport(native)) as client:
+                history = HistoryReconciler(client=client,index=index,host=host,source=source,window=window,runtime_id="rti_open",history_lock=asyncio.Lock(),publication_lock=publisher._lock)
+                for current in ([], [dict(id="msg_publish",type="assistant",time={"created":1},content=[tool])]):
+                    ticket = window.begin_session("ses_publish")
+                    result = await history.reconcile("ses_publish", ticket=ticket)
+                    results.append(dict(**asdict(result),ticketCurrent=window.is_current(ticket)))
+                assert history._publisher._journal._active is None and history._missing_publisher._journal._active is None
         def facts(conn, head):
             return [dict(row) for row in conn.execute("SELECT * FROM receipts")]
         rows = index._execute(source, facts)
-        print(json.dumps(dict(kind="done", results=results, receipts=rows, active=publisher._journal._active is not None, dirty=list(window.dirty_sessions))), flush=True)
+        print(json.dumps(dict(kind="done", results=results, receipts=rows, active=publisher._journal._active is not None, dirty=list(window.dirty_sessions),nativeReads=native_reads)), flush=True)
 asyncio.run(run())
 """
 
 
 @pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("whole_missing", [True, False])
 def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
-    tmp_path, monkeypatch, bound
+    tmp_path, monkeypatch, bound, whole_missing
 ):
     interpreter = os.environ.get("OPENCODE_CONNECTOR_TEST_PYTHON")
     if not interpreter:
@@ -124,6 +143,7 @@ def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
                 interpreter,
                 "-c",
                 _SCRIPT,
+                "whole" if whole_missing else "part",
                 cwd=Path(__file__).resolve().parents[2] / "connector",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -178,16 +198,18 @@ def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
                     await process.stderr.read()
                 ).decode()
                 rows = await store.timeline.read(ready["sessionId"])
-                assert len(requests) == 2 and len(packet["receipts"]) == 2
+                assert len(requests) == (4 if whole_missing else 2)
+                assert len(packet["receipts"]) == 2
                 assert packet["active"] is False and packet["dirty"] == ["ses_publish"]
-                first, second = packet["results"]
+                first, second = packet["results"][:2]
                 assert second["revision"] > first["revision"]
-                for result in packet["results"]:
+                for result in packet["results"][:2]:
                     assert result["fullyAccepted"] is bound and result["ticketCurrent"]
                     assert result["accepted_items"] == (2 if bound else 0)
+                final_revision = requests[-1][0]["params"]["items"][0]["revision"]
                 for row in packet["receipts"]:
                     assert (row["pending_revision"] is None) is bound
-                    assert (row["accepted_revision"] == second["revision"]) is bound
+                    assert (row["accepted_revision"] == final_revision) is bound
                 if bound:
                     assert len(rows) == 2
                     original = requests[0][0]["params"]["items"][1]
@@ -195,15 +217,42 @@ def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
                         "turnId": "argument",
                         "nested": [{"turn_id": "保真"}],
                     }
-                    assert all(row.revision == second["revision"] for row in rows)
+                    assert all(row.revision == final_revision for row in rows)
                     assert all(
                         row.content["opencodeProjection"]["hidden"] for row in rows
-                    )
+                    ) is (not whole_missing)
                     assert [
                         item["id"] for item in requests[0][0]["params"]["items"]
                     ] == [item["id"] for item in requests[1][0]["params"]["items"]]
                 else:
                     assert rows == []
+                if whole_missing:
+                    absent, restored = packet["results"][2:]
+                    assert absent["read_complete"] is bound
+                    assert (
+                        absent["missing_candidates"]
+                        == absent["attempted_missing_messages"]
+                        == 1
+                    )
+                    assert absent["published_missing_messages"] == (1 if bound else 0)
+                    assert absent["accepted_missing_items"] == (2 if bound else 0)
+                    assert restored["read_complete"] is bound
+                    assert restored["published_messages"] == (1 if bound else 0)
+                    assert restored["missing_candidates"] == 0
+                    assert len(packet["nativeReads"]) == 4
+                    assert absent["ticketCurrent"] and restored["ticketCurrent"]
+                    hidden = requests[2][0]["params"]["items"]
+                    assert all(
+                        i["source"]["itemType"] == "removedMessage" for i in hidden
+                    )
+                    assert all("itemId" not in i["source"] for i in hidden)
+                    assert all(
+                        i["content"]["opencodeProjection"]["hidden"] for i in hidden
+                    )
+                    assert [(i["id"], i["orderSeq"]) for i in hidden] == [
+                        (i["id"], i["orderSeq"])
+                        for i in requests[3][0]["params"]["items"]
+                    ]
             finally:
                 if process.returncode is None:
                     process.terminate()

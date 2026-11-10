@@ -355,11 +355,11 @@ layout. Missing hashes are never fabricated into requestable `msg_*` IDs.
 
 This is first-pass layout evidence only, not permission to publish a deletion.
 The caller must still finish the second native traversal with the same ID
-fingerprint/count and retain the original source/window fence. A later
-ledger-backed hash-only hidden-item path, strict batch planner, receipt journal
-and history integration are required before whole-message disappearance can
-hide existing AA cards. Disk presence is neither Server acknowledgement nor a
-long-lived snapshot, and this unit does not publish tombstones or clear dirty.
+fingerprint/count and retain the original source/window fence. The dedicated
+ledger, planner, receipt and two-pass history publication layers below enforce
+those additional requirements before hiding existing AA cards. Disk presence
+itself is neither Server acknowledgement nor a long-lived snapshot; the index
+layer alone does not publish tombstones or clear dirty.
 
 ### Whole-message hash-only hidden preparation
 
@@ -394,8 +394,9 @@ before returning. Existing pending/accepted receipt facts are not modified.
 
 This unit does not publish, create tasks, store payload replay or clear dirty.
 The existing native-ID planner/journal reject the new prepared type. The
-dedicated plan/receipt path below remains separate from history publication;
-the real Server model roundtrip validates compatibility, not accepted delivery.
+dedicated plan/receipt path below remains separate from history publication.
+The preparation-only Server model roundtrip validates compatibility, not accepted
+delivery; actual strict HTTP receipt integration is described later.
 
 ### Dedicated missing-message plans and receipt facts
 
@@ -427,9 +428,9 @@ not whole-message success. A valid batch is consumed once, including rejection.
 Storage/protocol/source errors retain typed failure semantics; bad receipts and
 failed storage writes abandon the owned attempt. SQLite then KV floor must
 succeed before success returns. Reinitialization never restores active attempts
-or authorizes stored payload replay. The later coordinator still owns source
+or authorizes stored payload replay. The publication coordinator still owns source
 and original window fences, locks, bounded scheduling and fresh native rereads.
-No publisher, network call, history integration or dirty clearing is added here.
+This journal layer itself performs no network/history read or dirty clearing.
 
 ## Persistent part slots and removal tombstones
 
@@ -632,12 +633,19 @@ lock is an await: the original verified source and ticket are checked after
 acquisition before any ledger/journal preparation, not replaced with fresh ones.
 
 The publisher re-prepares local facts and intent on every call, sends only one
-bounded request at a time, then checks source/ticket before recording its fully
+bounded request at a time, then checks source/ticket and all five Host binding
+fields (connector/type/id/sourceKey/namespace) before recording its fully
 validated indexed receipt. It checks again after the commit and after yielding
 between batches. A stale source, event, reconnect, changed part ledger or swapped
 scoped Host cannot authorize an old response. The lock covers this message;
 cross-session fairness, bounded caller task admission and sharing it with other
 runtime publishers remain later integration requirements, not claims made here.
+An optional synchronous read guard must return `None`; it runs before/after lock
+acquisition and at each publication boundary, including **before** receipt ACK.
+Non-callable, asynchronous or non-`None` guards are rejected rather than treated
+as executed authorization. The source/Host/ticket fence is rechecked after the
+callback as well. Standalone native publication remains compatible without a
+guard; history always supplies one tied to its original read.
 
 `MessagePublishResult` reports planned/sent request counts, planned/accepted item
 counts, the message revision and representation completeness. A partial receipt
@@ -689,7 +697,12 @@ The client remains owned by the caller and is not closed by this helper.
 verified source and normalized client origin against the calibrated target. It
 does not compare credentials, recalibrate, change storage, or add a network probe.
 It runs before/after native awaits together with source and window checks; the
-publisher independently fences every strict await/receipt.
+publisher independently fences every strict await/receipt. The history reader
+also retains the original client, endpoint and limits **objects** from
+construction and rejects replacement or a closed client. Its synchronous guard
+checks those objects and the original layout capability inside the publisher,
+before ACK, not merely after publication returns. Equal-valued replacements do
+not authorize old responses.
 
 `HistoryReadResult.layout_messages` counts the committed first pass;
 `observed_messages` counts second-pass messages reached and validated;
@@ -702,19 +715,51 @@ index or calibration preserves its typed error; Host errors are sanitized and
 cancellation propagates. No automatic payload retry occurs. Previously accepted
 prefixes remain accepted after a later failure, but never authorize a clean ticket.
 
+Only after legal second-pass EOF and identical ID digest/count may the reader
+enumerate the current layout's hash-only missing candidates. It keeps the
+index-wide history lock and original ticket through enumeration/publication.
+Each page performs the index's full saved-layout audit; each hidden preparation
+and ACK transaction separately rechecks the original capability, target absence
+and complete saved-part set. No native message ID is recovered or invented.
+
+`MissingMessagePublisher` exposes only `publish_missing`, sharing the private
+fenced strict-send core and publication lock with native publication. It requires
+a synchronous guard certifying the completed second pass plus the original
+client/endpoint/limits/layout/ticket. A first-pass `LayoutCommit` alone is not hide
+authorization. Zero-part candidates return `None`, allocate no item revision and
+send nothing. Saved parts use the dedicated ledger/journal and same IDs/slots;
+their fixed-empty `removedMessage` source omits `itemId`. Repeat disappearance
+gets a new revision; native return restores the same IDs/slots through PartLedger.
+
+Missing enumeration caps at 100 pages of at most 1,000 candidates and at 100,000
+candidates total. Only `next_cursor is None` completes it: a nonterminal page at
+the cap raises incomplete, never silent success. Every candidate, including a
+zero-part skip, yields and rechecks the original guard; the final candidate/yield
+and terminal return are checked too. `missing_candidates` counts visited hashes,
+`attempted_missing_messages` counts nonempty prepared/publication results,
+`published_missing_messages` counts fully accepted ones,
+`skipped_missing_messages` counts zero-part results, and `accepted_missing_items`
+includes accepted portions of a partial missing message. These are independent
+of all existing present-message counters and representation completeness.
+
 `read_complete=true` requires legal terminal exhaustion in both passes, matching
-ordered IDs/counts and complete receipts for all observed messages.
+ordered IDs/counts, terminal missing enumeration and complete receipts for all
+observed and nonempty missing messages. Partial missing receipts return false
+immediately, preserving accepted units and pending rejected/unsent intent; no
+automatic retry occurs.
 `representation_complete` independently summarizes only projections visited; a
 true value on a partial read says nothing about unread messages. Even both true
 are not whole-session readiness. All wire updates remain `complete=false`, and
 this helper never clears dirty/window tickets or reconciles notices.
 
-Disappearing **whole messages** are an explicit Provider-enablement gate: this
-hash-only index cannot recover their original native IDs. The reader may hide
-removed parts of a currently observed message through the existing same-ID
-ledger, but does not invent native IDs or issue a complete timeline snapshot to
-hide an absent message. Notice/pending reconciliation, SSE recovery/fair scheduling,
-complete session inventory and frontend hidden/partial consumption remain open.
+Offline tests send actual two-pass history -> scoped Host strict requests unchanged
+through authenticated Server HTTP and return the original receipts, covering
+whole-message disappearance, same-ID/slot restoration and immutable native-binding
+rejection. Synthetic REST responses do not establish native transactional snapshot
+semantics, SSE recovery, frontend rendering or real-service E2E readiness. The
+reader never emits `complete=true` timeline replacement or clears dirty. Overall
+history/meta/notice ownership, recovery/fair scheduling, complete session inventory
+and frontend hidden/partial consumption remain Provider gates; it stays disabled.
 
 ## Explicit live subscription and dirty-window ingress
 

@@ -1,4 +1,4 @@
-"""Two bounded native history passes; never whole-session readiness or deletion."""
+"""Two bounded native history passes and missing hides; never session readiness."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from connector.runtimes.opencode.timeline_index import (
     _native_hash,
     _native_id,
 )
+from connector.runtimes.opencode.timeline_missing_publish import MissingMessagePublisher
 from connector.runtimes.opencode.timeline_publish import TimelinePublisher
 from connector.runtimes.opencode.window import LiveEventWindow, WindowTicket
 
@@ -29,6 +30,8 @@ MAX_PAGE_MESSAGES = 100
 MAX_HISTORY_PAGES = 1000
 MAX_HISTORY_MESSAGES = 100000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_MISSING_PAGES = 100
+MAX_MISSING_PAGE_MESSAGES = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,11 @@ class HistoryReadResult:
     accepted_items: int
     # Only the projections actually visited. Not readiness of unread history.
     representation_complete: bool
+    missing_candidates: int = 0
+    attempted_missing_messages: int = 0
+    published_missing_messages: int = 0
+    skipped_missing_messages: int = 0
+    accepted_missing_items: int = 0
 
 
 class HistoryReconciler:
@@ -52,7 +60,7 @@ class HistoryReconciler:
     Lock ordering is history -> publisher's publication lock; callers must not
     hold publication_lock while calling reconcile. Caller bounds waiting tasks
     and owns subscriptions/retries. This object starts no tasks and never clears
-    dirty tickets or claims deleted messages/notices have been reconciled.
+    dirty tickets or claims notices/meta/whole-session readiness.
     """
 
     def __init__(
@@ -87,7 +95,18 @@ class HistoryReconciler:
             runtime_id=runtime_id,
             publication_lock=publication_lock,
         )
+        self._missing_publisher = MissingMessagePublisher(
+            index=index,
+            host=host,
+            source=source,
+            window=window,
+            runtime_id=runtime_id,
+            publication_lock=publication_lock,
+        )
         self._check_client()
+        self._original_client = client
+        self._original_endpoint = client.endpoint
+        self._original_limits = client.limits
 
     def _check_client(self):
         if not isinstance(self._client, OpenCodeClient):
@@ -104,13 +123,14 @@ class HistoryReconciler:
             raise ValueError("OpenCode history client exceeds the bounded read budget")
 
     def _check(self, ticket, native_session_id):
-        self._index._check(self._source)
+        self._publisher._check(ticket, native_session_id)
         self._check_client()
         self._index._identity.assert_endpoint(self._source, self._client.endpoint.url)
         if (
-            not isinstance(ticket, WindowTicket)
-            or ticket.session_id != native_session_id
-            or not self._window.is_current(ticket)
+            self._client is not self._original_client
+            or self._client.endpoint is not self._original_endpoint
+            or self._client.limits is not self._original_limits
+            or self._client._closed
         ):
             raise OpenCodeCalibrationChanged()
 
@@ -172,9 +192,23 @@ class HistoryReconciler:
             messages = ids = None
 
             observed = attempted = published = accepted = 0
+            missing_candidates = missing_attempted = missing_published = (
+                missing_skipped
+            ) = missing_accepted = 0
             representation_complete = True
+            second_pass_complete = False
             history_digest = hashlib.sha256()
             previous_slot = -1
+
+            def read_guard():
+                self._check(ticket, native_session_id)
+                if self._index._layouts.get(layout.session_id) is not layout:
+                    raise OpenCodeCalibrationChanged()
+
+            def missing_guard():
+                read_guard()
+                if not second_pass_complete:
+                    raise OpenCodeIncompleteError()
 
             def result(complete):
                 return HistoryReadResult(
@@ -187,6 +221,11 @@ class HistoryReconciler:
                     published,
                     accepted,
                     representation_complete,
+                    missing_candidates,
+                    missing_attempted,
+                    missing_published,
+                    missing_skipped,
+                    missing_accepted,
                 )
 
             async with aclosing(self._pages(native_session_id, ticket)) as pages:
@@ -216,7 +255,11 @@ class HistoryReconciler:
                         representation_complete &= projection.complete
                         attempted += 1
                         receipt = await self._publisher.publish_message(
-                            native_session_id, native_id, projection, ticket=ticket
+                            native_session_id,
+                            native_id,
+                            projection,
+                            ticket=ticket,
+                            guard=read_guard,
                         )
                         self._check(ticket, native_session_id)
                         accepted += receipt.accepted_items
@@ -233,4 +276,45 @@ class HistoryReconciler:
                 or history_digest.digest() != layout_digest.digest()
             ):
                 raise OpenCodeIncompleteError()
-            return result(True)
+            second_pass_complete = True
+            # Release the last native page/projection before missing enumeration.
+            messages = message = None
+            cursor = None
+            for _ in range(MAX_MISSING_PAGES):
+                missing_guard()
+                page = self._index.missing_message_page(
+                    self._source,
+                    native_session_id,
+                    layout,
+                    after=cursor,
+                    limit=MAX_MISSING_PAGE_MESSAGES,
+                )
+                for candidate in page.items:
+                    missing_guard()
+                    missing_candidates += 1
+                    if missing_candidates > MAX_HISTORY_MESSAGES:
+                        raise OpenCodeIncompleteError()
+                    receipt = await self._missing_publisher.publish_missing(
+                        native_session_id,
+                        layout,
+                        candidate.native_hash,
+                        ticket=ticket,
+                        guard=missing_guard,
+                    )
+                    missing_guard()
+                    if receipt is None:
+                        missing_skipped += 1
+                    else:
+                        missing_attempted += 1
+                        missing_accepted += receipt.accepted_items
+                        if not receipt.fully_accepted:
+                            return result(False)
+                        missing_published += 1
+                    del receipt
+                    await asyncio.sleep(0)
+                    missing_guard()
+                if page.next_cursor is None:
+                    missing_guard()
+                    return result(True)
+                cursor = page.next_cursor
+            raise OpenCodeIncompleteError()
