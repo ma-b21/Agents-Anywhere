@@ -38,6 +38,31 @@ class OpenCodeLivePreviewGateTest {
     private fun assertEmpty(f: Fixture, now: Double = 0.0) = assertTrue(f.gate.snapshot(f.ws, now).isEmpty())
     private fun assertReleased(f: Fixture) = assertEquals(OpenCodePreviewStats(true, 0, 0, 0), f.gate.stats())
 
+    @Test fun integratedColdStartSeedsEachPairButConsumesLiveHighwater() {
+        val f = setup()
+        f.gate.observeLive(f.ws, event(item(12)), 0, 0.0, 0.0, coldStart = true)
+        assertEmpty(f)
+        assertEquals(1, f.gate.stats().seen)
+        f.gate.observeLive(f.ws, event(item(11, version = 2)), 0, 0.0, 0.0, coldStart = true)
+        assertEmpty(f)
+        f.gate.observeLive(f.ws, event(item(13, version = 2)), 12, 1.0, 1.0, coldStart = true)
+        assertEquals(2L, f.gate.snapshot(f.ws, 1.0).single().keyVersion)
+        f.gate.observeLive(f.ws, event(item(14, part = 2)), 0, 1.0, 1.0, coldStart = true)
+        assertEquals(1, f.gate.stats().active)
+        assertEquals(2, f.gate.stats().seen)
+    }
+
+    @Test fun integratedColdStartCannotReviveRetiredPairOrRenewDuplicate() {
+        val f = setup()
+        for (seq in 11L..12L) f.gate.observeLive(f.ws, event(item(seq, version = seq - 10)), seq - 1, 0.0, 0.0, coldStart = true)
+        val expires = f.gate.nextExpiry(f.ws, 0.0)
+        f.gate.observeLive(f.ws, event(item(13, version = 2)), 12, 10.0, 10.0, coldStart = true)
+        assertEquals(expires, f.gate.nextExpiry(f.ws, 10.0))
+        f.gate.observeLive(f.ws, event(item(14, preview = false)), 13, 10.0, 10.0, coldStart = true)
+        f.gate.observeLive(f.ws, event(item(15, version = 3)), 14, 10.0, 10.0, coldStart = true)
+        assertEmpty(f, 10.0)
+    }
+
     @Test fun invalidScopesFailClosedWithoutCoercion() {
         val scopes = listOf(null, scope.copy(sessionId = "bad"), scope.copy(sourceGeneration = "bad"), scope.copy(runtimeId = ""),
             scope.copy(runtimeId = "a".repeat(129)), scope.copy(runtimeId = "a\nb"), scope.copy(runtimeId = "\u0000"),

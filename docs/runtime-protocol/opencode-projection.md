@@ -1752,7 +1752,8 @@ the JVM, without the full controller/reducer/Compose. Its independent expanded
 review also executes the real reducer. Neither subset executes platform
 org.json or an APK. The later numeric phase below executes more of the real
 controller chain, and the receipt phase below preserves raw provenance and local
-receive context. Serial owner/timers, partial labels and Compose preview
+receive context. The kernel below is not yet screen serial ownership; actual
+screen ownership/timers, partial labels and Compose preview
 integration remain pending. There is no local full-JSON export in this
 Android path; Server-created sharing/public JSON still needs Server sanitation.
 No APK/device acceptance or marker publication is established here.
@@ -1824,7 +1825,7 @@ raw evidence but no receipt yet. DTO-only transports never acquire fabricated
 raw evidence. The dashboard listener is unchanged.
 
 The default receive clock shares one System.nanoTime-relative origin in
-milliseconds, also available to the future owner; it is not Android
+milliseconds, also available to the future screen owner; it is not Android
 elapsedRealtime, a wall clock, or device sleep/background TTL acceptance.
 Invalid injected clock values are preserved for fail-closed validation, not
 repaired. Receipt tokens do not reference sockets or controllers. The original
@@ -1835,9 +1836,69 @@ Thirty-Hz transport batches preserve every original event, receipt and order,
 including A-to-unmarked-to-A. This is not yet a per-event canonical/gate
 transaction and proves no gate retirement lifecycle. Unconsumed queues/last
 batches can retain raw JSON; there is no prompt-GC or bounded-memory claim.
-The unbounded raw queue budget remains a release blocker. Serial owner,
-REST-attempt/canonical association, foreground/disconnect fencing, owned expiry
-and Compose preview are still pending. No marker or provider is enabled.
+The unbounded raw queue budget remains a release blocker. The serial kernel
+below is separate from actual screen ownership. REST-attempt/canonical
+association, foreground/disconnect fencing, owned expiry and Compose preview
+are still pending. No marker or provider is enabled.
+
+### Android preview transaction kernel (offline, not called by Screen yet)
+
+OpenCodePreviewOwner is a synchronous, caller-serialized kernel for one physical
+connection. It has no listener/timer, socket, raw history or second seen table.
+Its reads return cached view/nextExpiry without consulting time. The caller must
+eventually publish its single canonical-plus-view result atomically, on the
+screen's serial owner. The current Screen and Controller do not call it yet;
+their ordinary runtime batch reducer and optimistic store are unchanged.
+
+applyEvents first executes the real reducer for each original event and prepares
+short-lived accepted-winner observations. Only after the entire pure batch
+succeeds can any clock/scope/subscription/close or gate state change. A pure
+failure leaves the gate/view untouched; gate failure closes only the preview
+while returning the successfully computed canonical result. Each step retains
+only session and winner references, not a full intermediate timeline. Hidden
+and zero-row entries still have ordering inventory. Snapshot duplicate selection
+uses the highest updatedSeq, with the last input winning equal updatedSeq; a latest-N omission does
+not delete known OpenCode inventory or synthesize unknown-part tombstones.
+
+Envelope protocol/id/type/session/sequence/cursor must match the borrowed raw.
+Upsert event and item sequences must agree, and the item must belong to the
+owner session. The actual item decoder rechecks all scalar/derived DTO fields
+and content/source reference identity against raw; this is not a deep immutable
+or receipt-time proof. Upserts require the exact raw payload.item reference.
+Snapshots require full array length, order, every index's raw-object identity
+and complete DTO consistency, including when a copied DTO dropped all items or
+changed a nonwinner's tuple. An accepted upsert with no candidate still needs
+raw-payload/DTO consistency checks; copying payload.item to null cannot bypass
+a clear. Valid losers then return without touching the clock or gate.
+Validating just one winning item is insufficient. The selected canonical revision/updatedSeq and per-step winner
+must match before observation. Missing/inconsistent evidence on an accepted
+relevant update closes the owner, without rolling back canonical.
+
+Only a local Live subscription receipt binds the first subscribe highwater.
+Recovery requires the current physical token and a nonnull per-request attempt;
+it is always cold. Foreign relevant winners close preview without advancing its
+clock/TTL/seen state; foreign losers/duplicates/unrelated updates do not touch
+the gate. Any accepted step leaving the session/runtime scope closes the owner.
+Generation binds only through a strict accepted raw marker that passes a
+temporary gate's cold validation; it cannot be reset on the same connection.
+
+The owner also retains a scalar floor for selected OpenCode-related live
+upserts before generation is known. A selected unmarked OpenCode upsert consumes
+that floor, not just marker candidates; unrelated ordinary items and valid
+losers do not touch the gate, clock or floor.
+Freshness is checked against the old floor before consuming the new sequence;
+this is not an all-event watermark or another seen table. A current winner
+that cannot pass strict live freshness may update an already-bound gate only
+cold, clearing stale overlays without granting TTL, but cannot newly bind scope.
+Integrated live observation uses coldStart=true: each unknown pair first seeds
+cold, while admissible live sequences still consume the gate's global floor.
+The optional pure-gate argument defaults false, preserving existing callers.
+
+Expiry uses original onMessage receivedAt and an independent processing now;
+bad/backward clocks, scope conflicts and budgets permanently close the owner.
+Sweep is explicit, not a render/read side effect. No actual owned timer,
+HTTP/snapshot/older request attempt association, lifecycle fences, Compose
+display, SDK/APK or device acceptance is established by this kernel stage.
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/

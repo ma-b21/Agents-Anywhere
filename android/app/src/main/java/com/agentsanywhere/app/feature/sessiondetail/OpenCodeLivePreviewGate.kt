@@ -155,7 +155,7 @@ internal class OpenCodeLivePreviewGate(inputScope: OpenCodePreviewScope?, privat
         lastLiveSequence = highwater
     }
 
-    fun observeLive(caller: Any?, event: JSONObject?, preEventItemSequence: Long, receivedAt: Double, now: Double) {
+    fun observeLive(caller: Any?, event: JSONObject?, preEventItemSequence: Long, receivedAt: Double, now: Double, coldStart: Boolean = false) {
         if (!enter(caller, now) || subscription == null || event == null || event.opt("sessionId") != scope?.sessionId ||
             event.opt("type") !in listOf("timeline.item_created", "timeline.item_updated") || !validSequence(preEventItemSequence)
         ) return
@@ -167,7 +167,7 @@ internal class OpenCodeLivePreviewGate(inputScope: OpenCodePreviewScope?, privat
         ) return
         if (!clock(receivedAt) || receivedAt > now) { disable(); return }
         lastLiveSequence = eventSequence
-        observe(item, true, receivedAt, now)
+        observe(item, true, receivedAt, now, coldStart)
     }
 
     fun observeSnapshot(caller: Any?, value: JSONObject?, preMergeItemSequence: Long, now: Double) {
@@ -177,12 +177,15 @@ internal class OpenCodeLivePreviewGate(inputScope: OpenCodePreviewScope?, privat
         observe(item, false, now, now)
     }
 
-    private fun observe(item: Item, live: Boolean, receivedAt: Double, now: Double) {
+    private fun observe(item: Item, live: Boolean, receivedAt: Double, now: Double, coldStart: Boolean = false) {
         val value = marker(item)
         if (closed) return
         if (value == null) { retire(item.id, item.sequence); return }
         val entry = remember(item.id, value, item.sequence) ?: return
         if (entry.retired) return
+        // Latest-N history is not a complete seen inventory. Integrated owners
+        // seed every unknown pair cold, while still consuming live highwater.
+        val firstIsCold = coldStart && entry.maxVersion == 0L
         val newer = value.keyVersion > entry.maxVersion
         entry.sequence = maxOf(entry.sequence, item.sequence)
         if (!newer) return
@@ -192,7 +195,7 @@ internal class OpenCodeLivePreviewGate(inputScope: OpenCodePreviewScope?, privat
         // Expired/baseline versions still consume seen state: redelivery cannot
         // grant another lifespan or resurrect an older preview generation.
         val expiresAt = receivedAt + OPENCODE_PREVIEW_TTL_MS
-        if (!live || expiresAt <= now) return
+        if (!live || firstIsCold || expiresAt <= now) return
         if (activeBytes + value.bytes > OPENCODE_PREVIEW_MAX_ACTIVE_BYTES) { disable(); return }
         active[item.id] = Active(OpenCodePreviewOverlay(item.id, value.previewId, value.keyVersion, value.text, expiresAt), value.bytes)
         activeBytes += value.bytes
