@@ -1497,9 +1497,10 @@ their helpers and 93-case contracts after line-ending normalization, without
 cross-application production imports. Android's
 `feature/sessiondetail/OpenCodeLivePreviewGate.kt` implements the equivalent
 pure lifecycle contract in Kotlin; it is not a WS/reducer/Compose integration.
-These standalone units do not deliver rendered UI. Windows owner/effect wiring
-is described below; Web/Android actual wiring and marker publication remain
-gated. Standalone JVM tests are not an Android APK/device result.
+These standalone units do not deliver rendered UI. Windows and Web owner/effect/
+UI wiring is described below with offline evidence; Android actual integration,
+real browser/native acceptance and marker publication remain gated. Standalone
+JVM tests are not an Android APK/device result.
 
 One gate is permanently bound to the original physical connection object and
 copied session/runtime/source-generation scope. Foreign connection methods
@@ -1631,13 +1632,13 @@ display. Lifecycle observations must preserve intermediate unmarked/changed-ID
 upserts before coalescing: otherwise A→unmarked→A and A→B→late-A can revive a
 retired preview. Windows now wires the actual owner/gate, local timestamp
 provenance, expiry timer and DOM visibility/blur/focus fences. Rendered temporary
-labels are now implemented for Windows with separate offline component tests;
-real browser/native end-to-end acceptance, Web/Android actual integration,
+labels are now implemented for Windows and Web with separate offline component tests;
+real browser/native end-to-end acceptance, Android actual integration,
 three-client and Server-share gates remain closed.
 
 These unknown-part and ordered-observation rules are additional requirements
 for the integrated owner, not the pure gate's default admission policy. The
-Windows/Web pure gate has an optional coldStart argument used by the Windows
+Windows/Web pure gate has an optional coldStart argument used by both clients'
 owner; its own bounded seen table consumes first versions and live watermarks
 without activating them. Android still needs an equivalent integrated path.
 
@@ -1699,6 +1700,27 @@ component/context, React/Marker, selector and canonical dispatcher/sanitizer wit
 heavy downstream Card/Menu primitives stubbed. Existing canonical-copy/export
 tests are separate evidence. No real app/browser/native E2E, model or marker
 publication is authorized or claimed by these component tests.
+
+### Web actual integration (offline validation)
+
+Web now has local copies of the serial store/hook, canonical sanitizer, preview
+owner and rendered view, wired through its real SessionDetail. The reviewed
+Windows receipt/physical-attempt, cold-start, atomic publication, expiry and
+DOM foreground contracts above apply to Web as well. Nine shared production
+modules have source-parity assertions; event-state parity excludes only Web's
+pre-existing capability-record canonicalization optimization, which retains
+its own duplicate-record/read-count regression. Web session-view keeps its own
+host/toolbar/floating-panel layout; only per-page export and final download
+sanitation are added there. Locale dictionaries receive only the new label.
+
+Tests execute Web-local production declarations/components and mocked network
+effects, not Desktop production imports. This does not establish a real Next
+production build, browser/share-page E2E or native/three-client acceptance.
+Server-share sanitation, Android integration, raw queue budgets and Connector
+publication remain separate implementation gates. Next production build and
+real three-client/browser/native acceptance are still validation gates, not
+claims that Windows/Web remain unwired. Live P0b/D4 probes also require separate
+authorization. No marker or runtime is enabled.
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/

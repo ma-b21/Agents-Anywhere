@@ -988,6 +988,7 @@
       "toolSummaryCreatedFiles": "创建了 {count} 个文件",
       "toolSummaryItems": "{count} 条活动",
       "reconnectSummary": "正在重连：{attempts}",
+      "opencodeTemporaryPreview": "临时预览 · 尚未确认",
       "timelineUnknownMessage": "未识别的消息：{role}",
       "timelineUnknownItem": "未识别的 timeline item：{type}",
       "toolSearched": "搜索了 {query}",

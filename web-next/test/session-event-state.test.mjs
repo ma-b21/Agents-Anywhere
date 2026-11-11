@@ -10,6 +10,32 @@ import {
   settleSessionEventRecovery,
 } from "../src/components/session/session-event-state.ts"
 
+test("sequence drain/pause and capability filtering preserve local receipt objects and original receive time", () => {
+  const oldConnection = {}
+  const newConnection = {}
+  const make = (sequence, connection, type = "timeline.item_updated") => ({
+    type, sequence, sessionId: "fixture", payload: {},
+    receipt: Object.freeze({ kind: "live", connection, receivedAt: sequence / 10 }),
+  })
+  const first = make(1, oldConnection)
+  const second = make(2, newConnection)
+  const third = make(3, oldConnection)
+  const applied = []
+  const remainder = drainSessionEventBuffer([third, second, first], value => applied.push(value), () => applied.length === 1)
+  assert.deepEqual(applied, [first])
+  assert.equal(applied[0], first)
+  assert.deepEqual(remainder, [second, third]) // Existing sequence sort, not arrival order.
+  const beforeCapability = make(4, oldConnection, "runtime.capability.updated")
+  const afterCapability = make(5, newConnection, "runtime.capability.updated")
+  const kept = bufferedEventsAfterLiveCapabilityRead([...remainder, beforeCapability], [afterCapability], true)
+  assert.deepEqual(kept, [second, third, afterCapability])
+  for (const [index, value] of [second, third, afterCapability].entries()) {
+    assert.equal(kept[index], value)
+    assert.equal(kept[index].receipt, value.receipt)
+    assert.equal(kept[index].receipt.receivedAt, value.sequence / 10)
+  }
+})
+
 function capabilitySet(allowed) {
   return {
     revision: 10,

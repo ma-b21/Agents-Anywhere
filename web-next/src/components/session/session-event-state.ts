@@ -10,6 +10,16 @@ const LIVE_PROJECTION_EVENT_TYPES = new Set<ProtocolEventEnvelope["type"]>([
   "runtime.catalog.updated",
 ])
 
+/** Local receipt evidence, never wire data or native-content freshness proof.
+ * Keep the physical object and receive clock through delays/recovery drains;
+ * do not manufacture a live receipt for REST or bind queued data to a new WS.
+ */
+export type ReceivedSessionEvent = ProtocolEventEnvelope & {
+  readonly receipt:
+    | Readonly<{ kind: "live"; connection: object; receivedAt: number }>
+    | Readonly<{ kind: "recovery" }>
+}
+
 export class SessionEventSequenceCursor {
   private sessionId: string
   private nextSeq: number
@@ -44,11 +54,11 @@ export class SessionEventSequenceCursor {
   }
 }
 
-export function drainSessionEventBuffer(
-  events: readonly ProtocolEventEnvelope[],
-  applyEvent: (event: ProtocolEventEnvelope) => void,
+export function drainSessionEventBuffer<T extends ProtocolEventEnvelope>(
+  events: readonly T[],
+  applyEvent: (event: T) => void,
   shouldPause: () => boolean = () => false,
-): ProtocolEventEnvelope[] {
+): T[] {
   const pending = events
     .map((event, index) => ({ event, index }))
     .sort((left, right) => (
@@ -96,11 +106,11 @@ export function acceptSessionEventId(
   return true
 }
 
-export function bufferedEventsAfterLiveCapabilityRead(
-  bufferedBeforeRead: ProtocolEventEnvelope[],
-  bufferedDuringRead: ProtocolEventEnvelope[],
+export function bufferedEventsAfterLiveCapabilityRead<T extends ProtocolEventEnvelope>(
+  bufferedBeforeRead: T[],
+  bufferedDuringRead: T[],
   liveReadSucceeded: boolean,
-): ProtocolEventEnvelope[] {
+): T[] {
   const eventsBeforeRead = liveReadSucceeded
     ? bufferedBeforeRead.filter((event) => event.type !== "runtime.capability.updated")
     : bufferedBeforeRead
