@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。整体校准owner、有界调度/notice聚合预算、完整库存strict ACK和内部只读runtime生命周期/恢复接线已分别提交d7a36563、a50f4beb、7994cc3b、2c5bf64c。13.45四类临时事件失效分流已提交8bcbf588，13.46纯有界候选累积器已提交90a98885，13.47 existing-only事务门禁已提交ca8af190；13.48纯预览codec已提交b3b22552，13.49 Windows纯生命周期gate已提交a468e420，13.50 Web同合同纯gate已实现并验证，待最终审阅提交。以上前置仍无live runtime/发布或客户端WS/UI接线。合法片段持续到达时可校准，但durable/unknown变化仍保守失效，尚未实现实时增量发布，不能宣称OpenCode可用，默认Provider未启用。各单元证据见13.12–13.50。13.6环境事件已获授权并恢复，独立复核通过，无需重启。未部署/推送；D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。内部只读runtime生命周期/恢复接线已提交2c5bf64c；后续13.45失效分流、13.46候选累积器、13.47 existing-only事务、13.48预览codec均有各节提交与验证证据。13.49 Windows纯gate已提交a468e420，13.50 Web纯gate已提交2c40d2e5；13.51 Android纯gate通过主/独立测试，待补充差分审阅收尾。三端纯helper不等于实际WS/reducer/UI接线，live runtime/marker发布仍未实现；durable/unknown变化仍保守失效，不能宣称OpenCode可用，默认Provider及synchronizationReady保持关闭。各单元证据见13.12–13.51。13.6环境事件已获授权恢复、独立复核通过，无需重启。未部署/推送；P0b/D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1089,3 +1089,19 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 本阶段不等于Web实际门禁验收；Android纯实现、三端owner/reducer/显示/timer接线以及Connector发布门禁仍待完成，marker发布继续禁止，不push/部署/运行真实OpenCode。
 - 主/独立专项均95 passed（93项合同+2项副本parity），完整Web tsc --noEmit --incremental false通过。主全量448项：445 passed/3 failed，无skip；三个失败模块单独运行仍5 passed/3 failed，未导入新gate。onboarding-page与privacy-policy在Node22.21.1加载既有Next navigation时出现cjsCache exports TypeError；task-composer-preferences既有源码切片依赖LF，CRLF工作树找不到return标记。相关测试与既有生产文件无本阶段diff，未改无关故障。排除这三个模块后440 passed/3.526s，无skip，不将其称为全量全绿。
 - 独立代码与文档最终APPROVE：确认副本及parity路径正确、生产无引用，文档没有把纯helper当实际交付；仅本阶段5个文件单独本地提交，不push。
+
+### 13.51 P2c-3 Android同合同预览纯门禁（已完成测试与独立审阅；不接真实WS/UI）
+
+- Web纯gate已提交2c40d2e5。Android新增独立Kotlin纯gate，保持同样scope/物理连接身份、订阅及pre-event/global水位、30秒收到时寿命、snapshot只记忆不激活、永久退休与64键/256KiB硬界。JSONObject只用原始取值，不用optString/optInt等宽松转换；严格UTF-16/UTF-8与JS-safe数值检查，输出只含不可变值，日志字符串不泄露正文。输入序列使用Long边界，时钟用Double保持毫秒分数合同。
+- 不经过现有Int DTO截断数值；本单元直接验证原始JSON，不修改既有DTO/Controller。未来实际owner/reducer接线必须保留原始安全序列及收到时monotonic timestamp，再与canonical合并原子执行；若DTO不能保真须在接线阶段补齐，不能用本纯模块宣称完成。
+- 测试覆盖Windows/Web既有合同的等价场景及Android JSON数字/空值/可变对象差异，使用已有JDK17/Kotlin缓存离线编译运行；尝试Gradle离线单测/构建，环境不足如实记录。独立代码审和文档读者审、修正及复验后单独本地commit。实际Android显示/生命周期、三端联合验收与Connector发布仍未完成，marker继续禁发，无真实服务/模型/push/部署。
+- 主JDK17/Kotlin2.2.0/JUnit4.13.2离线编译运行32项通过（0.267s），包括极端BigDecimal指数先幅度检查、非法scope不保留、JSONObject原始类型/安全Long、与既有门禁等价的生命周期/预算场景。仅纯模块编译，没有声称APK/真机通过。首次隔离Gradle缓存缺AGP8.7.3；核对本机已有AGP后改用现存缓存离线重试，工程配置阶段明确报SDK location not found，尚未运行完整Android单测/assembleDebug；没有安装SDK、联网或修改local.properties。此环境问题不妨碍继续离线纯逻辑开发，但实际客户端验收仍不能通过。
+- 独立Android审阅APPROVE，单独编译正式32项和3个review-only探针共35项通过（与主测重叠，不累加）：3000随机UTF-16对严格Java编码器差分、3000安全整数不同JSON数值表征、不可变快照/别名验证。文档读者审APPROVE，另补TS/Kotlin混合trace差分后最终提交。
+- 补充差分最终APPROVE：固定seed 0x72e10ab的10,382步（10,000随机+382确定性），逐步比较TS/Kotlin snapshot/nextExpiry/stats完全一致。另22个原始JSON数字lexeme中，9种合法safe整数及10种无效/越界/极端指数行为一致；3种非canonical小数被JS解析舍入成整数，而本地json-20240303.jar的BigDecimal保留原值并保守拒绝，不为对齐而放宽整数合同。这是JVM测试库的解析语义记录，不声称Android平台org.json必然保留BigDecimal。差分初跑的Java默认字符编码在临时harness修为UTF-8，与正式实现无关。代码/文档最终无阻断，仅本阶段正式文件本地提交，不push。
+
+### 13.52 P2c-3 Windows实际接线前的原子状态owner（下一阶段计划）
+
+- 必要性：现SessionDetail的React.useState updater可被StrictMode/并发渲染重放，不能在其中直接推进mutable preview gate，否则canonical状态未提交而seen/clock已推进。先仅将SessionRemoteState迁移到组件局部、同步提交的serial store，通过useSyncExternalStore提供React快照；保留现setState的值/函数签名，其余UI状态、网络API、merge和交互语义不变，不做全应用状态重构。
+- 文件：Windows session/session-remote-store.ts（同步事务、稳定getSnapshot、独立订阅cleanup、无计时器/I/O/历史缓存）、session/use-session-remote-state.ts（组件局部hook）、session-detail.tsx（替换远端状态hook）。一次业务updater在store执行一次，计算失败不提交、不通知，拒绝updater递归写；React初始化工厂仍可双跑，因此只创建无副作用内存对象。快照遵循现有不可变合并约定，不深拷贝整段历史。
+- 测试：纯store的顺序写入/原子可见性/异常与递归拒绝/订阅释放；真实React StrictMode、重复render与transition验证业务updater只执行一次、不会丢失连续写入、SSR稳定快照和卸载后无订阅通知；源码接线检查确认实际SessionDetail使用该hook。随后专项/renderer回归/tsc、子代理审阅与文档同步、独立本地commit。已知CRLF基线独立记录，不顺便修无关文件。
+- 此阶段只是实际会话canonical owner的准备，不调用gate、不渲染preview、不增加WS/expiry timer。后继Windows原子gate+canonical接线还要处理：物理WS对象及收到时timestamp随buffer保留、冷REST/recovery只记忆、marker在canonical copy/export/cache中的剥离、单owned timer和visibility/disconnect立即清理；这些需另有测试，不能用本阶段替代。三端全部验收前marker仍禁发，OpenCode默认未启用。

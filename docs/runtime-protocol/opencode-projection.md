@@ -1487,16 +1487,18 @@ Full/live still need one publication lock, current ACKed baseline templates,
 sealed source/owner/layout/step guards, only-existing slots and bounded strict
 ACK handling. No canonical body overwrite is authorized by this design.
 
-## Windows/Web pure preview lifecycle gates (not wired)
+## Three-client pure preview lifecycle gates (not wired)
 
 `desktop-workbench/renderer/src/components/session/opencode-live-preview.ts`
 and `web-next/src/components/session/opencode-live-preview.ts` implement the
 same in-memory **pure gate**, not the WS/reducer/timer/UI integration. Both
 applications keep local production modules; an offline parity test compares
 their helpers and 93-case contracts after line-ending normalization, without
-cross-application production imports. Android does not yet have this helper.
-No preview is activated in either actual application, and marker publication
-is still forbidden.
+cross-application production imports. Android's
+`feature/sessiondetail/OpenCodeLivePreviewGate.kt` implements the equivalent
+pure lifecycle contract in Kotlin; it is not a WS/reducer/Compose integration.
+No preview is activated in any actual application, and marker publication
+is still forbidden. Standalone JVM tests are not an Android APK/device result.
 
 One gate is permanently bound to the original physical connection object and
 copied session/runtime/source-generation scope. Foreign connection methods
@@ -1545,6 +1547,26 @@ sweep expired bodies; a future UI must own one expiry timer and close on
 disconnect/background-resume/scope change. This helper alone does not deliver
 those lifecycle integrations, rendered labels, canonical copy/search/export
 separation, cross-client conformance or any authorization to publish markers.
+
+The Android pure gate consumes raw `JSONObject` values, not the existing Int
+timeline DTO. It uses referential connection identity (`===`), immutable copied
+scope/overlay values and an unmodifiable detached output list. All calls must be
+serialized by the future owner. JSON string/boolean/null coercion is forbidden;
+safe nonnegative integer sequences/key versions use Long up to 2^53-1, while
+finite monotonic millisecond clocks use Double to preserve fractional times.
+Decimal exponents are magnitude-checked before exact-integer conversion, without
+expanding enormous integers. Strict UTF-16/UTF-8 checks match the TS body bounds.
+Invalid scope strings are not retained, and overlay toString redacts the body;
+raw JSON and explicit text access still contain bodies and must not be logged.
+The existing Int DTO/Controller has not been fixed by this helper: actual wiring
+must preserve raw safe sequence/highwater values and receipt timestamps through
+canonical merging and buffering. Android SDK/Gradle and on-device validation,
+plus all three clients' owner/reducer/timer/UI acceptance, remain separate gates.
+The offline TS/Kotlin differential traces cover the canonical integer contract.
+Noncanonical fractional JSON tokens can be rounded to integers by JS parsing
+while the JVM test JSON library preserves a BigDecimal and conservatively
+rejects them. This is not a guarantee about Android platform JSON parsing and
+does not authorize relaxing the integer schema.
 
 ## Remaining integration requirements
 
