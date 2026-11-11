@@ -165,15 +165,7 @@ internal class OpenCodePreviewOwner(private val sessionId: String, private val c
                 // Do not bind from stale/unsubscribed live data. An already
                 // bound gate can still consume its accepted winner cold below.
                 if (receivedLive && !live) continue
-                val generation = (raw.optJSONObject("content")?.opt("opencodeProjection") as? JSONObject)
-                    ?.opt("sourceGeneration") as? String ?: continue
-                val candidateScope = OpenCodePreviewScope(sessionId, session.runtimeId, generation)
-                val candidate = OpenCodeLivePreviewGate(candidateScope, connection)
-                candidate.observeSnapshot(connection, raw, before, now)
-                if (candidate.stats().closed || candidate.stats().seen != 1) continue
-                scope = candidateScope
-                gate = candidate
-                subscription?.let { candidate.subscribe(connection, it, now) }
+                if (!bind(session, raw, before, now)) continue
             }
             if (live) {
                 // A live receipt without a valid local clock is not recovery.
@@ -184,6 +176,56 @@ internal class OpenCodePreviewOwner(private val sessionId: String, private val c
             }
         }
         refresh(now)
+    }
+
+    /** Caller already computed the real REST merge and verified request/page/
+     * physical-attempt ownership. REST never consumes live floor or grants TTL.
+     */
+    fun applyColdTimeline(
+        before: SessionDetailState,
+        after: SessionDetailState,
+        items: List<RemoteTimelineItem>,
+        incomingWinsTies: Boolean,
+        now: Double,
+    ): OpenCodePreviewCommit {
+        if (isClosed) return OpenCodePreviewCommit(after, null, null)
+        try {
+            // Validate ALL inputs, including nonwinners, before selecting from
+            // borrowed mutable DTOs. None of this promotes a gate or the clock.
+            val rawItems = items.associateWith { validatedRawItem(it) ?: error("Invalid timeline evidence.") }
+            val selected = selectedOpenCodePreviewItems(before, after, items, incomingWinsTies)
+            val session = after.session
+            if (session?.id != sessionId || session.runtimeType != "opencode" ||
+                (scope != null && session.runtimeId != scope!!.runtimeId) ||
+                // An uninitialized snapshot can actually replace a newer
+                // local tuple via the reducer's short circuit. Do not hide
+                // that canonical rollback under a newer cached overlay.
+                selected.any { (item, previous) -> item.updatedSeq < previous }
+            ) close()
+            else if (selected.isNotEmpty() && enter(now)) {
+                for ((item, previous) in selected) {
+                    val raw = rawItems.getValue(item)
+                    if (raw.opt("sessionId") != sessionId) { close(); break }
+                    if (gate == null && !bind(session, raw, previous, now)) continue
+                    gate!!.observeSnapshot(connection, raw, previous, now)
+                }
+                refresh(now)
+            }
+        } catch (_: Exception) { close() }
+        return OpenCodePreviewCommit(after, cachedView, cachedExpiry)
+    }
+
+    private fun bind(session: AgentSession, raw: JSONObject, before: Long, now: Double): Boolean {
+        val generation = (raw.optJSONObject("content")?.opt("opencodeProjection") as? JSONObject)
+            ?.opt("sourceGeneration") as? String ?: return false
+        val candidateScope = OpenCodePreviewScope(sessionId, session.runtimeId, generation)
+        val candidate = OpenCodeLivePreviewGate(candidateScope, connection)
+        candidate.observeSnapshot(connection, raw, before, now)
+        if (candidate.stats().closed || candidate.stats().seen != 1) return false
+        scope = candidateScope
+        gate = candidate
+        subscription?.let { candidate.subscribe(connection, it, now) }
+        return true
     }
 
     fun sweep(now: Double): OpenCodePreviewView? {
@@ -216,6 +258,34 @@ internal class OpenCodePreviewOwner(private val sessionId: String, private val c
         if (current.stats().closed) { close(); return }
         if (overlays.isEmpty()) { cachedView = null; return }
         if (cachedView?.overlays != overlays) cachedView = OpenCodePreviewView(scope!!, overlays)
+    }
+}
+
+/** Selection only, matching actual OC projection and current-wins-ties REST
+ * merges. It is not evidence validation and creates no missing-part tombstone.
+ */
+internal fun selectedOpenCodePreviewItems(
+    before: SessionDetailState,
+    after: SessionDetailState,
+    incoming: List<RemoteTimelineItem>,
+    incomingWinsTies: Boolean,
+): List<Pair<RemoteTimelineItem, Long>> {
+    val previous = before.timeline.orderingItems.associateBy { it.id }
+    val winners = after.timeline.orderingItems.associateBy { it.id }
+    val candidates = linkedMapOf<String, RemoteTimelineItem>()
+    for (item in incoming) {
+        val old = candidates[item.id]
+        val openCode = winners[item.id]?.openCode == true
+        if (old == null || if (openCode) item.updatedSeq >= old.updatedSeq
+            else item.revision > old.revision || item.updatedSeq >= old.updatedSeq
+        ) candidates[item.id] = item
+    }
+    return candidates.values.mapNotNull { item ->
+        val old = previous[item.id]
+        val winner = winners[item.id]
+        if (winner == null || !winner.openCode || winner.updatedSeq != item.updatedSeq || winner.revision != item.revision ||
+            (old != null && !incomingWinsTies && item.updatedSeq <= old.updatedSeq)
+        ) null else item to (old?.updatedSeq ?: 0L)
     }
 }
 

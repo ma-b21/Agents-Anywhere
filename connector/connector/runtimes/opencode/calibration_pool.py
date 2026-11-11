@@ -75,6 +75,7 @@ class CalibrationPool:
         history_lock,
         publication_lock,
         limits=None,
+        on_message=None,
     ):
         if (
             not isinstance(history_lock, asyncio.Lock)
@@ -107,6 +108,7 @@ class CalibrationPool:
         self._accepting = True
         self._generation = 0
         self._cleanup_task = None
+        self._on_message = on_message
         self._notice_store = BudgetedNoticeStore(host.runtime_kv, identity, source)
         self._check_scope()
 
@@ -237,6 +239,7 @@ class CalibrationPool:
             notice_store=self._notice_store,
         )
         entry = _Entry(owner)
+        owner._history._publisher.on_message = self._on_message
         self._entries[native_id] = entry
         return entry
 
@@ -323,19 +326,20 @@ class CalibrationPool:
         task.add_done_callback(lambda done: self._done(native_id, entry, done))
         return task
 
-    def submit_state(self, native_id) -> asyncio.Task | None:
+    def submit_state(self, native_id, *, force=False) -> asyncio.Task | None:
         """Best-effort state publication; busy/cache-ready means skip, not wait."""
         OpenCodeClient._session_path(native_id)
         self._require_admission()
         entry = self._owner(native_id)
         if entry.task is not None:
             return None
-        try:
-            entry.owner.state_snapshot()
-        except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
-            pass
-        else:
-            return None
+        if not force:
+            try:
+                entry.owner.state_snapshot()
+            except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+                pass
+            else:
+                return None
         task = asyncio.create_task(self._run_state(native_id, entry, self._generation))
         entry.task, entry.kind = task, "state"
         task.add_done_callback(lambda done: self._done(native_id, entry, done))

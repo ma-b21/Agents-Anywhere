@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.agentsanywhere.app.R
 import com.agentsanywhere.app.feature.sessiondetail.MessageAuthor
+import com.agentsanywhere.app.feature.sessiondetail.OpenCodePreviewView
 import com.agentsanywhere.app.feature.sessiondetail.SessionDetailController
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeNotice
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeNoticeAction
@@ -270,11 +273,16 @@ internal fun MessageList(
     onShareReply: (List<String>) -> Unit,
     onOpenFile: (String) -> Unit,
     onRespondNotice: (RuntimeNotice, RuntimeNoticeAction, Map<String, Any?>?) -> Unit = { _, _, _ -> },
+    previewView: OpenCodePreviewView? = null,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val displayMessages = messages
     val displayWorkingLabel = workingLabel
+    val previewOnly = if (previewView?.scope?.sessionId == sessionId) {
+        val visibleIds = messages.mapTo(hashSetOf()) { it.sourceItemId }
+        previewView.overlays.filter { it.partId !in visibleIds }
+    } else emptyList()
     val openInteractions = remember(notices, sessionId) {
         notices.filter { it.openInteraction && !it.blocksSession(sessionId) }
     }
@@ -445,6 +453,12 @@ internal fun MessageList(
                         }
                     }
                 }
+                // Empty canonical text/reasoning is intentionally zero-row.
+                // Keep its live-only surface visible without manufacturing a
+                // canonical message, copy action or share target.
+                items(previewOnly.asReversed(), key = { "preview:${it.partId}" }) { preview ->
+                    OpenCodePreviewBody(preview.text)
+                }
                 items(detachedNotices.asReversed(), key = { "notice:${it.noticeId}" }) { notice ->
                     RuntimeNoticeCard(
                         notice = notice,
@@ -458,7 +472,8 @@ internal fun MessageList(
                 items(timelineItems.asReversed(), key = { it.key }) { item ->
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         when (item) {
-                            is TimelineRenderItem.Single -> TimelineMessageRow(
+                            is TimelineRenderItem.Single -> {
+                                TimelineMessageRow(
                                 message = item.message,
                                 darkMode = darkMode,
                                 listState = listState,
@@ -474,13 +489,16 @@ internal fun MessageList(
                                 respondingNoticeIds = respondingNoticeIds,
                                 noticeResponseErrors = noticeResponseErrors,
                                 onRespondNotice = onRespondNotice,
-                            )
+                                )
+                                OpenCodePreviewSibling(item.message, sessionId, previewView)
+                            }
                             is TimelineRenderItem.ToolRun -> ToolRunGroup(
                                 messages = item.messages,
                                 darkMode = darkMode,
                                 listState = listState,
                                 workspaceRoot = workspaceRoot,
                                 onOpenFile = onOpenFile,
+                                previewView = previewView?.takeIf { it.scope.sessionId == sessionId },
                             )
                             is TimelineRenderItem.Reconnect -> ReconnectGroup(
                                 messages = item.messages,
@@ -785,6 +803,7 @@ private fun ToolRunGroup(
     listState: LazyListState,
     workspaceRoot: String?,
     onOpenFile: (String) -> Unit = {},
+    previewView: OpenCodePreviewView? = null,
 ) {
     val colors = LocalAAColors.current
     val primary = colors.ink
@@ -889,6 +908,7 @@ private fun ToolRunGroup(
                     listState = listState,
                     embedded = true,
                 )
+                OpenCodePreviewSibling(message, previewView?.scope?.sessionId.orEmpty(), previewView)
             } else if (message.kind == TimelineMessageKind.AgentCall) {
                 AgentCallMarkerRow(message = message, darkMode = darkMode)
             } else {
@@ -902,6 +922,25 @@ private fun ToolRunGroup(
                 )
             }
         }
+    }
+}
+
+/** Live-only sibling: never part of the canonical copy/share/message model. */
+@Composable
+private fun OpenCodePreviewSibling(message: TimelineMessage, sessionId: String, view: OpenCodePreviewView?) {
+    if (view == null || view.scope.sessionId != sessionId || message.sourceRuntime != "opencode" ||
+        message.author != MessageAuthor.Agent || message.kind !in setOf(TimelineMessageKind.Text, TimelineMessageKind.Reasoning)) return
+    val overlay = view.overlays.firstOrNull { it.partId == message.sourceItemId } ?: return
+    OpenCodePreviewBody(overlay.text)
+}
+
+@Composable
+private fun OpenCodePreviewBody(text: String) {
+    val colors = LocalAAColors.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Text(stringResource(R.string.opencode_temporary_preview), color = colors.muted, fontSize = 11.sp)
+        Text(text, color = colors.muted, fontSize = 13.sp,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 256.dp).verticalScroll(rememberScrollState()))
     }
 }
 

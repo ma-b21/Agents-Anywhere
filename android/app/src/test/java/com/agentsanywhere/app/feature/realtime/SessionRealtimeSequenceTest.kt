@@ -3,6 +3,9 @@ package com.agentsanywhere.app.feature.realtime
 import com.agentsanywhere.app.api.*
 import com.agentsanywhere.app.feature.auth.AuthSessionReader
 import com.agentsanywhere.app.feature.auth.NativeAuthSnapshot
+import com.agentsanywhere.app.feature.sessiondetail.SessionDetailController
+import com.agentsanywhere.app.feature.sessiondetail.SessionDetailState
+import com.agentsanywhere.app.feature.sessiondetail.SessionPreviewLifecycle
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -23,6 +26,30 @@ import org.junit.Test
  * sockets, servers, credentials, SDK or OpenCode process are used.
  */
 class SessionRealtimeSequenceTest {
+    @Test fun rawFrameOverflowClosesAndDiscardsWithoutSilentLoss() {
+        val incoming = Channel<SessionWireFrame>(1)
+        var terminated = 0
+        val listener = SessionFrameListener(incoming, Any(), { 10.0 })
+        listener.onTerminated = { terminated++ }
+        val socket = MemorySocket()
+        listener.onMessage(socket, "first")
+        listener.onMessage(socket, "overflow")
+        assertEquals(1, terminated)
+        val result = incoming.tryReceive()
+        assertTrue(result.isClosed)
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+    }
+
+    @Test fun oversizedMultibyteRawFrameClosesBeforeEnqueue() {
+        val incoming = Channel<SessionWireFrame>(16)
+        var terminated = 0
+        val listener = SessionFrameListener(incoming, Any(), { 10.0 })
+        listener.onTerminated = { terminated++ }
+        listener.onMessage(MemorySocket(), "中".repeat(400_000))
+        assertEquals(1, terminated)
+        assertTrue(incoming.tryReceive().isClosed)
+    }
+
     private fun wire(seq: Any, type: String = "timeline.item_updated") = JSONObject()
         .put("protocolVersion", "1.0").put("eventId", "$type-$seq").put("sequence", seq)
         .put("cursor", "seq:$seq").put("sessionId", "session").put("type", type)
@@ -298,5 +325,170 @@ class SessionRealtimeSequenceTest {
         assertNotNull(SessionRealtimeController(transport, auth, "test") { 50L })
         assertNotNull(SessionRealtimeController(transport, auth, "test", { 50L }))
         assertNotNull(SessionRealtimeController(transport, auth, "test", retryDelay = { 50L }))
+    }
+
+    @Test fun physicalStartedIsAwaitedBeforeOpeningAndTerminationUsesSameIdentity() = runBlocking {
+        val transport = MemoryTransport(listOf(wire(1).toString()))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val entered = CompletableDeferred<Unit>()
+        val install = CompletableDeferred<Unit>()
+        val delivered = CompletableDeferred<Unit>()
+        val terminated = CompletableDeferred<Pair<Any, Long>>()
+        val identity = AtomicReference<Pair<Any, Long>>()
+        val controller = SessionRealtimeController(transport, auth, "test", retryDelay = { 1L })
+        val job = controller.startWithPhysicalConnection(scope, "session", { "seq:0" },
+            onEvents = {
+                assertTrue(install.isCompleted)
+                assertSame(identity.get().first, it.single().wireEvidence!!.receipt!!.connection)
+                delivered.complete(Unit)
+            }, onCursorAdvanced = {}, onSnapshotRequired = { error("No snapshot expected") },
+            onRuntimeRefreshRequired = { _, _ -> }, onConnectionChanged = { _, _, _, _, _, _ -> },
+            observer = object : SessionPhysicalConnectionObserver {
+                override suspend fun started(connection: Any, generation: Long) {
+                    assertTrue(controller.isCurrentConnection(generation))
+                    identity.set(connection to generation)
+                    entered.complete(Unit)
+                    install.await()
+                }
+                override fun terminated(connection: Any, generation: Long) { terminated.complete(connection to generation) }
+            },
+        )
+        try {
+            withTimeout(5000) {
+                entered.await()
+                assertEquals(0, transport.opens.get())
+                assertTrue(transport.listeners.isEmpty())
+                install.complete(Unit)
+                delivered.await()
+                job.cancelAndJoin()
+                val ended = terminated.await()
+                assertSame(identity.get().first, ended.first)
+                assertEquals(identity.get().second, ended.second)
+            }
+            assertFalse(controller.isCurrentConnection(identity.get().second))
+        } finally { job.cancelAndJoin(); scope.cancel() }
+    }
+
+    @Test fun cancelledStartedCannotOpenSocketAndStillNotifiesTermination() = runBlocking {
+        val transport = MemoryTransport(emptyList())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val entered = CompletableDeferred<Any>()
+        val terminated = CompletableDeferred<Any>()
+        val controller = SessionRealtimeController(transport, auth, "test", retryDelay = { 1L })
+        val job = controller.startWithPhysicalConnection(scope, "session", { "seq:0" }, onEvents = {},
+            onCursorAdvanced = {}, onSnapshotRequired = {}, onRuntimeRefreshRequired = { _, _ -> },
+            onConnectionChanged = { _, _, _, _, _, _ -> }, observer = object : SessionPhysicalConnectionObserver {
+                override suspend fun started(connection: Any, generation: Long) {
+                    entered.complete(connection)
+                    awaitCancellation()
+                }
+                override fun terminated(connection: Any, generation: Long) { terminated.complete(connection) }
+            },
+        )
+        try {
+            withTimeout(5000) {
+                val token = entered.await()
+                job.cancelAndJoin()
+                assertSame(token, terminated.await())
+            }
+            assertEquals(0, transport.opens.get())
+        } finally { job.cancelAndJoin(); scope.cancel() }
+    }
+
+    @Test fun throwingPhysicalObserverDoesNotPreventCleanupOrNextAttempt() = runBlocking {
+        val transport = MemoryTransport(listOf(wire(1).toString()))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starts = AtomicInteger()
+        val ends = AtomicInteger()
+        val delivered = CompletableDeferred<Unit>()
+        val controller = SessionRealtimeController(transport, auth, "test", retryDelay = { 1L })
+        val job = controller.startWithPhysicalConnection(scope, "session", { "seq:0" },
+            onEvents = { delivered.complete(Unit) }, onCursorAdvanced = {}, onSnapshotRequired = {},
+            onRuntimeRefreshRequired = { _, _ -> }, onConnectionChanged = { _, _, _, _, _, _ -> },
+            observer = object : SessionPhysicalConnectionObserver {
+                override suspend fun started(connection: Any, generation: Long) {
+                    if (starts.incrementAndGet() == 1) error("synthetic observer installation failure")
+                }
+                override fun terminated(connection: Any, generation: Long) {
+                    ends.incrementAndGet()
+                    error("synthetic termination observer failure")
+                }
+            },
+        )
+        try {
+            withTimeout(5000) { delivered.await(); job.cancelAndJoin() }
+            assertEquals(2, starts.get())
+            assertEquals(2, ends.get())
+            assertEquals(1, transport.opens.get())
+            assertFalse(controller.isCurrentConnection(2))
+        } finally { job.cancelAndJoin(); scope.cancel() }
+    }
+
+    @OptIn(ObsoleteCoroutinesApi::class, ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
+    @Test fun nativeTerminationClearsOwnerDuringBlockedRecoveryAndCannotAcknowledgeDroppedData() = runBlocking {
+        // A single synthetic UI dispatcher serializes the REAL lifecycle core.
+        // This is not an Android Main/Compose test. Cover both event delivery
+        // and the empty-page cursor-only recovery branch, ten races each.
+        newSingleThreadContext("lifecycle-test").use { serial ->
+            for (withEvents in listOf(false, true)) repeat(10) {
+                val transport = MemoryTransport(listOf(wire(0, "session.subscribed").toString(), wire(3).toString()))
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val pageScope = CoroutineScope(SupervisorJob() + serial)
+                val host = SessionPreviewLifecycle("session", true)
+                val canonical = SessionDetailController(SessionsApi(), auth)
+                val cursor = AtomicReference("seq:0")
+                val delivered = AtomicInteger()
+                val cleared = CompletableDeferred<Unit>()
+                val reconnectEntered = CompletableDeferred<Unit>()
+                val controller = SessionRealtimeController(transport, auth, "test", retryDelay = { 1L })
+                val job = controller.startWithPhysicalConnection(scope, "session", { cursor.get() },
+                    onEvents = { events -> withContext(serial) {
+                        checkNotNull(host.applyEvents(SessionDetailState(), events, emptyList(), canonical, 10.0)) {
+                            "Session physical connection closed."
+                        }
+                        delivered.incrementAndGet()
+                    } },
+                    onCursorAdvanced = { next -> withContext(serial) {
+                        check(host.canReceive()) { "Session physical connection closed." }
+                        cursor.set(next)
+                    } }, onSnapshotRequired = { error("No snapshot expected") },
+                    onRuntimeRefreshRequired = { _, _ -> }, onConnectionChanged = { _, _, _, _, _, _ -> },
+                    observer = object : SessionPhysicalConnectionObserver {
+                        override suspend fun started(connection: Any, generation: Long) {
+                            if (generation > 1) { reconnectEntered.complete(Unit); awaitCancellation() }
+                            withContext(serial) { check(host.started(connection, generation, null)) }
+                        }
+                        override fun terminated(connection: Any, generation: Long) {
+                            pageScope.launch {
+                                if (host.matchesConnection(connection, generation)) {
+                                    host.terminated(connection)
+                                    cleared.complete(Unit)
+                                }
+                            }
+                        }
+                    },
+                )
+                try {
+                    withTimeout(5000) {
+                        transport.recoveryStarted.await()
+                        transport.listeners[0].onClosed(transport.sockets[0], 1000, "synthetic close")
+                        cleared.await() // Must NOT wait for the blocked HTTP.
+                        assertFalse(transport.recoveryResponse.isDone)
+                        withContext(serial) { assertFalse(host.canReceive()); assertNull(host.frame().view) }
+                        val events = JSONArray().also { if (withEvents) it.put(wire(1)) }
+                        transport.recoveryResponse.complete(JSONObject().put("events", events).put("nextCursor", "seq:2"))
+                        reconnectEntered.await()
+                    }
+                    assertEquals(0, delivered.get())
+                    assertEquals("seq:0", cursor.get())
+                    assertTrue(job.isActive)
+                } finally {
+                    transport.recoveryResponse.complete(JSONObject().put("events", JSONArray()).put("nextCursor", "seq:0"))
+                    job.cancelAndJoin()
+                    scope.cancel()
+                    pageScope.cancel()
+                }
+            }
+        }
     }
 }

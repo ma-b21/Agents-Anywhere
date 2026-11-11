@@ -26,6 +26,8 @@ _SCOPED_TYPES = frozenset(
         "session.text.started",
         "session.text.delta",
         "session.reasoning.delta",
+        "session.reasoning.started",
+        "session.reasoning.ended",
         "session.tool.input.delta",
         "session.tool.progress",
         "session.text.ended",

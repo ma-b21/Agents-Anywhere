@@ -6,7 +6,7 @@ import { registerSource } from "./helpers/onboarding-source.mjs"
 
 const loader = registerSource()
 const eventState = await import("../src/components/session/session-event-state.ts")
-const { createSessionEventBuffer, SESSION_EVENT_FLUSH_MS } = await import("../src/components/session/session-event-buffer.ts")
+const { createSessionEventBuffer, SESSION_EVENT_FLUSH_MS, sessionEventBufferHasRoom } = await import("../src/components/session/session-event-buffer.ts")
 const { createSessionRemoteStore } = await import("../src/components/session/session-remote-store.ts")
 const { mergeTimelineItems, mergeTimelineSnapshot } = await import("../src/components/session/optimistic-timeline.ts")
 const { nextTimelineResetVersion } = await import("../src/components/session/session-review-history.ts")
@@ -135,7 +135,7 @@ function setup(t, { sessionId = SESSION, runtime = "opencode", parseDelay = 0, v
   }
   let nextId = 0
   const bindings = {
-    ...eventState, ...helpers, nextTimelineResetVersion,
+    ...eventState, ...helpers, nextTimelineResetVersion, sessionEventBufferHasRoom,
     OpenCodePreviewOwner, prepareOpenCodePreviewObservations, sessionRuntimeType, previewLifecycleRef,
     mergeSessionEvent: (current, incoming) => {
       calls.merges.push(incoming)
@@ -441,6 +441,58 @@ test("cleanup discards pending batches and all subsequent callbacks without touc
   assert.equal(h.events().length, 0)
   assert.equal(h.calls.timers.length, 0)
   assert.equal(h.stream.current, false)
+})
+
+for (const budget of ["count", "bytes"]) {
+  test(`actual initial WS queue overflow by ${budget} drops uncommitted frames and recovers from processed cursor`, async t => {
+    const h = setup(t)
+    const ws = await h.connect()
+    const wire = event(11)
+    if (budget === "bytes") wire.payload.padding = "x".repeat(900000)
+    const count = budget === "count" ? 129 : 5
+    for (let index = 0; index < count; index++) h.send(ws, { ...wire, sequence: 11 + index, cursor: `seq:${11 + index}` }, index)
+    assert.equal(ws.closed, true)
+    assert.equal(h.calls.pushed.length, 0)
+    assert.equal(h.cursor.current(SESSION), 0, "uncommitted queue cannot advance cursor")
+    h.send(ws, event(999), 999)
+    await h.load()
+    h.tick()
+    assert.equal(h.calls.pushed.length, 0, "overflow discarded the raw queue")
+    t.mock.timers.tick(1200)
+    const current = await h.connect(1)
+    h.send(current, event(10, "session.subscribed", {}), 1000)
+    assert.equal(h.calls.recoveries.at(-1).args[2], "seq:10")
+    h.calls.recoveries.at(-1).resolve(recovery([event(11)], 11))
+    await pump()
+    h.tick()
+    assert.deepEqual(h.events().map(value => [value.sequence, value.receipt.kind]), [[11, "recovery"]])
+    assert.equal(h.store.getSnapshot().items[0].updatedSeq, 11)
+  })
+}
+
+test("oversized actual WS frame closes its preview owner before parse and reconnects from last processed event", async t => {
+  const { h, ws } = await subscribed(t)
+  h.send(ws, event(11), 100)
+  h.tick()
+  const owner = h.previewLifecycleRef.current.capture().owner
+  const parsed = h.calls.parsed.length
+  h.send(ws, "x".repeat(1024 * 1024 + 1), 200)
+  assert.equal(ws.closed, true)
+  assert.equal(owner.closed(), true)
+  assert.equal(h.store.getSnapshot().openCodePreview, null)
+  assert.equal(h.calls.parsed.length, parsed)
+  assert.equal(h.cursor.current(SESSION), 11)
+  h.send(ws, event(999), 300)
+  assert.equal(h.calls.parsed.length, parsed)
+  t.mock.timers.tick(1200)
+  const current = await h.connect(1)
+  h.send(current, event(11, "session.subscribed", {}), 400)
+  assert.equal(h.calls.recoveries.at(-1).args[2], "seq:11")
+  h.calls.recoveries.at(-1).resolve(recovery([event(12)], 12))
+  await pump()
+  h.tick()
+  assert.equal(h.store.getSnapshot().items[0].updatedSeq, 12)
+  assert.equal(h.store.getSnapshot().openCodePreview, null, "recovery cannot activate a preview")
 })
 
 async function subscribed(t, { seeds = [item(10)], ...options } = {}) {

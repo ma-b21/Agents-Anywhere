@@ -20,6 +20,14 @@ internal class SessionWireFrame(val text: String, val receipt: SessionEventRecei
     override fun toString() = "SessionWireFrame(<redacted>)"
 }
 
+/** Local-only lifecycle. started is awaited BEFORE opening a socket. Native
+ * termination must dispatch independently of the realtime/recovery child job.
+ */
+internal interface SessionPhysicalConnectionObserver {
+    suspend fun started(connection: Any, generation: Long)
+    fun terminated(connection: Any, generation: Long)
+}
+
 /** Session-specific; do not alter the dashboard's String channel/listener. */
 internal class SessionFrameListener(
     private val incoming: Channel<SessionWireFrame>,
@@ -33,7 +41,15 @@ internal class SessionFrameListener(
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         val receivedAt = clock() // Exactly once at entry, never at queue flush.
-        incoming.trySend(SessionWireFrame(text, SessionEventReceipt(SessionEventOrigin.Live, connection, receivedAt)))
+        // 16 queued frames, at most 1 MiB UTF-8 per frame. Overflow is a
+        // reconnect/recovery boundary, never silent loss with a cursor ACK.
+        if (text.length > 1024 * 1024 || text.toByteArray(Charsets.UTF_8).size > 1024 * 1024 ||
+            incoming.trySend(SessionWireFrame(text, SessionEventReceipt(SessionEventOrigin.Live, connection, receivedAt))).isFailure) {
+            onTerminated()
+            while (incoming.tryReceive().isSuccess) { /* discard unprocessed raw frames */ }
+            incoming.close(IllegalStateException("Session realtime buffer exceeded its limit."))
+            webSocket.cancel()
+        }
     }
 
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

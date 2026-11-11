@@ -51,7 +51,7 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         descriptor = await provider.discover()
         assert descriptor.available and not descriptor.recommended
         assert descriptor.instance_policy == "single" and descriptor.max_instances == 1
-        assert not descriptor.metadata["synchronizationReady"]
+        assert descriptor.metadata["synchronizationReady"] and descriptor.metadata["readOnly"]
         config = await provider.validate_config(
             {**ENDPOINT, "passwordEnv": "MISSING_SECRET"}
         )
@@ -61,7 +61,7 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         assert config.values["sourceDecision"] == "none"
         assert "password" not in config.values
         assert (
-            config.metadata["readOnly"] and not config.metadata["synchronizationReady"]
+            config.metadata["readOnly"] and config.metadata["synchronizationReady"]
         )
         discovery = await provider.validate_config(
             {"registrationFile": str(tmp_path / "not-running.json")}

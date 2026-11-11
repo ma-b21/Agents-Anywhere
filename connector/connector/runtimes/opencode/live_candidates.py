@@ -286,6 +286,10 @@ class LiveCandidateStore:
             version=step.version,
         )
 
+    def version(self, handle: CandidateStep) -> int | None:
+        step = self._step(handle)
+        return None if step is None else step.version
+
     def release(self, handle: CandidateStep) -> bool:
         """Late cleanup of an old handle cannot retire its successor."""
         step = self._step(handle)

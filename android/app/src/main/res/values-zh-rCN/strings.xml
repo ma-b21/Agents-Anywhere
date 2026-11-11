@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="opencode_temporary_preview">临时实时预览</string>
     <string name="home_project_options">项目操作</string>
     <string name="home_project_filter_sessions">筛选项目会话</string>
     <string name="home_project_session_status">会话状态</string>

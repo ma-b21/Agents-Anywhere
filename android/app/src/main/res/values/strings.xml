@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="opencode_temporary_preview">Temporary live preview</string>
     <string name="home_project_options">Project actions</string>
     <string name="home_project_filter_sessions">Filter project sessions</string>
     <string name="home_project_session_status">Session status</string>

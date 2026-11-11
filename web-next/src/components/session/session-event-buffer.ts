@@ -1,6 +1,14 @@
 import type { ProtocolEventEnvelope, TimelineItem } from "@/features/dashboard/types"
 
 export const SESSION_EVENT_FLUSH_MS = Math.ceil(1000 / 30)
+export const MAX_SESSION_EVENT_BUFFER_BYTES = 8 * 1024 * 1024
+export const MAX_SESSION_EVENT_BUFFER_COUNT = 128
+
+/** Conservative UTF-16/raw payload accounting, independent of coalescing. */
+export function sessionEventBufferHasRoom(sizes: number[], nextBytes: number): boolean {
+  return sizes.length < MAX_SESSION_EVENT_BUFFER_COUNT && Number.isSafeInteger(nextBytes) && nextBytes >= 0 &&
+    sizes.reduce((total, size) => total + size, nextBytes) <= MAX_SESSION_EVENT_BUFFER_BYTES
+}
 
 function preservesOpenCodeLifecycle(event: ProtocolEventEnvelope, item: TimelineItem): boolean {
   // Keep even unmarked/malformed/conflicting facts: they can retire previews.
@@ -39,12 +47,14 @@ export function coalesceSessionEvents<T extends ProtocolEventEnvelope>(events: T
 
 export function createSessionEventBuffer<T extends ProtocolEventEnvelope = ProtocolEventEnvelope>(commit: (events: T[]) => void) {
   let pending: T[] = []
+  let pendingBytes = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   const clear = () => {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
     pending = []
+    pendingBytes = 0
   }
   const flush = () => {
     if (disposed || pending.length === 0) return
@@ -55,7 +65,15 @@ export function createSessionEventBuffer<T extends ProtocolEventEnvelope = Proto
   return {
     push(event: T) {
       if (disposed) return
+      const size = JSON.stringify(event).length * 2
+      if (pending.length >= MAX_SESSION_EVENT_BUFFER_COUNT || pendingBytes + size > MAX_SESSION_EVENT_BUFFER_BYTES) flush()
+      // Preserve oversized recovery facts without retaining them in the queue.
+      if (size > MAX_SESSION_EVENT_BUFFER_BYTES) {
+        commit([event])
+        return
+      }
       pending.push(event)
+      pendingBytes += size
       // A fixed window, not debounce: continuous output cannot postpone a flush.
       timer ??= setTimeout(flush, SESSION_EVENT_FLUSH_MS)
     },

@@ -160,7 +160,7 @@ def normalize_config(
         metadata={
             "attachOnly": True,
             "readOnly": True,
-            "synchronizationReady": False,
+            "synchronizationReady": True,
             "supportedVersion": "2.2.5",
         },
     )

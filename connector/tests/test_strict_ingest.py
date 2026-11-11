@@ -666,7 +666,7 @@ def test_auth_provider_errors_are_sanitized_without_chains(force, error):
     asyncio.run(run())
 
 
-def test_backend_client_wires_strict_callback_without_enabling_opencode(
+def test_backend_client_wires_strict_callback_with_readonly_opencode_registered(
     tmp_path, monkeypatch
 ):
     async def run():
@@ -680,7 +680,7 @@ def test_backend_client_wires_strict_callback_without_enabling_opencode(
             connector_token="synthetic-token",
         )
         client = BackendRpcClient(config)
-        assert "opencode" not in client.agent_runtime_supervisor.runtime_types
+        assert "opencode" in client.agent_runtime_supervisor.runtime_types
         client._strict_ingest.ingest = AsyncMock(
             return_value={"accepted": 1, "rejected": []}
         )

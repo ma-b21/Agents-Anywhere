@@ -27,6 +27,22 @@ from agent_server.services.timeline_write_buffer import TimelineWriteBuffer
 router = APIRouter(tags=["session-shares"])
 
 
+def _without_live_preview(item: dict[str, Any]) -> dict[str, Any]:
+    """Sharing is canonical-only, including previously saved raw snapshots."""
+    content = item.get("content")
+    if not isinstance(content, dict) or "opencodeProjection" not in content:
+        return item
+    content = dict(content)
+    flags = content["opencodeProjection"]
+    if isinstance(flags, dict):
+        content["opencodeProjection"] = {
+            k: v for k, v in flags.items() if k != "livePreview"
+        }
+    else:
+        content.pop("opencodeProjection")
+    return {**item, "content": content}
+
+
 @router.post(
     "/sessions/{session_id}/shares",
     response_model=SessionShareCreateResponse,
@@ -80,7 +96,10 @@ async def create_session_share(
                     "cwd": session.cwd,
                 },
                 "items": [
-                    item.model_dump(mode="json", exclude_none=True) for item in selected
+                    _without_live_preview(
+                        item.model_dump(mode="json", exclude_none=True)
+                    )
+                    for item in selected
                 ],
             }
             share = await db.create_session_share(
@@ -114,7 +133,10 @@ async def public_session_share(
     snapshot = share["snapshot"]
     try:
         session = PublicSharedSession.model_validate(snapshot["session"])
-        items = [TimelineItem.model_validate(item) for item in snapshot["items"]]
+        items = [
+            TimelineItem.model_validate(_without_live_preview(item))
+            for item in snapshot["items"]
+        ]
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=500, detail="invalid share snapshot") from exc
     return PublicSessionShareResponse(
@@ -202,4 +224,4 @@ def _content_disposition(name: str) -> str:
     )
     encoded = urllib.parse.quote(name, safe="")
     ascii_name = fallback or "attachment"
-    return f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
+    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"

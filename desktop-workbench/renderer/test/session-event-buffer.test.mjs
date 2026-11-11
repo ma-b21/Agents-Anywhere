@@ -1,6 +1,39 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { coalesceSessionEvents, createSessionEventBuffer, SESSION_EVENT_FLUSH_MS } from "../src/components/session/session-event-buffer.ts"
+import { coalesceSessionEvents, createSessionEventBuffer, SESSION_EVENT_FLUSH_MS, sessionEventBufferHasRoom } from "../src/components/session/session-event-buffer.ts"
+
+test("recovery buffer independently enforces raw byte and event limits", () => {
+  assert.equal(sessionEventBufferHasRoom(Array(127).fill(1), 1), true)
+  assert.equal(sessionEventBufferHasRoom(Array(128).fill(1), 1), false)
+  assert.equal(sessionEventBufferHasRoom([8 * 1024 * 1024], 1), false)
+  assert.equal(sessionEventBufferHasRoom([], 8 * 1024 * 1024), true)
+})
+
+test("an oversized recovery event commits synchronously without entering the pending queue", () => {
+  const batches = []
+  const buffer = createSessionEventBuffer(events => batches.push(events))
+  const oversized = event(2)
+  oversized.payload.item.content.text = "x".repeat(8 * 1024 * 1024)
+  buffer.push(event(1))
+  buffer.push(oversized)
+  assert.deepEqual(batches.map(batch => batch.map(value => value.sequence)), [[1], [2]])
+  buffer.flush()
+  assert.equal(batches.length, 2)
+  buffer.push(event(3))
+  buffer.flush()
+  assert.equal(batches.at(-1)[0].sequence, 3)
+  buffer.dispose()
+})
+
+test("synchronous event flood flushes bounded batches without discarding lifecycle", () => {
+  const batches = []
+  const buffer = createSessionEventBuffer(events => batches.push(events))
+  for (let seq = 1; seq <= 1000; seq++) buffer.push(event(seq, "part", "opencode-session"))
+  buffer.flush()
+  assert.equal(batches.flat().length, 1000)
+  assert.ok(batches.every(batch => batch.length <= 128))
+  buffer.dispose()
+})
 import { OpenCodeLivePreviewGate } from "../src/components/session/opencode-live-preview.ts"
 
 function event(sequence, id = "message", sessionId = "session") {

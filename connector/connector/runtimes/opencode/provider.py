@@ -53,7 +53,8 @@ class OpenCodeProvider(RuntimeProvider):
             metadata={
                 "attachOnly": True,
                 "supportedVersion": "2.2.5",
-                "synchronizationReady": False,
+                "synchronizationReady": True,
+                "readOnly": True,
             },
         )
 

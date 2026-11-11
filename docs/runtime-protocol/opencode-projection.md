@@ -1,10 +1,13 @@
 # OpenCode read projections
 
-The adapter targets the pinned 2.2.5 schema. The internal pure projection helpers
-perform no I/O; the separate receipt coordinator described below reads native
-facts, publishes and commits receipt digests. Neither is wired to Runtime startup
-or Provider registration yet, and neither enables writes. Transport completion
-alone is not a reconciled inventory.
+The adapter targets the pinned 2.2.5 schema. Pure projections perform no I/O;
+the scoped read-only runtime wires REST/SSE, bounded recovery, strict receipt
+publication and provisional previews. OpenCode is registered after the three
+existing Providers without starting/attaching an instance. No write capabilities
+are enabled. Runtime synchronizationReady is true only while its scoped sync
+exists and is neither closed nor terminal. Offline tests do not establish native
+service, UI or device acceptance. See plan 13.63 for the current delivery boundary;
+earlier helper-stage limitations below are historical unless restated there.
 
 ## Live calibration window
 
@@ -1204,9 +1207,9 @@ skips this runtime; Server reconnect requests coalesced resynchronization.
 The subscriber's synchronous callback runs after window admission/close.
 Callback failures are sanitized and cannot replace a primary cancellation or
 stream failure. Loop, original dependencies, endpoint and budgets are fixed;
-cleanup calls only the captured original window/callback. This stage consumes
-event payloads as invalidation hints or discarded verified ephemeral fragments,
-NOT as incremental content, durable replay or proof of completed synchronization.
+cleanup calls only the captured original window/callback. Durable/unknown events
+remain invalidation hints. Witnessed text/reasoning fragments now feed bounded
+provisional previews, never canonical content, durable replay or proof of readiness.
 Global events and overflow epoch changes
 requeue all known state and watched full work.
 
@@ -1403,19 +1406,20 @@ existing items. Omitted rows, receipts, layouts and presence remain untouched;
 the result has `representation_complete=False` and zero tombstones. Semantic
 rejection does not advance the header/floor or mutate any table. Storage faults
 retain the existing rollback/sanitization/source-fence behavior. These are local
-slot invariants, not publication/cache authority. A future publisher still needs
-original sealed owner/source/layout/step guards, bounded ACKed templates, one
-publication lock, separate content/preview semantics and strict receipts. No
-runtime or publisher calls this new entry point yet.
+slot invariants, not publication/cache authority. The read-only live publisher
+uses the same existing-only transaction with original sealed owner/source/layout/
+step guards, bounded REST-confirmed ACKed templates, one publication lock,
+separate content/preview semantics and strict receipts.
 
-## Provisional preview marker codec (not wired; publication forbidden)
+## Provisional preview marker codec and read-only publication
 
 `live_preview.py` operates on canonical `RuntimeTimelineItem` text/reasoning
 parts only. It is not a native projection converter, publisher, freshness or
 source proof, ACK, generation gate or timer. Root/tool, hidden and partial
-items are refused. The original pure converter and part-ledger input contracts
-are not relaxed. No runtime/publisher calls this codec. Default registration
-and `synchronizationReady` remain disabled.
+items are refused. The pure converter remains unchanged. The existing-only
+publisher attaches validated markers only to running text/reasoning with empty
+canonical text, under original owner guards and strict receipts. Default
+registration is read-only; instance readiness remains a live runtime condition.
 
 The separately labelled preview is a full provisional prefix under
 `content.opencodeProjection.livePreview`:
@@ -1434,8 +1438,8 @@ and the shared `RuntimeTimelineItem` still contain bodies and must not be logged
 
 Attach/replace/strip deep-detach the item and change only the marker and its
 contentHash. Canonical text, other content/flags, status/type/role, source,
-order, metadata and the caller-supplied revision remain unchanged. Future
-durable publication still requires a new ledger-allocated revision; this codec
+order, metadata and the caller-supplied revision remain unchanged. Actual
+durable publication requires a new ledger-allocated revision; this codec
 does not authorize sending with the old one. Removing an attached marker
 restores the normalized baseline and original hash. Replacing a marker is not
 an ordering/freshness check: the caller still owns generation/version policy.
@@ -1446,16 +1450,17 @@ prefix or old marker. Invalid/oversized marker bodies are protocol errors.
 The codec owns no retained cache, tasks or I/O; message 2 MiB and strict batch
 budgets remain additional caller obligations.
 
-The reviewed future transport is restricted option A: markers use existing
+The implemented transport is restricted option A: markers use existing
 durable timeline writes, **not** an in-memory-only/ephemeral channel. They affect
 hashes, ledger digests/revisions, Server changed/updatedSeq and activity/read
 side effects. Prefixes can remain in the database/backups after display expiry;
 expiry is not erasure. The marker must never replace canonical text or be used
 as canonical copy/search/export/title/status data. It does not establish that
-SSE content is newer than REST. These side effects are not wired by this unit.
+SSE content is newer than REST. These side effects occur on actual publication,
+not inside the pure codec. Public shares strip markers on storage and read.
 
-All three clients' activation/expiry gates must be implemented and verified
-before any marker publication. Their future contract is:
+All three clients now have actual activation/expiry wiring and minimal display.
+Their contract (offline verified, not device acceptance) is:
 
 - Only strict new events on the current WS connection after
   `session.subscribed` can activate. Event sequence equals item.updatedSeq and
@@ -1752,9 +1757,9 @@ the JVM, without the full controller/reducer/Compose. Its independent expanded
 review also executes the real reducer. Neither subset executes platform
 org.json or an APK. The later numeric phase below executes more of the real
 controller chain, and the receipt phase below preserves raw provenance and local
-receive context. The kernel below is not yet screen serial ownership; actual
-screen ownership/timers, partial labels and Compose preview
-integration remain pending. There is no local full-JSON export in this
+receive context. The kernel stage alone is not screen serial ownership; the
+later lifecycle section below describes actual Screen/Controller/timer wiring.
+Partial labels and Compose preview display remain pending. There is no local full-JSON export in this
 Android path; Server-created sharing/public JSON still needs Server sanitation.
 No APK/device acceptance or marker publication is established here.
 
@@ -1804,7 +1809,7 @@ Real item/event JSON decoders now attach optional short-lived evidence containin
 the original JSONObject reference. Item evidence points only at the item, not
 back at its entire envelope/page. Raw content/source children remain shared:
 this is borrowed mutable JSON, not an immutable identity/freshness proof. A DTO
-copy can retain stale evidence. A future serial owner must revalidate raw
+copy can retain stale evidence. The serial owner must revalidate raw
 identity, tuple/scope and the actual canonical winner in one transaction.
 
 Evidence and receipts are ordinary public classes needed by public DTO types,
@@ -1841,14 +1846,14 @@ below is separate from actual screen ownership. REST-attempt/canonical
 association, foreground/disconnect fencing, owned expiry and Compose preview
 are still pending. No marker or provider is enabled.
 
-### Android preview transaction kernel (offline, not called by Screen yet)
+### Android preview transaction kernel (offline kernel stage, plan 13.61)
 
 OpenCodePreviewOwner is a synchronous, caller-serialized kernel for one physical
 connection. It has no listener/timer, socket, raw history or second seen table.
 Its reads return cached view/nextExpiry without consulting time. The caller must
-eventually publish its single canonical-plus-view result atomically, on the
-screen's serial owner. The current Screen and Controller do not call it yet;
-their ordinary runtime batch reducer and optimistic store are unchanged.
+publish its single canonical-plus-view result atomically, on the
+screen's serial owner. The kernel stage alone did not connect Screen/Controller;
+the actual wiring is documented below. Ordinary runtime batch semantics remain.
 
 applyEvents first executes the real reducer for each original event and prepares
 short-lived accepted-winner observations. Only after the entire pure batch
@@ -1896,18 +1901,93 @@ The optional pure-gate argument defaults false, preserving existing callers.
 
 Expiry uses original onMessage receivedAt and an independent processing now;
 bad/backward clocks, scope conflicts and budgets permanently close the owner.
-Sweep is explicit, not a render/read side effect. No actual owned timer,
-HTTP/snapshot/older request attempt association, lifecycle fences, Compose
-display, SDK/APK or device acceptance is established by this kernel stage.
+Sweep is explicit, not a render/read side effect. The kernel stage alone
+established no owned timer, REST attempt association or lifecycle fences;
+their actual wiring is described below. Neither stage establishes Compose
+preview display, SDK/APK or device acceptance.
 
-No enabled runtime history API, live incremental adapter or complete
-synchronization is delivered here. Internal scheduling and whole-directory/
-whole-session lifecycle wiring can now calibrate through the four verified
-ephemeral fragment types, but other native changes retain conservative fences.
-Durable/unknown event streams can still prevent full sealing and inventory
-completion. Live incremental publication and default
-registration are still gates; `synchronizationReady` remains false. Offline
-transport/Host tests do not validate native end-to-end or TUI/model behavior.
+### Android actual lifecycle and REST wiring (offline, plan 13.62)
+
+SessionDetailScreen serializes SessionPreviewLifecycle calls on Main.immediate.
+The page has a referential identity and visible epoch, independent of sessionId
+string equality (including A→B→A). Each physical connection has a new Any token
+and monotonically increasing controller generation. The internal distinct
+startWithPhysicalConnection entry awaits started on Main before requesting a
+ticket/opening the socket. The original public start signature is preserved.
+Native failure/close dispatches terminated via a page-owned scope, independent
+of the realtime/recovery child. Duplicate/old termination cannot close a newer
+owner; stopped/disposed pages invalidate synchronously and cannot reopen one on
+the same token. Unknown/ordinary runtimes retain original batch semantics.
+
+Initial/refetch and older REST calls return a short-lived canonical observation
+plus original borrowed item DTOs. Their IO builder and Main compute APIs do not
+mutate optimisticStore. Screen captures page/epoch/physical attempt before the
+request, including null when no socket exists; response handling never relabels
+an old request with a new owner. Old page/background-epoch results, errors and
+UI side effects are discarded. Request slots use identity CAS: old finally
+cannot release a new epoch's request; stop/dispose clears loading and slots.
+
+For the same page, old/no-socket responses may still merge canonical under the
+real reducer. A selected related OpenCode winner or scope change closes the
+current preview without advancing its clock/seen/TTL. Legitimate losers and
+unrelated changes do not touch it. Matching current attempts can only observe
+cold, after actual canonical computation and full raw/DTO revalidation. The
+initialized snapshot merge and older merge keep current on equal updatedSeq;
+the uninitialized snapshot short circuit really chooses incoming, even when
+older. Such a canonical sequence rollback closes preview instead of leaving a
+newer overlay or lowering its floor. Duplicate IDs use highest updatedSeq/last
+equal input; latest-N omission is still not deletion evidence.
+
+Screen's Snapshot.withMutableSnapshot blocks only assign precomputed canonical
+state and cached frame. Successful publication precedes optimisticStore
+reconciliation, scrolling and notifications. A publish exception closes preview
+and retries only the computed assignments, never replays gate/reducer. Session
+metadata updates outside WS (initialSession/takeover) also synchronize scope.
+Preview stays outside canonical state/messages/order and persistence.
+
+One owned LaunchedEffect schedules the cached absolute nextExpiry using the
+same relative monotonic clock as onMessage. Wakes recheck page epoch/physical
+token; early wakes delay a strictly positive remaining interval. Render reads
+only cached values. Stop/dispose/termination cancels expiry. A dead physical
+connection rejects event and cursor delivery with an error: silently dropping
+recovery events while acknowledging its cursor would lose canonical data.
+
+Offline validation compiles 41 real production sources and executes 155 formal
+tests, including real RT/listener/decoder and synthetic serialized-caller races
+for native close during blocked recovery (nonempty event and empty cursor-only
+branches). Actual Screen passed Kotlin PSI syntax and source/AST call mapping,
+not Android/Compose symbol resolution. No SDK/Gradle/APK/platform org.json,
+device sleep/background acceptance, network or model execution is claimed.
+Compose temporary rendering is wired as pure-text siblings outside canonical
+copy/share targets, including zero-row overlays. Screen/Messages syntax checks
+do not resolve Compose symbols or replace an SDK build. Session raw input is
+bounded to 16 frames / 1 MiB UTF-8 per frame; overflow closes its owner and
+connection, discards queued data and fails recovery instead of ACKing dropped data.
+
+The read-only runtime now delivers history/state APIs and live provisional
+publication. A single recovery coordinator compensates every 30 seconds with
+inventory, known-session metadata/state, and full reads for at most 32 watched
+sessions, without cancelling healthy in-flight work. Live flushes are at most
+10Hz; retries respect cooldown. Four active steps retain bounded candidate
+chunks, at most 8192 IDs of 128 chars each per session and 256 KiB REST templates
+per session. Only starts witnessed on the same physical stream admit prefixes;
+only already-ACKed existing empty-text slots may carry them, using the original
+sealed owner and baseline ticket. No delta becomes canonical text. REST rebase
+renews previewId; normal ended/ACK races recalibrate locally. Disconnect/reset/
+eviction releases candidates. Durable/unknown events keep conservative fences
+and continuous changes can still delay sealing/inventory completion.
+
+Windows/Web raw recovery queues are capped at 128 events / 8 MiB accounted
+UTF-16 and frames at 1 Mi characters; overflow immediately fences the old callback
+and closes the socket for recovery from the last processed cursor. Commit queues
+flush synchronously before exceeding the budget; a single oversized HTTP recovery
+event commits synchronously instead of staying queued. All lifecycle facts remain
+ordered. Public share storage and legacy public reads strip only the reserved
+marker; authenticated raw timeline remains available for client cold seeding.
+Markers may persist in the database/backups: display expiry is not erasure.
+No real OpenCode, model, device, browser/desktop E2E or long-running RSS acceptance
+was executed. Read-only implementation completion does not enable P3 writes or
+establish that the complete OpenCode integration is ready for daily use.
 
 The session parser and source-identity anchors preserve fractional timestamps as
 allowed by the upstream schema, without converting them to integers. Source

@@ -108,7 +108,14 @@ class PartLedger:
         )
 
     def _prepare_message(
-        self, source, native_session_id, native_message_id, projection, *, existing_only
+        self,
+        source,
+        native_session_id,
+        native_message_id,
+        projection,
+        *,
+        existing_only,
+        previews=None,
     ):
         session_id = self._index._session(source, native_session_id)
         native_hash = _native_hash(native_message_id)
@@ -131,6 +138,10 @@ class PartLedger:
         }
         for item in projection.items:
             canonical = canonical_timeline_item(item, **args)
+            if previews is not None and canonical.id in previews:
+                from connector.runtimes.opencode.live_preview import attach_live_preview
+
+                canonical = attach_live_preview(canonical, previews[canonical.id])
             if (
                 item.source["messageId"] != native_message_id
                 or canonical.id in seen

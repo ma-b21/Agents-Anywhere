@@ -69,6 +69,24 @@ class SessionRealtimeController internal constructor(
         onSnapshotRequired: suspend (reason: String) -> Unit,
         onRuntimeRefreshRequired: suspend (connectionGeneration: Long, refreshGeneration: Long) -> Unit,
         onConnectionChanged: (connected: Boolean, recovering: Boolean, attempt: Int, error: String?) -> Unit,
+    ): Job = startWithPhysicalConnection(
+        scope, sessionId, cursor, onEvents, onCursorAdvanced, onSnapshotRequired,
+        onRuntimeRefreshRequired,
+        onConnectionChanged = { _, _, connected, recovering, attempt, error ->
+            onConnectionChanged(connected, recovering, attempt, error)
+        }, observer = null,
+    )
+
+    internal fun startWithPhysicalConnection(
+        scope: CoroutineScope,
+        sessionId: String,
+        cursor: suspend () -> String,
+        onEvents: suspend (List<RemoteSessionEventEnvelope>) -> Unit,
+        onCursorAdvanced: suspend (String) -> Unit,
+        onSnapshotRequired: suspend (reason: String) -> Unit,
+        onRuntimeRefreshRequired: suspend (connectionGeneration: Long, refreshGeneration: Long) -> Unit,
+        onConnectionChanged: (connection: Any, generation: Long, connected: Boolean, recovering: Boolean, attempt: Int, error: String?) -> Unit,
+        observer: SessionPhysicalConnectionObserver?,
     ): Job {
         val job = scope.launch(Dispatchers.IO) {
         var attempt = 0
@@ -95,7 +113,7 @@ class SessionRealtimeController internal constructor(
             }
 
             val connection = Any() // One referential token per physical WS.
-            val incoming = Channel<SessionWireFrame>(Channel.UNLIMITED)
+            val incoming = Channel<SessionWireFrame>(16)
             var socket: WebSocket? = null
             val opened = AtomicBoolean(false)
             val openSignal = CompletableDeferred<Boolean>()
@@ -103,7 +121,15 @@ class SessionRealtimeController internal constructor(
             val recoveryFailure = AtomicReference<Exception?>()
             var runtimeRefreshJob: Job? = null
             var latestRuntimeRefreshGeneration = 0L
+            fun notifyTerminated() {
+                try { observer?.terminated(connection, connectionGeneration) } catch (_: Exception) {
+                    // UI observer failure must not prevent channel/socket cleanup.
+                }
+            }
             try {
+                observer?.started(connection, connectionGeneration)
+                currentCoroutineContext().ensureActive()
+                if (!isCurrentConnection(connectionGeneration)) return@launch
                 val ticket = transport.createSessionTicket(serverUrl, accessToken, clientId, sessionId)
                 if (!isCurrentConnection(connectionGeneration)) return@launch
                 socket = transport.openWebSocket(
@@ -112,9 +138,14 @@ class SessionRealtimeController internal constructor(
                         opened.set(true)
                         openSignal.complete(true)
                         if (isCurrentConnection(connectionGeneration)) {
-                            onConnectionChanged(true, hasConnected, 0, null)
+                            onConnectionChanged(connection, connectionGeneration, true, hasConnected, 0, null)
                         }
-                    }.also { listener -> listener.onTerminated = { openSignal.complete(false) } },
+                    }.also { listener -> listener.onTerminated = {
+                        // Independent Main dispatch by the observer: never wait
+                        // for a blocking HTTP recovery or this job's finally.
+                        notifyTerminated()
+                        openSignal.complete(false)
+                    } },
                 )
                 val installed = synchronized(connectionLock) {
                     if (!isCurrentConnection(connectionGeneration)) {
@@ -173,7 +204,7 @@ class SessionRealtimeController internal constructor(
                             incoming.close(failure)
                         } finally {
                             if (completed && isActive && isCurrentConnection(connectionGeneration) && recoveryFailure.get() == null) {
-                                onConnectionChanged(true, false, 0, null)
+                                onConnectionChanged(connection, connectionGeneration, true, false, 0, null)
                             }
                         }
                     }
@@ -189,7 +220,7 @@ class SessionRealtimeController internal constructor(
                 }
 
                 if (hasConnected) {
-                    onConnectionChanged(true, true, 0, null)
+                    onConnectionChanged(connection, connectionGeneration, true, true, 0, null)
                     val recoveryCursor = cursor()
                     if (lastSnapshotRequiredCursor != recoveryCursor) recoverFrom(recoveryCursor)
                     refreshRuntime()
@@ -225,7 +256,7 @@ class SessionRealtimeController internal constructor(
                         when (event.type) {
                         "session.subscribed" -> {
                             if (!hasConnected) {
-                                onConnectionChanged(true, true, 0, null)
+                                onConnectionChanged(connection, connectionGeneration, true, true, 0, null)
                                 recoverFrom(cursor())
                                 refreshRuntime()
                                 hasConnected = true
@@ -249,9 +280,10 @@ class SessionRealtimeController internal constructor(
                 throw cancelled
             } catch (error: Exception) {
                 if (isCurrentConnection(connectionGeneration)) {
-                    onConnectionChanged(false, false, attempt, error.message)
+                    onConnectionChanged(connection, connectionGeneration, false, false, attempt, error.message)
                 }
             } finally {
+                notifyTerminated()
                 val wasActiveConnection = synchronized(connectionLock) {
                     val current = isCurrentConnection(connectionGeneration)
                     if (current) activeConnectionGeneration.set(0)
@@ -263,7 +295,7 @@ class SessionRealtimeController internal constructor(
                 runtimeRefreshJob?.cancel()
                 socket?.cancel()
                 incoming.close()
-                if (wasActiveConnection) onConnectionChanged(false, false, attempt, null)
+                if (wasActiveConnection) onConnectionChanged(connection, connectionGeneration, false, false, attempt, null)
             }
             if (!isActive) break
             if (opened.get()) attempt = 0 else attempt = (attempt + 1).coerceAtMost(30)

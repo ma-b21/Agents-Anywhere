@@ -89,7 +89,11 @@ class OpenCodeRuntime(AgentRuntime):
             runtime="opencode",
             revision=1,
             capabilities=(),
-            metadata={"readOnly": True, "synchronizationReady": False},
+            metadata={
+                "readOnly": True,
+                "synchronizationReady": self._sync is not None
+                and not self._sync._terminal and not self._sync._closed,
+            },
         )
 
     async def start(self) -> None:

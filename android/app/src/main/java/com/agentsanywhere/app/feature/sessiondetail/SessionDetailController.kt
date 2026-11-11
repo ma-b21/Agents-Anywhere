@@ -39,75 +39,28 @@ class SessionDetailController(
         sessionId: String,
         devices: List<AgentDevice>,
         currentState: SessionDetailState? = null,
-    ): Result<SessionDetailState> {
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val auth = authSession()
-                val snapshot = sessionsApi.getSessionSnapshot(
-                    serverUrl = auth.serverUrl,
-                    authorizationToken = auth.accessToken,
-                    sessionId = sessionId,
-                    limit = INITIAL_TIMELINE_LIMIT,
-                )
-                val projection = mergeRemoteTimelineItems(
-                    currentOrdering = emptyList(),
-                    currentMessages = emptyList(),
-                    incoming = snapshot.timeline.items,
-                    replace = true,
-                )
-                val messages = mergeOptimistic(
-                    sessionId = sessionId,
-                    realMessages = projection.messages,
-                    currentMessages = currentState?.messages.orEmpty(),
-                    orderingItems = projection.orderingItems,
-                )
-                SessionDetailState(
-                    meta = SessionMeta(
-                        session = snapshot.session.toAgentSession(devices.associateBy { it.id }),
-                        serverTime = snapshot.serverTime,
-                    ),
-                    timeline = SessionTimelineState(
-                        messages = messages,
-                        orderingItems = projection.orderingItems,
-                        nextSeq = snapshot.timeline.nextSeq,
-                        hasMore = snapshot.timeline.hasMore,
-                        eventCursor = snapshot.eventCursor,
-                    ),
-                    runtime = snapshot.state.toSessionRuntimeState(snapshot.serverTime),
-                    capabilities = snapshot.effectiveCapabilities.toEffectiveCapabilities(
-                        connectorId = snapshot.session.connectorId,
-                        serverTime = snapshot.serverTime,
-                    ),
-                    runtimeCapabilities = snapshot.runtimeCapabilities.toRuntimeCapabilities(),
-                    notices = RuntimeNotices(
-                        notices = mergeRuntimeNotices(emptyList(), snapshot.notices, replace = true),
-                        serverTime = snapshot.serverTime,
-                        isLoaded = true,
-                        eventSequence = eventCursorSequence(snapshot.eventCursor) ?: 0L,
-                    ),
-                    catalogs = RuntimeCatalogs(
-                        model = snapshot.catalogs.model,
-                        permission = snapshot.catalogs.permission,
-                    ),
-                    commands = currentState?.commands ?: RuntimeCommands(),
-                    realtime = (currentState?.realtime ?: SessionRealtimeState()).copy(
-                        cursor = snapshot.eventCursor,
-                        recovering = false,
-                        lastErrorMessage = null,
-                    ),
-                    initialized = true,
-                    actionError = currentState?.actionError,
-                    takeoverInFlight = currentState?.takeoverInFlight ?: false,
-                    sending = currentState?.sending ?: messages.hasPendingOptimisticSend(),
-                    interrupting = currentState?.interrupting ?: false,
-                    selectionUpdating = currentState?.selectionUpdating ?: false,
-                    commandExecuting = currentState?.commandExecuting ?: false,
-                    respondingNoticeIds = currentState?.respondingNoticeIds.orEmpty(),
-                )
-            }.recoverCatching { error ->
-                if (error is ApiException) throw error
-                throw IllegalStateException(error.message ?: "Could not load messages.", error)
-            }
+    ): Result<SessionDetailState> = loadInitialSnapshotObservation(sessionId, devices, currentState).map {
+        reconcileOptimisticMessages(sessionId, it.state)
+        it.state
+    }
+
+    internal suspend fun loadInitialSnapshotObservation(
+        sessionId: String,
+        devices: List<AgentDevice>,
+        currentState: SessionDetailState? = null,
+    ): Result<SessionTimelineObservation<SessionDetailState>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val auth = authSession()
+            val snapshot = sessionsApi.getSessionSnapshot(
+                serverUrl = auth.serverUrl,
+                authorizationToken = auth.accessToken,
+                sessionId = sessionId,
+                limit = INITIAL_TIMELINE_LIMIT,
+            )
+            buildInitialSnapshotObservation(sessionId, snapshot, devices, currentState, optimisticStore.read(sessionId))
+        }.recoverCatching { error ->
+            if (error is kotlinx.coroutines.CancellationException || error is ApiException) throw error
+            throw IllegalStateException(error.message ?: "Could not load messages.", error)
         }
     }
 
@@ -128,12 +81,18 @@ class SessionDetailController(
         events: List<RemoteSessionEventEnvelope>,
         devices: List<AgentDevice>,
     ): SessionDetailState {
-        val next = reduceRealtimeEvents(current, events, devices)
+        val next = computeRealtimeEvents(current, events, devices)
         current.session?.id?.let { sessionId ->
             optimisticStore.replace(sessionId, next.messages.filter { it.optimistic })
         }
         return next
     }
+
+    internal fun computeRealtimeEvents(
+        current: SessionDetailState,
+        events: List<RemoteSessionEventEnvelope>,
+        devices: List<AgentDevice>,
+    ): SessionDetailState = reduceRealtimeEvents(current, events, devices)
 
     fun mergeRuntimeLiveState(
         current: SessionDetailState,
@@ -146,10 +105,15 @@ class SessionDetailController(
         snapshot: SessionDetailState,
         live: SessionDetailState,
     ): SessionDetailState {
-        val next = reduceSnapshotWithLiveState(snapshot, live)
+        val next = computeSnapshotWithLiveState(snapshot, live)
         optimisticStore.replace(sessionId, next.messages.filter { it.optimistic })
         return next
     }
+
+    internal fun computeSnapshotWithLiveState(
+        snapshot: SessionDetailState,
+        live: SessionDetailState,
+    ): SessionDetailState = reduceSnapshotWithLiveState(snapshot, live)
 
     suspend fun refreshDomains(
         sessionId: String,
@@ -389,33 +353,25 @@ class SessionDetailController(
     suspend fun loadOlder(
         sessionId: String,
         beforeOrderSeq: Long,
-    ): Result<SessionTimelineState> {
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val auth = authSession()
-                val page = sessionsApi.getSessionTimelineHistory(
-                    serverUrl = auth.serverUrl,
-                    authorizationToken = auth.accessToken,
-                    sessionId = sessionId,
-                    beforeOrderSeq = beforeOrderSeq,
-                    limit = TIMELINE_PAGE_LIMIT,
-                )
-                val projection = mergeRemoteTimelineItems(
-                    currentOrdering = emptyList(),
-                    currentMessages = emptyList(),
-                    incoming = page.items,
-                    replace = true,
-                )
-                SessionTimelineState(
-                    messages = projection.messages,
-                    orderingItems = projection.orderingItems,
-                    nextSeq = page.nextSeq,
-                    hasMore = page.hasMore,
-                )
-            }.recoverCatching { error ->
-                if (error is ApiException) throw error
-                throw IllegalStateException(error.message ?: "Could not load older messages.", error)
-            }
+    ): Result<SessionTimelineState> = loadOlderObservation(sessionId, beforeOrderSeq).map { it.state }
+
+    internal suspend fun loadOlderObservation(
+        sessionId: String,
+        beforeOrderSeq: Long,
+    ): Result<SessionTimelineObservation<SessionTimelineState>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val auth = authSession()
+            val page = sessionsApi.getSessionTimelineHistory(
+                serverUrl = auth.serverUrl,
+                authorizationToken = auth.accessToken,
+                sessionId = sessionId,
+                beforeOrderSeq = beforeOrderSeq,
+                limit = TIMELINE_PAGE_LIMIT,
+            )
+            buildOlderTimelineObservation(page)
+        }.recoverCatching { error ->
+            if (error is kotlinx.coroutines.CancellationException || error is ApiException) throw error
+            throw IllegalStateException(error.message ?: "Could not load older messages.", error)
         }
     }
 
@@ -716,6 +672,14 @@ class SessionDetailController(
         sessionId: String,
         current: SessionDetailState,
         older: SessionTimelineState,
+    ): SessionDetailState = computeOlder(sessionId, current, older).also {
+        reconcileOptimisticMessages(sessionId, it)
+    }
+
+    internal fun computeOlder(
+        sessionId: String,
+        current: SessionDetailState,
+        older: SessionTimelineState,
     ): SessionDetailState {
         val orderingItems = mergeTimelineOrderingItems(
             current.timeline.orderingItems,
@@ -728,12 +692,12 @@ class SessionDetailController(
             orderingItems = orderingItems,
             incomingOpenCodeWinsTies = false,
         )
-        val messages = mergeOptimistic(
-            sessionId = sessionId,
+        val messages = mergeOptimisticTimelineMessages(
             realMessages = realMessages,
             currentMessages = current.messages,
+            storedMessages = optimisticStore.read(sessionId),
             orderingItems = orderingItems,
-        )
+        ).messages
         return current.copy(
             timeline = current.timeline.copy(
                 messages = messages,
@@ -830,6 +794,10 @@ class SessionDetailController(
         return state.messages.any { message ->
             !message.optimistic && message.matchesClientMessage(clientMessageId)
         }
+    }
+
+    internal fun reconcileOptimisticMessages(sessionId: String, state: SessionDetailState) {
+        optimisticStore.replace(sessionId, state.messages.filter { it.optimistic })
     }
 
     fun optimisticMessages(sessionId: String): List<TimelineMessage> = optimisticStore.read(sessionId)

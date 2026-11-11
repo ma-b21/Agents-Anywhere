@@ -8,16 +8,15 @@ import os
 from pathlib import Path
 
 import pytest
+from agent_server.infra.repositories import device_runtimes as runtime_repository
 from runtime_fixtures import describe_inventory
 from test_backend_mvp import create_connector_and_session, make_client
 from test_opencode_session_identity import RUNTIME_ID, upsert
 
-from agent_server.infra.repositories import device_runtimes as runtime_repository
-
 _SCRIPT = r"""
 import asyncio, copy, json, sys, tempfile
 import httpx
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 from connector.runtime_protocol import RuntimeInstanceSpec
@@ -30,6 +29,7 @@ from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.endpoint import OpenCodeEndpoint
 from connector.runtimes.opencode.history_sync import HistoryReconciler
 from connector.runtimes.opencode.window import LiveEventWindow
+from connector.runtimes.opencode.live_preview import LivePreview
 from connector.server.runtime_host import ConnectorRuntimeHost
 
 class KV:
@@ -62,6 +62,22 @@ async def run():
         index.finish_layout(source, scan, complete=True)
         publisher = TimelinePublisher(index=index, host=host, source=source, window=window, runtime_id="rti_open", publication_lock=asyncio.Lock())
         print(json.dumps(dict(kind="ready", sessionId=identity.session_id(source,"ses_publish"), generation=source.generation)), flush=True)
+        if sys.argv[1] == "preview":
+            value = dict(id="msg_publish", type="assistant", time={"created":1}, content=[dict(type="text",text="")])
+            projection = project_native_message(value, **args, first_order_seq=0, revision=1)
+            ticket = window.begin_session("ses_publish")
+            baseline = await publisher.publish_message("ses_publish", "msg_publish", projection, ticket=ticket)
+            assert baseline.fully_accepted
+            proof = window.seal_session(ticket)
+            assert proof is not None
+            preview = await publisher.publish_live_preview("ses_publish", "msg_publish", replace(projection,complete=False), {projection.items[1].id:LivePreview("fixture-preview",1,"临时流式内容")}, ticket=proof, guard=lambda:None)
+            assert preview.fully_accepted and not preview.representation_complete
+            value["content"][0].update(text="最终正文",time={"created":1,"completed":2})
+            projection = project_native_message(value, **args, first_order_seq=0, revision=1)
+            ticket = window.begin_session("ses_publish")
+            final = await publisher.publish_message("ses_publish", "msg_publish", projection, ticket=ticket)
+            print(json.dumps(dict(kind="done",results=[asdict(baseline),asdict(preview),asdict(final)],active=publisher._journal._active is not None)),flush=True)
+            return
         tool = dict(type="tool", id="tool_publish", name="fixture", time={"created":1}, state={"status":"completed", "input":{"turnId":"argument","nested":[{"turn_id":"保真"}]}, "content":[{"type":"text","text":"output"}]})
         results = []
         for parts in ([tool], []):
@@ -92,8 +108,7 @@ asyncio.run(run())
 """
 
 
-@pytest.mark.parametrize("bound", [True, False])
-@pytest.mark.parametrize("whole_missing", [True, False])
+@pytest.mark.parametrize("bound,whole_missing", [(True, True), (False, True), (True, False), (False, False), (True, "preview")])
 def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
     tmp_path, monkeypatch, bound, whole_missing
 ):
@@ -143,7 +158,7 @@ def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
                 interpreter,
                 "-c",
                 _SCRIPT,
-                "whole" if whole_missing else "part",
+                "preview" if whole_missing == "preview" else "whole" if whole_missing else "part",
                 cwd=Path(__file__).resolve().parents[2] / "connector",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -192,12 +207,31 @@ def test_real_publisher_http_receipts_update_only_accepted_journal_facts(
                         assert tool.content == original["content"]
                         assert tool.contentHash == original["contentHash"]
                         assert tool.revision == original["revision"]
+                    if whole_missing == "preview" and len(requests) == 2:
+                        original = notifications[0]["params"]["items"][1]
+                        persisted = await store.timeline.read(ready["sessionId"])
+                        marked = next(item for item in persisted if item.id == original["id"])
+                        assert marked.content == original["content"]
+                        assert marked.contentHash == original["contentHash"]
+                        assert marked.content["text"] == ""
+                        assert marked.content["opencodeProjection"]["livePreview"]["text"] == "临时流式内容"
                     process.stdin.write(json.dumps(response.json()).encode() + b"\n")
                     await process.stdin.drain()
                 assert await asyncio.wait_for(process.wait(), 10) == 0, (
                     await process.stderr.read()
                 ).decode()
                 rows = await store.timeline.read(ready["sessionId"])
+                if whole_missing == "preview":
+                    assert len(requests) == len(packet["results"]) == 3
+                    assert packet["active"] is False
+                    assert all(result["accepted_items"] == 2 for result in packet["results"])
+                    assert [result["revision"] for result in packet["results"]] == sorted({result["revision"] for result in packet["results"]})
+                    final = next(item for item in rows if item.source.itemType == "text")
+                    assert final.content["text"] == "最终正文"
+                    assert "livePreview" not in final.content["opencodeProjection"]
+                    assert final.id == requests[1][0]["params"]["items"][1]["id"]
+                    assert final.revision == packet["results"][-1]["revision"]
+                    return
                 assert len(requests) == (4 if whole_missing else 2)
                 assert len(packet["receipts"]) == 2
                 assert packet["active"] is False and packet["dirty"] == ["ses_publish"]

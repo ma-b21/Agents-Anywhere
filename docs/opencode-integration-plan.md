@@ -1,10 +1,14 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。内部只读runtime生命周期/恢复接线已提交2c5bf64c；后续13.45失效分流、13.46候选累积器、13.47 existing-only事务、13.48预览codec均有各节提交与验证证据。13.49 Windows纯gate已提交a468e420，13.50 Web纯gate已提交2c40d2e5，13.51 Android纯gate及差分审阅已提交c125c507；13.52 Windows同步canonical owner已提交cd9c3c90，13.53实际canonical/复制/导出marker隔离已提交f1fd9687，13.54实际WS来源/接收时间及生命周期缓冲保真已提交d19f93e1，13.55实际owner/gate/原子提交/expiry及DOM前后台已提交d90e1359。13.56 Windows实际临时预览展示已提交85fe05e5；13.57 Web实际接线已提交968cb317。13.58 Android实际canonical投影隔离与hidden/零行生命周期已提交d4887a7a；13.59 timeline Long链与严格JSONObject数值入口已提交97a56a3f。13.60原始wire evidence及物理WS接收凭据已提交45c7cc82；13.61串行owner/真实Reducer逐事件事务内核已实施、主128项通过、独立实现审APPROVE；Screen物理owner/REST归属/timer和Compose预览尚未接线。Windows/Web均未做真实浏览器/原生E2E。三端纯helper不等于实际预览交付，live runtime/marker发布仍未实现；durable/unknown变化仍保守失效，不能宣称OpenCode可用，默认Provider及synchronizationReady保持关闭。各单元证据见13.12–13.61。13.6环境事件已获授权恢复、独立复核通过，无需重启。未部署/推送；P0b/D4真实测试授权仍单独确认。
+状态（2026-11-11）：P0a、P1及P2只读同步的代码与离线验收已完成，最终收口记录见13.63。P2已接通REST/SSE、库存/历史/后台状态、漏事件补偿、严格Server回执、临时流式预览与三端生命周期；OpenCode Provider在既有三种Provider之后注册，不自动创建/启动/附着实例，写能力仍为空。实际scoped同步器健康运行时才报告synchronizationReady=True。Android最小Compose展示已接线，但本机没有Android SDK，未做Compose类型编译/APK/真机验收；Windows/Web也未做真实浏览器/原生E2E。没有执行真实OpenCode或模型请求，不把离线通过表述为已可日用。尚未部署/推送，P0b/D4真实测试授权仍单独确认。
+
+剩余工作口径：P2实现收口不等于完整OpenCode接入。仍有真实服务/设备验收，以及P0b授权探针、P3创建/发送/steer/停止、P4目录/问答/附件/命令、P5–P7三端完整交互和P8联合/资源验收。本轮不进入P3，也不安装依赖或操作主力服务。撤回此前缺乏依据的工期估算，不再用零散子阶段代表整体进度。13.12–13.62保留为历史实施记录，其中“尚未接线/关闭”等结论以本页现状与13.63为准。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
 本地基线：94a86b2efd004159b7e3d9bf5e333a04db223b8a。后续实施开始时重新记录 HEAD 与工作区差异。
+
+本轮P2收口基线：3f24cd4c。保留工作区中无关的Markdown本地路径、文件面板与.gitignore改动，不纳入P2提交。
 
 ## 1. 结论与实施原则
 
@@ -395,12 +399,13 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 - [x] P2a：实现可独立验证的loopback endpoint、注册文件读取、认证/版本探针与有界GET/SSE传输；不注册Provider、不导入会话、不开放写能力，见13.12。
 - [x] P2b：内部Provider/非秘密配置、资源声明、持久来源generation与连续性隔离、可取消生命周期；不把连接世代当数据身份。默认Provider注册延至P2c只读闭环完成。
-- [ ] P2c：库存/历史/状态投影、事件窗口与恢复、严格分单位ingest ACK、notice权威pending baseline与故障注入；P2全部门禁通过才称只读运行时完成。
-- [ ] 实现attach发现、版本/认证、Provider注册、资源声明、可取消生命周期。
-- [ ] 实现REST/SSE fake覆盖、库存/历史/active/pending、稳定ID、分单位ACK checkpoint及notice同步白名单/校验、短stamp终态恢复和重连补偿。
-- [ ] 只广告已验证的只读能力；写操作继续unsupported。
-- [ ] 测分页不完整、服务重启/来源变化、事件漏失、Server离线、背景会话、ACK/崩溃窗口、超大单项降级、批次公平与任务回收。
-- 完成条件：原生会话可见且自动刷新，不靠点击校准；无旧Provider回归、无无限全文缓存。
+- [x] P2c代码与离线验收：库存/历史/状态投影、事件窗口与恢复、严格分单位ingest ACK、notice权威pending baseline与故障注入，收口见13.63。
+- [x] 实现attach发现、版本/认证、Provider注册、资源声明、可取消生命周期。
+- [x] 实现REST/SSE fake覆盖、库存/历史/active/pending、稳定ID、分单位ACK checkpoint及notice同步白名单/校验、短stamp终态恢复和重连补偿。
+- [x] 只广告只读同步就绪；写操作继续unsupported，不自动启动/附着原生实例。
+- [x] 离线测分页不完整、服务重启/来源变化、事件漏失、Server离线、背景会话、ACK/崩溃窗口、超大单项降级、批次公平与任务回收。
+- [ ] 真实服务与设备验收：原生会话可见且自动刷新、不靠点击校准；Android完整类型编译/APK/真机、Windows/Web真实UI及资源表现尚未验证，不以离线夹具替代。
+- 实现完成条件：上述离线门禁通过、没有新增旧Provider测试失败、没有无界全文缓存。实际运行验收保留上项，不宣称完整接入可日用。
 - 建议提交：opencode只读运行时（测试随提交）。
 
 ### P3：创建/发送/steer/停止与投递恢复
@@ -1218,7 +1223,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 已实施并主测：38个真实生产文件/8个正式测试文件，106/106通过（2.366s，无skip），包含上一阶段93+本阶段raw/listener 7+RT接线5+构造兼容1。不混用旧DTO类或API/枚举stub，只用缓存依赖jar；未打开真实HTTP/WS或执行SDK/Gradle/APK/Compose/platform org.json。独立审发现新增clock末尾默认lambda会破坏原public trailing retryDelay调用；已改为无默认internal五参注入构造+保留默认retryDelay的原public四参构造，正式测试编译并执行三参、trailing、positional和named四种原调用方式。测试数量按JUnit方法计，不把同一方法中的断言分别累加。独立最终证据见末条。
 - 独立实现最终APPROVE：稳定版38真实生产文件/8正式测试及9 review独立重编115/115（106正式+9review，3.977s），9个并发review各20轮180/180（24.647s）；180仅为重复执行证据，不与115相加。覆盖本阶段全部来源/排队/多页/重连及13.59五项取消/恢复交错。独立外部Kotlin模块正负编译证明public opaque类型和DTO.copy(null)可用，而internal构造/raw不可访问；这不是Java反射安全边界承诺。来源/可变借用/无GC界/owner未接线文档已由实现审核对，fresh读者审APPROVE；按其建议在协议显式写明recovery也带当前物理token。限定diff-check通过，仅本阶段12文件本地提交，不push/部署，不启用marker。
 
-### 13.61 P2c-3 Android串行owner与真实Reducer逐事件事务内核（设计审通过，实施中）
+### 13.61 P2c-3 Android串行owner与真实Reducer逐事件事务内核（已提交3f24cd4c）
 
 - 13.60已提交45c7cc82。本阶段实现后继真实接线要用的同步事务内核，不声称SessionDetailScreen已经调用。owner每物理connection一份，不可重绑/复开；不持socket、timer/listener、原始正文历史或第二份seen表。缓存独立view/nextExpiry，读取不得看clock或刷新TTL。Compose、REST/older请求attempt归属与前后台重连由下一实际接线阶段实现，当前默认入口和marker仍关闭。
 - Kotlin纯gate补与Windows/Web等价的observeLive可选coldStart=false；集成owner传true，每个未知pair首次只冷播种，但仍消费合法live高水位；默认已有测试行为不变。不能仅凭subscribe高水位及latest100就显示首次marker。
@@ -1232,3 +1237,42 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 性能审指出snapshot已完整校验数组后逐winner又重复校验整页，形成O(n²)字段解码；已改为一次全页绑定+逐winner自身检查。新增40-item Counted JSONObject正式读取预算测试，拒绝逐赢家全页扫描，不把读取计数当真机耗时或完整历史内存界。scope未绑定也只维护已选中的OpenCode相关upsert scalar floor；普通无关item/合法loser不触gate、clock或floor。
 - 独立实现APPROVE：最新39真实生产/9正式测试加18 review重新编译146/146（128正式+既有review9+本阶段owner review9，3.851s）。独立80-item线性读取probe通过；40×20批与真实逐条Reducer fold的canonical结果一致，不累加到正式用例数。缓存逆向修前实现自主复现两条证据绕过（8 review中2失败，0.477s），现实现同组全部通过。18 review重复稳定性结果随后补；无网络/SDK/真实模型。仅本阶段6文件本地commit，不push/部署，不启用marker。
 - 自审与独立probe关注点发现两条绕过：payload.item=null/改成普通新ID会使候选消失而早退，snapshot非赢家DTO.copy改低tuple可改变实际选择、同时仍持相同raw引用。已对每个已接受upsert在零候选时也核对header/raw payload/完整DTO一致性后才允许合法loser无clock返回；snapshot逐index也重验全部字段，不只对象位置。新增2个永久JUnit方法覆盖候选消失和非赢家标量篡改；gate关闭保留计算后的canonical。两阶段异常测试另覆盖metadata离开scope后第二事件计算失败、坏now也不提前关闭gate。
+
+### 13.62 P2c-3 Android实际owner/REST/生命周期及expiry接线（实现及独立审阅通过，随13.63收口）
+
+- 13.61已提交3f24cd4c。本阶段把已审内核接入实际Screen/Controller/物理连接，先不做临时预览Compose排版；后续UI只读独立缓存值。普通runtime继续原Controller批处理和UI语义。OpenCode相关receipt全保真、marker/Provider/synchronizationReady仍关闭；无真实服务/模型调用、SDK安装、push或部署授权。
+- 新增可离线执行的SessionPreviewLifecycle协调器，Screen的Main.immediate线程是唯一调用者，不靠Compose updater重放业务逻辑。它按页面session token、前后台epoch和物理连接token管理owner与短命HTTP request attempt，不持socket或原始正文历史/第二seen表。任何close不可同token重建，只有新物理连接创建新owner。核对session/runtime变化并关闭旧scope；未知/非OpenCode不增加预览或额外重连。
+- 保留SessionRealtimeController.start原public参数/尾lambda兼容，用internal独立命名入口增加物理生命周期observer。每次连接attempt在任何事件交付前用suspend started通知Main安装token；native onClosed/onFailure和finally/cancel均发带原token的terminated，Main仅关闭匹配的现owner。cancel/background/页面dispose亦由Screen同步失效，不等HTTP recovery结束。native线程只排入Main，不直接改Compose/gate；重复终止及旧连接终止不得关新owner。物理通知不取wire自报字段，不改dashboard。
+- REST初始snapshot及older增加internal短命observation返回（canonical state+原始items），原public返回类型与调用方式保留wrapper；真实API调用后经纯投影builder生成，不把raw写state。发请求前Screen捕获页面/可见epoch/当时物理attempt（包括无连接）；回包不能读取新owner给自己重绑。不同页面/后台epoch回包不改正文、scroll/loading/toast；同页面旧物理请求可沿既有canonical合并，但不能观察新gate。每个HTTP请求有独立attempt，不建全局注册表。
+- owner补cold timeline提交接口：实际Controller先完成snapshot-with-live或older纯合并，再从原始items与before/after ordering选择该次实际赢家并冷观察；真实decoder重核全部raw/DTO字段，HTTP绝无live资格、不更新live floor或TTL。snapshot-with-live在已初始化current的相同seq由current赢，未初始化使用真实Reducer短路规则；older相同seq始终current赢。重复ID按原projection最高seq/同seq最后项规则，latestN缺席不当删除。旧/无socket attempt若实际选中相关OC赢家或改变scope，保canonical但关闭新owner，不读clock、不推进seen/TTL；合法loser/无关变化完全不动预览。门禁异常关闭预览，canonical纯计算失败不半推进。
+- Screen实际onEvents在Main重新核对页面/visible/effect active与物理scope，OpenCode走协调器/真实逐事件内核，普通runtime走原批量Controller。canonical state与独立preview frame（view+nextExpiry+connection）用Compose Snapshot.withMutableSnapshot一次发布，不把preview放进SessionDetailState/messages/order或持久数据；optimisticStore仅在发布成功后同步一次。外部通知/滚动也只在提交后触发，失败不能重放gate或续TTL。
+- 一个LaunchedEffect拥有expiry job，只按已提交frame的nextExpiry调度，复用SessionMonotonicClock；wake后核对页面/物理token并sweep、发布expiry-only新frame。render只读缓存不看时间；提前唤醒按剩余期限重排，不循环delay(0)。ON_STOP/dispose/断线同步关闭预览并失效request epoch，ON_START沿原既有实时effect建立新物理连接，不复活旧owner。关闭frame更新使旧timer取消；不宣称覆盖Android设备休眠/OS冻结。
+- 测试：真实Controller纯builder+REST cold实际合并（重复/同seq/隐藏/零行/源字段/无rawstate）、真实RT observer顺序/旧token/取消/补拉阻塞时native终止，协调器真实Reducer/owner路径与旧页面/后台epoch/无socket请求/旧连接HTTP隔离/expiry-only/新连接重入；验证普通runtime保留原batch及optimistic路径。Screen可离线源码/AST调用检查，不伪造SDK/Compose API stub称工程编译通过。当前无Android SDK，完整Gradle/APK、platform org.json、Compose及设备交互仍未验收；若无法完整离线编译实际Screen，明确记录而不安装依赖掩盖。主测→独立实现审/修正→文档读者审→限定本地commit后继续Compose UI/Server分享/队列预算与发布门禁。
+- 独立设计条件APPROVE并采纳：started在openWebSocket前await Main安装，Main重验页面/visible epoch/effect active/controller generation，协调器亦以scalar generation防旧start；native terminated投递不依赖realtime/recovery child活性，同token不可复开。页面token/DisposableEffect均按session/page identity建，A→B→A旧闭包自比较sessionId不当资格证明。旧/无socket HTTP若实际改变相关OC赢家或scope，保canonical但不clock/seen/TTL地关当前owner；只有合法loser/无关变化才能完全跳过。in-flight采用每请求身份CAS，ON_STOP/dispose同步失效epoch/释放loading，旧finally不能解锁新请求、旧failure不得toast。IO builder与Main compute方法不写optimisticStore；Snapshot块只赋预计算state/frame，成功后才reconcile/通知/滚动；发布失败不可重放gate，关闭preview并安全清frame。initialSession、takeover等非WS session metadata写入也同步scope检查。单timer读已提交绝对expiry，醒来重核token/epoch，提前唤醒最少正delay。独立测试与真实Screen调用映射必须覆盖这些边界，SDK缺口不伪称通过。
+- 主离线闭包41个真实生产文件/10个正式测试文件152/152通过（4.043s，无skip）：既有128+生命周期/REST/纯builder20+实际RT observer4。阻塞补拉native close用例在synthetic单线程串行caller上，对非空事件和空页cursor分支各重复10轮；释放HTTP前确认owner已失活，释放后必须抛固定closed错误触发重连，不能默默丢弃事件再ACK cursor。20轮只是方法内部交错，不加到152项；这不是Android Main/Compose运行证据。保持原public start与构造兼容；observer抛错不阻止finally清理/后续attempt。
+- 自审与独立审发现未初始化snapshot短路可真正选择比旧inventory低的seq，原helper按旧floor过滤会留下不属于新正文的overlay。已按真实after赢家纳入该情况，并在发生canonical回退时关闭owner，不降低floor或伪造冷准入；新增永久测试。同一修前独立probe真实重编171项仅该1失败，修后同断言通过。最新独立179/179（152正式+27review，5.972s）已通过，最终重复/源码审结果待补，不与主测相加。
+- 实际Screen通过Kotlin2.2 PSI语法与AST/调用映射核对：初始/refetch、older、real RT、metadata、前后台/dispose、expiry全部连接；两个Snapshot发布块仅预计算state/frame赋值，store同步在其后；未再调用legacy timeline merge接口。PSI先将Windows CRLF按编辑器语义归一化，不修改源文件。此检查不解析Android/Compose符号，不等同SDK类型编译或APK/真机验收。当前无Android SDK，未安装依赖、未启动真实服务、未作模型调用、未push/部署，provider/marker/synchronizationReady仍关闭。
+
+### 13.63 P2只读同步收口（代码与离线验收完成）
+
+本节覆盖13.62之后的最终接线与门禁，前文为实施时的历史状态。本轮不再拆新子阶段，不实现P3写操作。
+
+实施结果：
+
+- Connector将真实SSE的step/part started、text/reasoning delta接到有界候选累积器。仅当同一物理流见证起点、REST已确认part和排序槽、原owner已sealed且原读ticket仍匹配时发布独立livePreview；正文仍只取REST。最多4个active step，seen ID每会话最多8192个、每ID最多128字符，active REST模板每会话最多256 KiB；preview文字每part最多64 KiB，保留既有候选总字节/chunk上限。不缓存全量历史正文。
+- 预览与正常timeline共用publication lock、ledger revision及strict ACK journal；ended/ACK交错只丢本地候选并重新校准，不错误隔离整个来源；await期间新suffix不能被旧ACK吞掉。REST重校准清marker后换新previewId，不复活已退役ID。正常delta不触发全历史REST轮询。
+- 现有恢复循环每30秒补偿一次库存、已知会话meta/state及LRU最多32个watched会话的完整历史；不取消健康的在途工作、不按事件建task。预览发布最多10Hz；重试严格遵守原cooldown，避免1ms空转。durable/unknown仍保守失效；持续原生改写可能推迟seal，不承诺无延迟或原生事务一致性。
+- Android完成实际owner/REST/前后台/断线/expiry接线，并用独立纯文字临时预览显示text和展开的reasoning；空canonical不制造可复制消息，零行overlay不被welcome/loading空态遮挡。原始session队列限定16帧/每帧1 MiB UTF-8；溢出终止原owner并恢复，不静默丢帧后推进cursor。
+- Windows/Web原始WS帧限定1 Mi字符，初始/恢复队列最多128事件/8 MiB原始UTF-16预算；超限立即fence旧回调并关连接，从已处理cursor恢复。提交buffer同步flush保序，单个超大HTTP恢复事件同步提交而不留pending；不丢生命周期撤销事实。
+- Server在新分享snapshot写入和所有公开读取处剥离livePreview，覆盖旧分享；只净化保留命名空间，原始authenticated timeline、canonical内容、source/hash/revision均不改。marker实际使用durable timeline，并非内存专用通道，可能留在DB/备份；display TTL不是数据擦除。
+- 默认Provider顺序保持Codex→Claude→DSH，再追加OpenCode；注册/发现不创建、启动或附着实例。写capabilities仍为空；Provider描述readOnly=True，实际runtime仅健康scoped同步器运行时readiness=True。未修改主力配置或启用现有设备实例。
+
+测试与审阅：
+
+- Connector全量：3806 passed / 23 failed / 3 skipped。隔离detached基线3f24cd4c为3798 passed / 24 failed / 3 skipped；当前23项失败全部在基线复现（旧Claude/Codex路径与SDK、配置/FS/DSH、sync-state），基线另一个ownership RPC失败在当前通过。没有新增失败，不宣称全量绿色。P2流式/恢复子集及独立SSE探针通过；最终Ruff通过。
+- Server OpenCode及notice snapshot最终全组270/270通过（119.61s）；真实Connector子进程→scoped Host→authenticated HTTP→Server receipt覆盖canonical、拒绝/缺失与新增preview→同ID最终正文。preview桥接5项通过；分享回归通过。
+- Windows 214、Web 226项P2相关测试通过，包含实际完整WS effect而不只有helper；两端TypeScript noEmit通过。溢出/恢复组独立复跑两端各55/55通过。
+- Android重编41个真实生产源文件、10个正式测试文件，155/155 JVM测试通过；Screen PSI/实际调用映射通过，SessionMessages PSI语法通过。独立实现审APPROVE。没有Android SDK，因此**未做Compose符号/类型编译、Gradle/APK、platform org.json或设备验收**。
+- Connector流式与Provider准入、Android实际接线及最小展示、Server分享与Windows/Web缓冲均经独立审阅。修正了审阅发现的ended/ACK错误隔离、previewId退役后复用、cooldown空转、零行空态遮挡、effect测试缺绑定和超大单事件留队列问题。
+
+交付边界：仅本地提交；未push、部署、打包、安装依赖或执行真实OpenCode/模型请求。真实2.2.5服务/TUI联动、浏览器/桌面UI、Android完整编译与真机、长时RSS/后台休眠仍待验收。升级时需协调Connector、Server及三端marker隔离版本。P0b/P3及之后的创建/发送/steer/停止/目录/表单等仍未完成；P2只读代码收口不等于完整首版完成。

@@ -17,7 +17,11 @@ from connector.runtimes.opencode.timeline import MessageProjection
 from connector.runtimes.opencode.timeline_index import TimelineIndex
 from connector.runtimes.opencode.timeline_parts import PartLedger
 from connector.runtimes.opencode.timeline_receipts import TimelineReceiptJournal
-from connector.runtimes.opencode.window import LiveEventWindow, WindowTicket
+from connector.runtimes.opencode.window import (
+    LiveEventWindow,
+    SessionCleanProof,
+    WindowTicket,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,8 +46,8 @@ class MessagePublishResult:
 class _StrictTimelinePublisher:
     """Caller supplies the original read ticket and runtime publication lock.
 
-    The future runtime must share this lock with all its other strict publishers
-    and bound the tasks waiting on it. This object creates no tasks/queue and
+    The read-only runtime shares this lock with its other strict publishers
+    and bounds the tasks waiting on it. This object creates no tasks/queue and
     neither subscribes to native events nor marks a window session reconciled.
     """
 
@@ -86,9 +90,13 @@ class _StrictTimelinePublisher:
         self._index._check(self._source)
         if (
             self._check_host() != self._host_scope
-            or not isinstance(ticket, WindowTicket)
+            or not isinstance(ticket, (WindowTicket, SessionCleanProof))
             or ticket.session_id != native_session_id
-            or not self._window.is_current(ticket)
+            or not (
+                self._window.is_current(ticket)
+                if isinstance(ticket, WindowTicket)
+                else self._window.is_sealed(ticket)
+            )
         ):
             raise OpenCodeCalibrationChanged()
         if guard is not None:
@@ -161,6 +169,7 @@ class TimelinePublisher(_StrictTimelinePublisher):
         super().__init__(**kwargs)
         self._ledger = PartLedger(self._index, runtime_id=self._runtime_id)
         self._journal = TimelineReceiptJournal(self._index, runtime_id=self._runtime_id)
+        self.on_message = None
 
     async def publish_message(
         self,
@@ -183,11 +192,54 @@ class TimelinePublisher(_StrictTimelinePublisher):
             attempt = self._journal.prepare_message(
                 self._source, native_session_id, native_message_id, prepared
             )
-            return await self._drain(
+            result = await self._drain(
                 native_session_id,
                 prepared,
                 attempt,
                 ticket=ticket,
                 guard=guard,
                 representation_complete=prepared.representation_complete,
+            )
+            self._check(ticket, native_session_id, guard)
+            if result.fully_accepted and self.on_message is not None:
+                self.on_message(
+                    native_session_id, native_message_id, projection, prepared, ticket
+                )
+            return result
+
+    async def publish_live_preview(
+        self,
+        native_session_id,
+        native_message_id,
+        projection,
+        previews,
+        *,
+        ticket,
+        guard,
+    ):
+        """Existing slots only, under the original sealed owner's authority."""
+        self._check(ticket, native_session_id, guard)
+        async with self._lock:
+            self._check(ticket, native_session_id, guard)
+            prepared = self._ledger._prepare_message(
+                self._source,
+                native_session_id,
+                native_message_id,
+                projection,
+                existing_only=True,
+                previews=previews,
+            )
+            attempt = self._journal.prepare_message(
+                self._source,
+                native_session_id,
+                native_message_id,
+                prepared,
+            )
+            return await self._drain(
+                native_session_id,
+                prepared,
+                attempt,
+                ticket=ticket,
+                guard=guard,
+                representation_complete=False,
             )

@@ -55,6 +55,7 @@ async def setup(tmp_path, *, count=2, runtime=False):
         version="2.2.5",
         status={},
         release=asyncio.Event(),
+        messages=None,
     )
     kv = JsonKeyValueStore(tmp_path / "sync-kv.json")
     s.kv = kv
@@ -92,7 +93,16 @@ async def setup(tmp_path, *, count=2, runtime=False):
         if kind == "detail":
             return httpx.Response(200, json={"data": native(n)})
         if kind == "message":
-            return httpx.Response(200, json=page(message(), message("msg_two")))
+            return httpx.Response(
+                200,
+                json=page(
+                    *(
+                        s.messages
+                        if s.messages is not None
+                        else [message(), message("msg_two")]
+                    )
+                ),
+            )
         assert kind in {"permission", "form", "inbox"}
         return httpx.Response(200, json={"data": []})
 
@@ -204,6 +214,74 @@ def test_handshake_gates_inventory_and_background_state_never_reads_history(tmp_
             )
             assert s.sync._window.runtime_dirty and s.sync._window.dirty_sessions
             assert s.sync._window.clean_proof_count == 0
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_periodic_compensation_recovers_without_events_or_user_navigation(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=3)
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_0")
+            await idle(s)
+            before = s.counts.copy()
+            epoch = s.sync._window.epoch
+            # No SSE events or explicit request: the owned timer must wake.
+            s.natives.append("ses_new")
+            s.sync._compensation_at = s.sync._loop.time() + 0.02
+            s.sync._wake.set()  # install the accelerated test deadline
+            await until(lambda: len(s.sync._known) == 4)
+            await until(
+                lambda: (
+                    s.counts["/api/session/ses_0/message"]
+                    > before["/api/session/ses_0/message"]
+                )
+            )
+            await idle(s)
+            assert s.sync._window.epoch == epoch
+            assert len(s.streams) == 1  # no reconnect/reset for compensation
+            for n in s.natives:
+                assert s.counts[f"/api/session/{n}"] > before[f"/api/session/{n}"]
+                if n != "ses_0":
+                    assert s.counts[f"/api/session/{n}/message"] == 0
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_compensation_coalesces_slow_inflight_history_without_cancelling(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=1)
+        entered = asyncio.Event()
+
+        async def hook(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hook
+            s.sync.request("ses_0")
+            await until(entered.is_set)
+            task = s.sync._inflight["ses_0"][0]
+            version = s.sync._full_pending["ses_0"]
+            for _ in range(3):
+                s.sync._compensate()
+            s.sync._wake.set()
+            await asyncio.sleep(0.03)
+            assert s.sync._inflight["ses_0"][0] is task
+            assert not task.cancelling()
+            assert s.sync._full_pending["ses_0"] == version
+            s.release.set()
+            await idle(s)
+            assert s.counts["/api/session/ses_0/message"] == 2
         finally:
             await close(s)
 
@@ -387,7 +465,8 @@ def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
                 "sessionId"
             ] == aa
             caps = await s.runtime.get_runtime_capabilities()
-            assert not caps.metadata["synchronizationReady"] and caps.capabilities == ()
+            assert caps.metadata["synchronizationReady"] and caps.capabilities == ()
+            assert caps.metadata["readOnly"] is True
             with pytest.raises(RuntimeInvalidRequestError):
                 await s.runtime.resynchronize(None, "ses_0")
             await s.runtime.resynchronize(aa, "ses_0")

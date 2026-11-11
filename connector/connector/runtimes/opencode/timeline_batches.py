@@ -200,6 +200,7 @@ def plan_message_batches(
             or flags.keys()
             != {"version", "sourceGeneration", "hidden", "partial"}
             | ({"gap"} if flags.get("partial") else set())
+            | ({"livePreview"} if "livePreview" in flags else set())
             or (
                 flags["partial"]
                 and (not isinstance(flags.get("gap"), str) or flags["gap"] not in _GAPS)
@@ -222,6 +223,19 @@ def plan_message_batches(
             != timeline_content_hash(item.type, item.status, item.role, wire["content"])
         ):
             raise OpenCodeProtocolError()
+        if "livePreview" in flags:
+            from connector.runtimes.opencode.live_preview import preview_from_marker
+
+            preview_from_marker(flags["livePreview"])
+            if (
+                kind not in {"text", "reasoning"}
+                or flags["hidden"]
+                or flags["partial"]
+                or prepared.representation_complete
+                or item.status != "running"
+                or item.content.get("text") != ""
+            ):
+                raise OpenCodeProtocolError()
         total += size + bool(records)
         if total > MAX_PROJECTED_MESSAGE_BYTES:
             raise OpenCodeProtocolError()

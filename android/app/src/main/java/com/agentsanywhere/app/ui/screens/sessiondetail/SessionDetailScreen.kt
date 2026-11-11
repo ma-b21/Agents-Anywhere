@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,10 +79,14 @@ import com.agentsanywhere.app.api.AttachmentTransferFailure
 import com.agentsanywhere.app.api.UploadFilePart
 import com.agentsanywhere.app.feature.files.FilesController
 import com.agentsanywhere.app.feature.realtime.SessionRealtimeController
+import com.agentsanywhere.app.feature.realtime.SessionMonotonicClock
+import com.agentsanywhere.app.feature.realtime.SessionPhysicalConnectionObserver
 import com.agentsanywhere.app.feature.sessiondetail.DownloadedAttachment
 import com.agentsanywhere.app.feature.sessiondetail.SessionDetailController
 import com.agentsanywhere.app.feature.sessiondetail.SessionMeta
 import com.agentsanywhere.app.feature.sessiondetail.SessionDetailState
+import com.agentsanywhere.app.feature.sessiondetail.SessionPreviewLifecycle
+import com.agentsanywhere.app.feature.sessiondetail.SessionPreviewRequestSlot
 import com.agentsanywhere.app.feature.sessiondetail.SessionRuntimeStatus
 import com.agentsanywhere.app.feature.sessiondetail.SessionTimelineState
 import com.agentsanywhere.app.feature.sessiondetail.TimelineAttachment
@@ -132,13 +137,17 @@ import com.agentsanywhere.app.ui.designsystem.runtimePermissionLocalizer
 import com.agentsanywhere.app.ui.designsystem.ScreenScaffold
 import com.agentsanywhere.app.ui.designsystem.noRippleClickable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -217,8 +226,6 @@ fun SessionDetailScreen(
     var readOnlyComposerTapCount by remember(sessionId) { mutableStateOf(0) }
     var modelCatalogRefreshKey by remember(sessionId) { mutableStateOf<String?>(null) }
     var permissionCatalogRefreshKey by remember(sessionId) { mutableStateOf<String?>(null) }
-    val refetchInFlight = remember(sessionId) { AtomicBoolean(false) }
-    val olderInFlight = remember(sessionId) { AtomicBoolean(false) }
     var messageInFlight by remember(sessionId, preparedSession?.localSessionId) { mutableStateOf(false) }
     var draftRevision by remember(sessionId, preparedSession?.localSessionId) { mutableStateOf(0L) }
     val remoteTerminal = remember(sessionId, terminalPool) { terminalPool.forSession(sessionId) }
@@ -226,6 +233,13 @@ fun SessionDetailScreen(
     var appVisible by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
+    val previewLifecycle = remember(sessionId, preparedSession?.localSessionId, realtimeController, lifecycleOwner) {
+        SessionPreviewLifecycle(sessionId, appVisible)
+    }
+    val refetchInFlight = remember(previewLifecycle) { SessionPreviewRequestSlot() }
+    val olderInFlight = remember(previewLifecycle) { SessionPreviewRequestSlot() }
+    var previewFrame by remember(previewLifecycle) { mutableStateOf(previewLifecycle.frame()) }
+    val previewExpiryJob = remember(previewLifecycle) { AtomicReference<Job?>() }
     val optimisticSessionId = sessionId ?: preparedSession?.localSessionId
     var state by remember(sessionId, preparedSession?.localSessionId) {
         val optimisticMessages = optimisticSessionId
@@ -244,6 +258,26 @@ fun SessionDetailScreen(
                 sending = optimisticMessages.hasPendingOptimisticSend(),
             ),
         )
+    }
+
+    fun publishSession(next: SessionDetailState) {
+        val frame = previewLifecycle.synchronizeScope(next)
+        try {
+            // Only assignments, never gate/reducer/notifications inside a
+            // mutable snapshot or a possibly replayed Compose updater.
+            Snapshot.withMutableSnapshot {
+                state = next
+                previewFrame = frame
+            }
+        } catch (_: Exception) {
+            val cleared = previewLifecycle.closePreview()
+            // Reuse the already computed canonical result; do not replay gate.
+            Snapshot.withMutableSnapshot {
+                state = next
+                previewFrame = cleared
+            }
+        }
+        sessionId?.let { controller.reconcileOptimisticMessages(it, next) }
     }
 
     fun showError(message: String) {
@@ -635,47 +669,39 @@ fun SessionDetailScreen(
 
     suspend fun loadInitialSnapshot() {
         val id = sessionId ?: return
-        if (!appVisible) return
-        if (!refetchInFlight.compareAndSet(false, true)) return
+        val request = previewLifecycle.captureRequest() ?: return
+        if (!refetchInFlight.begin(request)) return
         val hadInitializedState = state.initialized
         try {
             state = state.beginSnapshotLoad(clearErrors = !hadInitializedState)
-            controller.loadInitialSnapshot(id, devices, state).fold(
+            controller.loadInitialSnapshotObservation(id, devices, state).fold(
                 onSuccess = { loaded ->
-                    if (!appVisible) {
-                        state = state.failSnapshotLoad(null)
-                    } else {
-                        state = controller.mergeSnapshotWithLiveState(id, loaded, state)
-                            .completeSnapshotLoad()
-                        state.session?.let(onSessionChanged)
+                    previewLifecycle.mergeInitial(request, state, loaded, controller, SessionMonotonicClock.now())?.let { update ->
+                        publishSession(update.state)
+                        state.session?.let(currentOnSessionChanged)
                     }
                 },
                 onFailure = {
-                    if (!appVisible) {
-                        state = state.failSnapshotLoad(null)
-                    } else {
+                    if (previewLifecycle.accepts(request)) {
                         val initialLoadError = context.getString(R.string.session_load_messages_failed)
                         state = state.failSnapshotLoad(initialLoadError.takeUnless { hadInitializedState })
                     }
                 },
             )
         } finally {
-            refetchInFlight.set(false)
+            refetchInFlight.finish(request)
         }
     }
 
     fun loadOlderMessages() {
         val id = sessionId ?: return
-        if (!appVisible || !state.hasMore || state.timeline.loadingOlder) return
-        if (!olderInFlight.compareAndSet(false, true)) return
-        val beforeOrderSeq = state.timeline.orderingItems
-            .minOfOrNull { it.orderSeq }
+        val request = previewLifecycle.captureRequest() ?: return
+        if (!state.hasMore || state.timeline.loadingOlder || !olderInFlight.begin(request)) return
+        val beforeOrderSeq = state.timeline.orderingItems.minOfOrNull { it.orderSeq }
             ?: state.messages.filterNot { it.optimistic }.minOfOrNull { it.orderSeq }
         if (beforeOrderSeq == null || beforeOrderSeq <= 1) {
-            olderInFlight.set(false)
-            state = state.copy(
-                timeline = state.timeline.copy(hasMore = false, loadingOlder = false),
-            )
+            olderInFlight.finish(request)
+            state = state.copy(timeline = state.timeline.copy(hasMore = false, loadingOlder = false))
             return
         }
         state = state.copy(
@@ -684,24 +710,23 @@ fun SessionDetailScreen(
         )
         scope.launch {
             try {
-                controller.loadOlder(id, beforeOrderSeq)
+                controller.loadOlderObservation(id, beforeOrderSeq)
                     .onSuccess { older ->
-                        if (!appVisible) return@onSuccess
-                        state = controller.applyOlder(id, state, older)
+                        previewLifecycle.mergeOlder(request, state, older, controller, SessionMonotonicClock.now())?.let { update ->
+                            publishSession(update.state)
+                        }
                     }
                     .onFailure { error ->
+                        if (!previewLifecycle.accepts(request)) return@onFailure
                         val message = error.message ?: context.getString(R.string.session_load_messages_failed)
                         state = state.copy(
-                            timeline = state.timeline.copy(
-                                loadingOlder = false,
-                                historyErrorMessage = message,
-                            ),
+                            timeline = state.timeline.copy(loadingOlder = false, historyErrorMessage = message),
                             actionError = message,
                         )
                         showError(message)
                     }
             } finally {
-                olderInFlight.set(false)
+                olderInFlight.finish(request)
             }
         }
     }
@@ -957,15 +982,18 @@ fun SessionDetailScreen(
 
     fun applyTakeover(enabled: Boolean) {
         val id = sessionId ?: return
+        val request = previewLifecycle.captureRequest() ?: return
         if (state.takeoverInFlight) return
         state = state.copy(takeoverInFlight = true, actionError = null)
         scope.launch {
             controller.setTakeover(id, enabled, devices)
                 .onSuccess { session ->
-                    state = state.withSession(session).copy(takeoverInFlight = false)
+                    if (!previewLifecycle.accepts(request)) return@onSuccess
+                    publishSession(state.withSession(session).copy(takeoverInFlight = false))
                     onSessionChanged(session)
                 }
                 .onFailure { error ->
+                    if (!previewLifecycle.accepts(request)) return@onFailure
                     val message = error.message ?: context.getString(R.string.session_takeover_update_failed)
                     state = state.copy(takeoverInFlight = false, actionError = message)
                     showError(message)
@@ -1249,106 +1277,169 @@ fun SessionDetailScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, previewLifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> appVisible = true
-                Lifecycle.Event.ON_STOP -> appVisible = false
+                Lifecycle.Event.ON_START -> {
+                    previewLifecycle.visibilityChanged(true)
+                    previewFrame = previewLifecycle.frame()
+                    appVisible = true
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    previewLifecycle.visibilityChanged(false)
+                    previewExpiryJob.getAndSet(null)?.cancel()
+                    refetchInFlight.clear()
+                    olderInFlight.clear()
+                    publishSession(state.copy(
+                        meta = state.meta.copy(isLoading = false),
+                        timeline = state.timeline.copy(isLoading = false, loadingOlder = false),
+                        realtime = state.realtime.copy(connected = false, recovering = false),
+                        takeoverInFlight = false,
+                    ))
+                    appVisible = false
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            refetchInFlight.set(false)
-            olderInFlight.set(false)
+            previewLifecycle.dispose()
+            previewFrame = previewLifecycle.frame()
+            previewExpiryJob.getAndSet(null)?.cancel()
+            refetchInFlight.clear()
+            olderInFlight.clear()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    LaunchedEffect(sessionId, initialSession) {
+    LaunchedEffect(sessionId, initialSession, previewLifecycle) {
         val session = initialSession
         val current = state.session
         if (session != null && (preparedSession != null || session.id == sessionId)) {
-            state = state.copy(
-                meta = state.meta.copy(
-                    session = mergeAuthoritativeSessionMetadata(current, session),
-                ),
-            )
+            publishSession(state.copy(meta = state.meta.copy(
+                session = mergeAuthoritativeSessionMetadata(current, session),
+            )))
         }
     }
 
-    LaunchedEffect(sessionId, appVisible) {
+    LaunchedEffect(previewLifecycle, previewFrame.connection, previewFrame.epoch, previewFrame.nextExpiry) {
+        val scheduled = previewFrame
+        val deadline = scheduled.nextExpiry ?: return@LaunchedEffect
+        val job = currentCoroutineContext()[Job] ?: return@LaunchedEffect
+        previewExpiryJob.set(job)
+        try {
+            while (isActive && previewLifecycle.active()) {
+                val now = SessionMonotonicClock.now()
+                val next = previewLifecycle.sweep(scheduled, now)
+                previewFrame = next
+                if (next.connection !== scheduled.connection || next.epoch != scheduled.epoch || next.nextExpiry != deadline) break
+                val remaining = deadline - now
+                if (!remaining.isFinite() || remaining <= 0) break
+                delay(kotlin.math.ceil(remaining).toLong().coerceIn(1L, 30_000L))
+            }
+        } finally {
+            previewExpiryJob.compareAndSet(job, null)
+        }
+    }
+
+    LaunchedEffect(sessionId, appVisible, previewLifecycle) {
         if (sessionId == null || !appVisible) return@LaunchedEffect
         if (!state.initialized) loadInitialSnapshot()
     }
 
-    LaunchedEffect(sessionId, appVisible, state.initialized, realtimeController) {
+    LaunchedEffect(sessionId, appVisible, state.initialized, realtimeController, previewLifecycle) {
         if (sessionId == null || !appVisible || !state.initialized) return@LaunchedEffect
         val id = sessionId
-        realtimeController.start(
-            scope = this,
-            sessionId = id,
-            cursor = { withContext(Dispatchers.Main.immediate) { state.realtime.cursor } },
-            onEvents = { events ->
-                if (sessionId != id || !appVisible) return@start
+        val effectScope = this
+        var effectConnection: Any? = null
+        val observer = object : SessionPhysicalConnectionObserver {
+            override suspend fun started(connection: Any, generation: Long) {
                 withContext(Dispatchers.Main.immediate) {
-                    val before = state
-                    state = controller.applyRealtimeEvents(state, events, currentDevices)
-                    if (latestTimelineItemChanged(before.messages, state.messages) || before.notices != state.notices) {
-                        streamLatestRequest += 1
-                    }
-                    if (state.session != before.session) state.session?.let(currentOnSessionChanged)
+                    if (!effectScope.isActive || !previewLifecycle.active() ||
+                        !realtimeController.isCurrentConnection(generation) ||
+                        !previewLifecycle.started(connection, generation, state.session)
+                    ) throw CancellationException("Session page is no longer current.")
+                    effectConnection = connection
+                    previewFrame = previewLifecycle.frame()
                 }
-            },
-            onCursorAdvanced = { cursor ->
-                withContext(Dispatchers.Main.immediate) {
-                    if (sessionId == id) {
-                        state = state.copy(
-                            realtime = state.realtime.copy(
-                                cursor = com.agentsanywhere.app.feature.sessiondetail.laterEventCursor(
-                                    state.realtime.cursor,
-                                    cursor,
-                                ),
-                            ),
-                        )
-                    }
+            }
+
+            override fun terminated(connection: Any, generation: Long) {
+                // Page-owned scope, NOT the potentially cancelled or blocked
+                // realtime/recovery child. Native close can clear preview now.
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (!previewLifecycle.matchesConnection(connection, generation)) return@launch
+                    previewLifecycle.terminated(connection)
+                    previewExpiryJob.getAndSet(null)?.cancel()
+                    publishSession(state.copy(realtime = state.realtime.copy(connected = false, recovering = false)))
                 }
-            },
-            onSnapshotRequired = { _ ->
-                if (sessionId == id && appVisible) {
-                    withContext(Dispatchers.Main.immediate) { loadInitialSnapshot() }
-                }
-            },
-            onRuntimeRefreshRequired = { connectionGeneration, refreshGeneration ->
-                if (sessionId == id && appVisible) {
-                    val requestState = withContext(Dispatchers.Main.immediate) { state }
-                    val refreshed = controller.refreshRuntimeLiveDomains(id, requestState)
+            }
+        }
+        try {
+            realtimeController.startWithPhysicalConnection(
+                scope = this,
+                sessionId = id,
+                cursor = { withContext(Dispatchers.Main.immediate) { state.realtime.cursor } },
+                onEvents = { events ->
                     withContext(Dispatchers.Main.immediate) {
-                        if (sessionId == id && appVisible &&
-                            realtimeController.isCurrentRuntimeRefresh(
-                                connectionGeneration,
-                                refreshGeneration,
-                            )
-                        ) {
-                            state = controller.mergeRuntimeLiveState(state, requestState, refreshed)
+                        if (!effectScope.isActive || !previewLifecycle.active()) throw CancellationException("Session page is no longer current.")
+                        val before = state
+                        val update = previewLifecycle.applyEvents(state, events, currentDevices, controller, SessionMonotonicClock.now())
+                            ?: throw IllegalStateException("Session physical connection closed.")
+                        publishSession(update.state)
+                        if (latestTimelineItemChanged(before.messages, state.messages) || before.notices != state.notices) {
+                            streamLatestRequest += 1
+                        }
+                        if (state.session != before.session) state.session?.let(currentOnSessionChanged)
+                    }
+                },
+                onCursorAdvanced = { cursor ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!effectScope.isActive || !previewLifecycle.active()) throw CancellationException("Session page is no longer current.")
+                        check(previewLifecycle.canReceive()) { "Session physical connection closed." }
+                        state = state.copy(realtime = state.realtime.copy(
+                            cursor = com.agentsanywhere.app.feature.sessiondetail.laterEventCursor(state.realtime.cursor, cursor),
+                        ))
+                    }
+                },
+                onSnapshotRequired = { _ ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (effectScope.isActive && previewLifecycle.active()) loadInitialSnapshot()
+                    }
+                },
+                onRuntimeRefreshRequired = { connectionGeneration, refreshGeneration ->
+                    val captured = withContext(Dispatchers.Main.immediate) {
+                        if (!effectScope.isActive) null else previewLifecycle.captureRequest()?.let { it to state }
+                    }
+                    if (captured != null) {
+                        val (request, requestState) = captured
+                        val refreshed = controller.refreshRuntimeLiveDomains(id, requestState)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (effectScope.isActive && previewLifecycle.accepts(request) &&
+                                realtimeController.isCurrentRuntimeRefresh(connectionGeneration, refreshGeneration)
+                            ) publishSession(controller.mergeRuntimeLiveState(state, requestState, refreshed))
                         }
                     }
-                }
-            },
-            onConnectionChanged = { connected, recovering, attempt, error ->
-                scope.launch {
-                    if (sessionId != id) return@launch
-                    state = state.copy(
-                        realtime = state.realtime.copy(
+                },
+                onConnectionChanged = { connection, generation, connected, recovering, attempt, error ->
+                    scope.launch(Dispatchers.Main.immediate) {
+                        if (!effectScope.isActive || !previewLifecycle.matchesConnection(connection, generation, requireAlive = connected)) return@launch
+                        state = state.copy(realtime = state.realtime.copy(
                             connected = connected,
                             recovering = recovering,
                             reconnectAttempt = attempt,
                             lastErrorMessage = error,
-                        ),
-                    )
-                }
-            },
-        ).join()
+                        ))
+                    }
+                },
+                observer = observer,
+            ).join()
+        } finally {
+            effectConnection?.let { connection ->
+                previewLifecycle.terminated(connection)
+                previewFrame = previewLifecycle.frame()
+            }
+        }
     }
 
     val isPreparedSession = preparedSession != null
@@ -1628,16 +1719,17 @@ fun SessionDetailScreen(
                     ) {
                         when {
                             sessionId == null && !isPreparedSession -> EmptyDetailMessage(stringResource(R.string.session_open_from_list))
-                            state.timeline.isLoading && state.messages.isEmpty() -> {
+                            state.timeline.isLoading && state.messages.isEmpty() && previewFrame.view?.overlays.isNullOrEmpty() -> {
                                 SessionDetailLoadingState()
                             }
-                            state.timeline.errorMessage != null && state.messages.isEmpty() -> {
+                            state.timeline.errorMessage != null && state.messages.isEmpty() && previewFrame.view?.overlays.isNullOrEmpty() -> {
                                 EmptyDetailMessage(state.timeline.errorMessage.orEmpty())
                             }
-                            state.messages.isEmpty() && openInteractions.isEmpty() && !hasOpenNotifications ->
+                            state.messages.isEmpty() && openInteractions.isEmpty() && !hasOpenNotifications && previewFrame.view?.overlays.isNullOrEmpty() ->
                                 SessionWelcomeMessage()
                             else -> MessageList(
                                 messages = state.messages,
+                                previewView = previewFrame.view,
                                 darkMode = darkMode,
                                 sessionId = sessionId.orEmpty(),
                                 workspaceRoot = state.session?.cwd,

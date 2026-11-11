@@ -1,4 +1,4 @@
-"""Internal, bounded event-driven read wiring; not the live incremental adapter."""
+"""Bounded read-only REST/SSE synchronization and provisional live publication."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from connector.runtimes.opencode.discovery import probe_service
 from connector.runtimes.opencode.errors import OpenCodeHTTPError
 from connector.runtimes.opencode.identity import SourceIdentityError
 from connector.runtimes.opencode.inventory_sync import InventoryReconciler
+from connector.runtimes.opencode.live_stream import LiveStream
 from connector.runtimes.opencode.live_subscription import LiveEventSubscriber
 from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
 from connector.runtimes.opencode.sessions import parse_native_session
@@ -36,8 +37,8 @@ class ReadOnlySync:
 
     Callbacks only coalesce bounded work and wake. No per-event task or full
     history read for unopened inventory sessions. Verified ephemeral fragments
-    preserve durable REST proofs; content still converges at durable boundaries,
-    not through live incremental publication.
+    preserve durable REST proofs. Witnessed live prefixes use existing slots
+    and a separate provisional marker; canonical content comes only from REST.
     The runtime owns and eventually closes the borrowed native client.
     """
 
@@ -51,6 +52,8 @@ class ReadOnlySync:
         self._target = identity._verified_target
         self._window = LiveEventWindow()
         self._publication_lock = asyncio.Lock()
+        self._live = LiveStream()
+        self._live_at = 0.0
         self._index = TimelineIndex(
             host.runtime_kv,
             identity,
@@ -67,6 +70,7 @@ class ReadOnlySync:
             runtime_id=runtime_id,
             history_lock=asyncio.Lock(),
             publication_lock=self._publication_lock,
+            on_message=self._live.observed,
         )
         self._inventory = InventoryReconciler(
             client=client,
@@ -123,6 +127,8 @@ class ReadOnlySync:
         self._retry_at = 0.0
         self._failures = 0
         self._retry_min, self._retry_max = 1.0, 30.0
+        self._compensation_interval = 30.0
+        self._compensation_at = self._loop.time() + self._compensation_interval
         self._check()
 
     def _host_scope(self):
@@ -210,11 +216,13 @@ class ReadOnlySync:
             return
         if kind == "ephemeral" and self._epoch == self._window.epoch:
             # The subscriber uses only actual, bounded window admissions. These
-            # four native types do not project durable REST changes. This stage
-            # deliberately drops live-only bytes: no reducer/publication yet,
-            # no new demands, native reads, timer, wake or per-event task.
-            while self._window.pop() is not None:
-                pass
+            # Four native types do not project durable REST changes. Only
+            # already-watched sessions feed bounded provisional prefixes;
+            # deltas create no new demands, native reads or per-event tasks.
+            while (admitted := self._window.pop()) is not None:
+                if admitted.session_id in self._watched:
+                    self._live.consume(admitted.decode())
+            self._wake.set()
             return
         self._version += 1
         self._dirty_inventory()
@@ -223,6 +231,7 @@ class ReadOnlySync:
         if kind in {"connected", "closed"}:
             self._handshake = kind == "connected"
         if kind in {"connected", "closed"} or epoch_changed:
+            self._live.reset()
             self._reset_version += 1
             self._reset_needed = True
             self._queue_all()
@@ -234,10 +243,13 @@ class ReadOnlySync:
                 self._state_pending[native_id] = self._version
             if native_id in self._watched:
                 self._full_pending[native_id] = self._version
-        # This stage is invalidation-only, not an incremental reducer. append()
-        # already fenced capabilities; do not retain unused event payloads.
-        while self._window.pop() is not None:
-            pass
+        # append() already fenced durable changes. Witnessed starts/ends also
+        # update the bounded live lifecycle, then release admitted payloads.
+        while (admitted := self._window.pop()) is not None:
+            if admitted.session_id in self._watched:
+                self._live.consume(admitted.decode())
+            elif admitted.session_id is None:
+                self._live.reset()
         self._wake.set()
 
     def resolve(self, session_id, native_id):
@@ -260,6 +272,7 @@ class ReadOnlySync:
         if native_id is None:
             self._version += 1
             self._window.require_runtime_reconcile()
+            self._live.reset()
             self._epoch = self._window.epoch
             self._inventory.invalidate()
             self._reset_version += 1
@@ -272,6 +285,7 @@ class ReadOnlySync:
             self._watched.move_to_end(native_id)
             if len(self._watched) > 32:
                 old, _ = self._watched.popitem(last=False)
+                self._live.reset(old)
                 self._full_pending.pop(old, None)
             # Polling misses coalesce the same demand, not a new dirty version.
             self._full_pending.setdefault(native_id, self._version)
@@ -462,6 +476,20 @@ class ReadOnlySync:
         result = await self._inventory.reconcile()
         return result, version
 
+    def _compensate(self):
+        """Bounded missed-event recovery, without reconnecting/cancelling work.
+
+        Unopened sessions read metadata/state only. Only the existing watched
+        LRU may reread history. Coalesce with pending/in-flight demands instead
+        of making slow reads perpetually stale on every timer tick.
+        """
+        self._compensation_at = self._loop.time() + self._compensation_interval
+        self._dirty_inventory()
+        for native in self._revisions:
+            self._state_pending.setdefault(native, self._version)
+        for native in self._watched:
+            self._full_pending.setdefault(native, self._version)
+
     async def _reset(self, *, terminal=False):
         version = self._reset_version
         self._originals[7].invalidate()
@@ -517,7 +545,7 @@ class ReadOnlySync:
                 task = (
                     self._pool.submit(candidate)
                     if kind == "full"
-                    else self._pool.submit_state(candidate)
+                    else self._pool.submit_state(candidate, force=True)
                 )
                 if task is None:
                     self._pool.state_snapshot(candidate)
@@ -546,9 +574,14 @@ class ReadOnlySync:
                     # A newer reset may have arrived while old work drained.
                     continue
                 if self._handshake and self._window.connected:
+                    if self._loop.time() >= self._compensation_at:
+                        self._compensate()
                     remaining = self._retry_at - self._loop.time()
                     if remaining <= 0:
                         self._schedule()
+                        if self._loop.time() >= self._live_at:
+                            self._live_at = self._loop.time() + 0.1
+                            await self._live.flush(self)
             except (SourceIdentityError, OpenCodeCalibrationChanged):
                 self._quarantine()
                 continue
@@ -559,10 +592,23 @@ class ReadOnlySync:
             pending = (
                 self._inventory_needed or self._full_pending or self._state_pending
             )
-            if pending and self._handshake and self._window.connected:
+            if self._handshake and self._window.connected:
                 # One owned coroutine/timer. Failed admission retries without
                 # external wake; event storms cannot bypass the cooldown.
-                timeout = max(self._retry_min, self._retry_at - self._loop.time())
+                timeout = max(0.001, self._compensation_at - self._loop.time())
+                if self._live.ready(self):
+                    timeout = min(
+                        timeout,
+                        max(
+                            0.001,
+                            max(self._live_at, self._retry_at) - self._loop.time(),
+                        ),
+                    )
+                if pending:
+                    timeout = min(
+                        timeout,
+                        max(self._retry_min, self._retry_at - self._loop.time()),
+                    )
                 try:
                     async with asyncio.timeout(timeout):
                         await self._wake.wait()
@@ -594,3 +640,4 @@ class ReadOnlySync:
         self._full_pending.clear()
         self._state_pending.clear()
         self._watched.clear()
+        self._live.reset()

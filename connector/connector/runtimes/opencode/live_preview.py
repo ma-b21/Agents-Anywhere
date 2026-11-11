@@ -1,7 +1,7 @@
 """Pure canonical-only provisional marker codec; NOT a publisher or freshness proof.
 
-Markers are durable content if ever published. No caller currently publishes
-them; all clients' live-only activation/expiry gates must land before wiring.
+Markers use durable timeline content when published by the read-only runtime.
+Clients activate them only through their separate live-only/expiry gates.
 This module owns no cache, timer, subscription, ledger, source or ACK authority.
 """
 

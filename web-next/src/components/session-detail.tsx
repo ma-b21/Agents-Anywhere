@@ -48,7 +48,7 @@ import {
 import { timelineRunCounts } from "@/components/session/timeline-summary"
 import { needsOlderTimelinePage } from "@/components/session/timeline-autofill"
 import { createTimelineScrollFollow } from "@/components/session/timeline-scroll-follow"
-import { createSessionEventBuffer } from "@/components/session/session-event-buffer"
+import { createSessionEventBuffer, sessionEventBufferHasRoom } from "@/components/session/session-event-buffer"
 import { useSessionRemoteState } from "@/components/session/use-session-remote-state"
 import {
   OpenCodePreviewOwner,
@@ -936,6 +936,7 @@ export function SessionDetail({
     let snapshotReady = false
     let socketSubscribed = false
     let bufferedEvents: ReceivedSessionEvent[] = []
+    const bufferedEventSizes = new WeakMap<ReceivedSessionEvent, number>()
     let processedEventIds = new Set<string>()
     const withPreview = (next: SessionRemoteState, view: OpenCodePreviewView | null): SessionRemoteState =>
       next.openCodePreview === view ? next : { ...next, openCodePreview: view }
@@ -1227,14 +1228,24 @@ export function SessionDetail({
         const connection = new WebSocket(dashboardApi.sessionWebSocketUrl(sessionId, ticket.ticket))
         socket = connection
         ownerAttempt.owner = new OpenCodePreviewOwner(sessionId, connection)
+        let overflowed = false
         if (!foreground) ownerAttempt.owner.close()
         connection.onopen = () => {
           if (cancelled || socket !== connection) return
           streamConnectedRef.current = true
         }
         connection.onmessage = (message) => {
-          if (cancelled || socket !== connection || typeof message.data !== "string") return
+          if (cancelled || overflowed || socket !== connection || typeof message.data !== "string") return
           const receivedAt = performance.now()
+          if (message.data.length > 1024 * 1024) {
+            overflowed = true // Fence receipt immediately, before the close handshake.
+            ownerAttempt.owner?.close()
+            cancelExpiry()
+            bufferedEvents = []
+            connection.close(1009, "Session event exceeds buffer limit")
+            setState(current => current ? withPreview(current, null) : current)
+            return
+          }
           const event = parseProtocolEvent(message.data)
           if (!event || event.sessionId !== sessionId) return
           if (event.type === "session.subscribed") {
@@ -1253,6 +1264,17 @@ export function SessionDetail({
             ...event, receipt: Object.freeze({ kind: "live", connection, receivedAt }),
           }
           if (!snapshotReady || recoveryPromise || recoveryStarting) {
+            const size = message.data.length * 2
+            if (!sessionEventBufferHasRoom(bufferedEvents.map(value => bufferedEventSizes.get(value) ?? (2 * 1024 * 1024)), size)) {
+              overflowed = true
+              ownerAttempt.owner?.close()
+              cancelExpiry()
+              bufferedEvents = []
+              connection.close(1009, "Session recovery buffer limit")
+              setState(current => current ? withPreview(current, null) : current)
+              return
+            }
+            bufferedEventSizes.set(received, size)
             bufferedEvents.push(received)
             return
           }
