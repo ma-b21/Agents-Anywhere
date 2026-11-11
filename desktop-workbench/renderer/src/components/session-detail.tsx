@@ -49,6 +49,7 @@ import { timelineRunCounts } from "@/components/session/timeline-summary"
 import { needsOlderTimelinePage } from "@/components/session/timeline-autofill"
 import { createTimelineScrollFollow } from "@/components/session/timeline-scroll-follow"
 import { createSessionEventBuffer } from "@/components/session/session-event-buffer"
+import { useSessionRemoteState } from "@/components/session/use-session-remote-state"
 import { CAPABILITY, capabilityIsUsable } from "@/components/session/capabilities"
 import { SessionComposer, type AttachedFile } from "@/components/session/session-composer"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
@@ -356,7 +357,7 @@ export function SessionDetail({
     replaceHome,
   } = useWorkspace()
   const initialOptimisticState = getOptimisticSessionState(sessionId)
-  const [state, setState] = React.useState<SessionRemoteState | null>(() =>
+  const [state, setState] = useSessionRemoteState<SessionRemoteState | null>(sessionId, () =>
     initialOptimisticState ? remoteStateFromOptimisticState(initialOptimisticState) : null,
   )
   const [loading, setLoading] = React.useState(() => !initialOptimisticState)
@@ -1412,7 +1413,7 @@ export function SessionDetail({
         notices: current.notices.filter((notice) => notice.noticeId !== noticeId),
       }
     })
-  }, [])
+  }, [setState])
 
   const handleRespondInteraction = async (
     noticeId: string,
@@ -1603,7 +1604,7 @@ export function SessionDetail({
       scheduleCheck()
     }
     timelineFollowRef.current?.resume("smooth")
-  }, [distanceFromBottom, state?.items.length, updateScrollBottomState])
+  }, [distanceFromBottom, setState, state?.items.length, updateScrollBottomState])
 
   const interactions = React.useMemo(
     () => openInteractions(state?.notices ?? [], session?.id ?? sessionId),

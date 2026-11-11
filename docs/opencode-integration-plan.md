@@ -1099,9 +1099,13 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立Android审阅APPROVE，单独编译正式32项和3个review-only探针共35项通过（与主测重叠，不累加）：3000随机UTF-16对严格Java编码器差分、3000安全整数不同JSON数值表征、不可变快照/别名验证。文档读者审APPROVE，另补TS/Kotlin混合trace差分后最终提交。
 - 补充差分最终APPROVE：固定seed 0x72e10ab的10,382步（10,000随机+382确定性），逐步比较TS/Kotlin snapshot/nextExpiry/stats完全一致。另22个原始JSON数字lexeme中，9种合法safe整数及10种无效/越界/极端指数行为一致；3种非canonical小数被JS解析舍入成整数，而本地json-20240303.jar的BigDecimal保留原值并保守拒绝，不为对齐而放宽整数合同。这是JVM测试库的解析语义记录，不声称Android平台org.json必然保留BigDecimal。差分初跑的Java默认字符编码在临时harness修为UTF-8，与正式实现无关。代码/文档最终无阻断，仅本阶段正式文件本地提交，不push。
 
-### 13.52 P2c-3 Windows实际接线前的原子状态owner（下一阶段计划）
+### 13.52 P2c-3 Windows实际接线前的原子状态owner（实现/测试中）
 
 - 必要性：现SessionDetail的React.useState updater可被StrictMode/并发渲染重放，不能在其中直接推进mutable preview gate，否则canonical状态未提交而seen/clock已推进。先仅将SessionRemoteState迁移到组件局部、同步提交的serial store，通过useSyncExternalStore提供React快照；保留现setState的值/函数签名，其余UI状态、网络API、merge和交互语义不变，不做全应用状态重构。
 - 文件：Windows session/session-remote-store.ts（同步事务、稳定getSnapshot、独立订阅cleanup、无计时器/I/O/历史缓存）、session/use-session-remote-state.ts（组件局部hook）、session-detail.tsx（替换远端状态hook）。一次业务updater在store执行一次，计算失败不提交、不通知，拒绝updater递归写；React初始化工厂仍可双跑，因此只创建无副作用内存对象。快照遵循现有不可变合并约定，不深拷贝整段历史。
+- 独立预审补充：getSnapshot只返回已缓存引用，不能调用gate/clock等可变读取。通知阶段的listener写入仍同步串行提交，但合并通知并最多64轮，防止无限递归；各listener异常不阻止其它订阅者，已提交结果不回滚，通知完后聚合抛出。后继gate接线先计算/验证纯canonical合并，再推进gate并共同发布；若gate推进后的发布失败必须fail-close并恢复，不能把store对纯updater的回滚当成可回滚外部gate。overlay-only过期亦须新快照，旧WS cleanup不可关闭新gate。该接线事务尚未实现，不属于本阶段交付。
+- 调度变化明确保留：setter调用时同步计算/提交，不能承诺useState原有的延后计算或非阻塞transition；只保留业务merge/API/结果合同。hook按sessionKey持有独立store，同key的setter/getSnapshot保持稳定，换会话新建owner，旧回调只能改旧store；StrictMode重新订阅不永久关闭store。回滚只保护store引用，不回滚callback外部对象/ref/gate修改。
 - 测试：纯store的顺序写入/原子可见性/异常与递归拒绝/订阅释放；真实React StrictMode、重复render与transition验证业务updater只执行一次、不会丢失连续写入、SSR稳定快照和卸载后无订阅通知；源码接线检查确认实际SessionDetail使用该hook。随后专项/renderer回归/tsc、子代理审阅与文档同步、独立本地commit。已知CRLF基线独立记录，不顺便修无关文件。
 - 此阶段只是实际会话canonical owner的准备，不调用gate、不渲染preview、不增加WS/expiry timer。后继Windows原子gate+canonical接线还要处理：物理WS对象及收到时timestamp随buffer保留、冷REST/recovery只记忆、marker在canonical copy/export/cache中的剥离、单owned timer和visibility/disconnect立即清理；这些需另有测试，不能用本阶段替代。三端全部验收前marker仍禁发，OpenCode默认未启用。
+- 独立审阅在提交前发现并关闭两处新引入风险：removeNoticeFromState原空依赖会捕获初会话setter，scrollToBottom在同长度A→B时亦可能捕获旧setter。均补setState依赖，永久新增AST抽取实际生产callback的真实React StrictMode测试，验证B审批卡立即移除、同长度切换后裁剪B以及迟到A callback隔离；不是手抄模拟实现。
+- 最终主/独立专项均23 passed（14项store+7项hook/源码+2项实际callback），完整renderer tsc通过。主全量453项：452 passed/1 failed（4.061s，无skip），唯一仍为既有task-composer-preferences CRLF源码标记故障；排除该模块后447 passed/4.627s，无skip，不宣称全量全绿。独立额外StrictMode+真实Suspense探针验证A→B transition中B挂起、A更新只执行一次，恢复后B独立初始化且晚到A setter不影响B。代码最终APPROVE；实际调用点专项独立2/2通过并APPROVE，计划读者审APPROVE。仅本阶段文件本地提交，不push/部署。

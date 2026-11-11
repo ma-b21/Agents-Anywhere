@@ -1568,6 +1568,29 @@ while the JVM test JSON library preserves a BigDecimal and conservatively
 rejects them. This is not a guarantee about Android platform JSON parsing and
 does not authorize relaxing the integer schema.
 
+### Windows canonical state owner prerequisite (not preview wiring)
+
+Windows `SessionDetail` now uses a component-local `session-remote-store.ts`
+through `useSessionRemoteState`. Only its remote/canonical state moved; other
+UI state, business merging and APIs are unchanged. Unlike React useState,
+business updaters synchronously execute once outside rendering, and external
+store writes are not promised to be nonblocking transitions. getSnapshot only
+returns the cached reference, with no gate/clock reads. Callers must keep values
+immutable. Calculation failure preserves the stored reference, not arbitrary
+external callback side effects. Listener writes commit synchronously with bounded
+nonrecursive notification (64 rounds); notification faults are aggregated only
+after other subscribers run and cannot roll back a committed value.
+
+The hook changes owner on sessionKey, preserving same-key method identity;
+old setters cannot mutate a successor. Approval-removal and scroll-pruning
+callbacks depend on the current setter to avoid retaining the initial owner.
+StrictMode resubscription does not permanently close the store. This establishes
+a canonical state commit point only: no preview gate, physical-WS owner, receive
+timestamp propagation, marker sanitation, expiry timer or rendered overlay is
+wired. Future gate integration must finish fallible canonical calculation before
+advancing mutable gate state, fail-close/recover after a partial failure, and
+publish a new cached snapshot even for overlay-only expiry/retirement.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete
