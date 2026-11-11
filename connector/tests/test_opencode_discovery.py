@@ -298,14 +298,36 @@ def test_missing_directory_oversize_and_unreadable_files_have_distinct_safe_erro
 
 
 @pytest.mark.parametrize(
-    "version",
-    ["2.2.5", "v2.2.5", " 2.2.5", "2.2.5 ", "2.2.5+build", "2.2.5-rc.1", "2.2.6"],
+    "version,compatible",
+    [
+        ("2.2.5", True),
+        ("2.2.6", True),
+        ("2.3.0", True),
+        ("2.99.123", True),
+        ("v2.2.5", True),
+        ("v2.2.6+desktop.1", True),
+        ("2.2.5+build", True),
+        ("2.2.4", False),
+        ("2.1.99", False),
+        ("1.99.99", False),
+        ("3.0.0", False),
+        (" 2.2.5", False),
+        ("2.2.5 ", False),
+        ("2.2.5-rc.1", False),
+        ("2.02.6", False),
+        ("2.2", False),
+        ("2.2.6+", False),
+        ("2.2.6+build..1", False),
+    ],
 )
-def test_version_gate_is_exact_and_does_not_normalize(version):
+def test_newer_stable_2x_versions_are_admitted_without_an_exact_patch_pin(
+    version, compatible
+):
     result = classify_service_info(
         {"version": version, "pid": 4242, "urls": ["http://remote.invalid"]}
     )
-    assert result.compatible is (version == "2.2.5")
+    assert result.compatible is compatible
+    assert result.version == version
     assert result.reason == (
         None if result.compatible else "opencode_unsupported_version"
     )
@@ -339,6 +361,14 @@ def test_health_checks_pid_and_declared_version_without_treating_registration_id
     for info in ({"version": "2.2.5", "pid": 4243}, {"version": "2.2.6", "pid": 4242}):
         with pytest.raises(OpenCodeDiscoveryError, match="opencode_stale_registration"):
             classify_service_info(info, registration=registration)
+
+
+def test_registration_accepts_compatible_upgrade_when_health_matches(tmp_path):
+    registration = read_registration(_registration(tmp_path, version="2.2.6"))
+    result = classify_service_info(
+        {"version": "2.2.6", "pid": 4242}, registration=registration
+    )
+    assert result.compatible and result.version == "2.2.6"
 
 
 def test_health_probe_uses_real_read_client_and_does_not_follow_advertised_urls(

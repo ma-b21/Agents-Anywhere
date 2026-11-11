@@ -15,9 +15,9 @@ from connector.runtime_protocol.errors import (
     RuntimeUnavailableError,
 )
 from connector.runtimes.opencode.endpoint import OpenCodeEndpoint
+from connector.runtimes.opencode.version import version_is_compatible
 
 REGISTRATION_MAX_BYTES = 64 * 1024
-SUPPORTED_VERSION = "2.2.5"
 
 
 class OpenCodeDiscoveryError(RuntimeUnavailableError):
@@ -229,7 +229,7 @@ def classify_service_info(
         or (registration.version is not None and registration.version != version)
     ):
         raise OpenCodeDiscoveryError("opencode_stale_registration")
-    compatible = version == SUPPORTED_VERSION
+    compatible = version_is_compatible(version)
     return ServiceProbe(
         version, pid, compatible, None if compatible else "opencode_unsupported_version"
     )

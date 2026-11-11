@@ -1,6 +1,10 @@
 # OpenCode read projections
 
-The adapter targets the pinned 2.2.5 schema. Pure projections perform no I/O;
+The adapter uses 2.2.5 as its pinned schema/fixture baseline, not an exact runtime
+version lock. Stable releases >=2.2.5 and <3.0.0 are admitted (optional v prefix
+and SemVer build metadata); authentication, response validation and source identity
+checks still apply. Admission does not assert every future 2.x release was tested.
+Pure projections perform no I/O;
 the scoped read-only runtime wires REST/SSE, bounded recovery, strict receipt
 publication and provisional previews. OpenCode is registered after the three
 existing Providers without starting/attaching an instance. No write capabilities
@@ -1251,7 +1255,7 @@ restart until a subsequent scan completes, preventing unbounded local starvation
 Inventory capacity/authentication/source failure therefore also keeps full work
 pending, not a license to bypass directory readiness.
 
-Native reconnection checks the original endpoint/PID/2.2.5 version and up to eight
+Native reconnection checks the original endpoint/PID/raw attached version and up to eight
 accepted creation anchors. Imported sources need at least one surviving match
 and no conflict. Transient errors retry, never certify an empty source. Process,
 version or anchor conflicts and historical empty-anchor ambiguity quarantine the

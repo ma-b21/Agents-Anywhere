@@ -13,6 +13,10 @@ from connector.runtime_protocol import (
 )
 from connector.runtimes.opencode.discovery import registration_path
 from connector.runtimes.opencode.endpoint import normalize_endpoint
+from connector.runtimes.opencode.version import (
+    BASELINE_VERSION,
+    SUPPORTED_VERSION_RANGE,
+)
 
 CONFIG_REVISION = 1
 
@@ -86,7 +90,11 @@ def config_schema() -> RuntimeConfigSchema:
             ]
         },
         defaults={"connectionMode": "discovery", "sourceDecision": "none"},
-        metadata={"attachOnly": True, "supportedVersion": "2.2.5"},
+        metadata={
+            "attachOnly": True,
+            "supportedVersion": SUPPORTED_VERSION_RANGE,
+            "protocolBaseline": BASELINE_VERSION,
+        },
     )
 
 
@@ -161,7 +169,8 @@ def normalize_config(
             "attachOnly": True,
             "readOnly": True,
             "synchronizationReady": True,
-            "supportedVersion": "2.2.5",
+            "supportedVersion": SUPPORTED_VERSION_RANGE,
+            "protocolBaseline": BASELINE_VERSION,
         },
     )
 

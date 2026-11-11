@@ -55,6 +55,7 @@ class OpenCodeRuntime(AgentRuntime):
         self._sync: ReadOnlySync | None = None
         self._close_task: asyncio.Task[None] | None = None
         self._verified: VerifiedSource | None = None
+        self._service_version: str | None = None
         self._identity_store = SourceIdentityStore(
             host.runtime_kv, owner=f"{host.connector_id}/{config.runtime_id}"
         )
@@ -76,7 +77,7 @@ class OpenCodeRuntime(AgentRuntime):
     def identity(self) -> RuntimeIdentity:
         return RuntimeIdentity(
             runtime="opencode",
-            runtime_version="2.2.5",
+            runtime_version=self._service_version,
             display_name="OpenCode",
             runtime_id=self._config.runtime_id,
         )
@@ -92,7 +93,8 @@ class OpenCodeRuntime(AgentRuntime):
             metadata={
                 "readOnly": True,
                 "synchronizationReady": self._sync is not None
-                and not self._sync._terminal and not self._sync._closed,
+                and not self._sync._terminal
+                and not self._sync._closed,
             },
         )
 
@@ -157,9 +159,11 @@ class OpenCodeRuntime(AgentRuntime):
                         runtime_id=self._config.runtime_id,
                     )
                     self._sync.start()
+                self._service_version = probe.version
             except BaseException:
                 self._identity_store.fence()
                 self._verified = None
+                self._service_version = None
                 # Preserve the admission/probe failure. A second cancellation
                 # still propagates, but cannot cancel/disown the owned cleanup.
                 with suppress(Exception):
@@ -195,6 +199,7 @@ class OpenCodeRuntime(AgentRuntime):
         self._lifecycle_epoch += 1
         self._identity_store.fence()
         self._verified = None
+        self._service_version = None
         async with self._lifecycle_lock:
             self._identity_store.fence()
             self._verified = None

@@ -21,6 +21,10 @@ from connector.runtimes.opencode.provider_config import (
     logical_source,
     normalize_config,
 )
+from connector.runtimes.opencode.version import (
+    BASELINE_VERSION,
+    SUPPORTED_VERSION_RANGE,
+)
 
 ClientFactory = Callable[[OpenCodeEndpoint], OpenCodeClient]
 
@@ -28,7 +32,7 @@ ClientFactory = Callable[[OpenCodeEndpoint], OpenCodeClient]
 class OpenCodeProvider(RuntimeProvider):
     runtime_type = "opencode"
     display_name = "OpenCode"
-    description = "Attach to a local OpenCode 2.2.5 service"
+    description = "Attach to a compatible local OpenCode 2.x service"
     implementation_type = "local-service"
 
     def __init__(
@@ -52,7 +56,8 @@ class OpenCodeProvider(RuntimeProvider):
             max_instances=1,
             metadata={
                 "attachOnly": True,
-                "supportedVersion": "2.2.5",
+                "supportedVersion": SUPPORTED_VERSION_RANGE,
+                "protocolBaseline": BASELINE_VERSION,
                 "synchronizationReady": True,
                 "readOnly": True,
             },

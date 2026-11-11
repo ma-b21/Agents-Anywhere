@@ -2,9 +2,11 @@
   "version": "2.2.5",
   "evidence": "source-only",
   "aaVersionGate": {
-    "acceptedInfoVersions": ["2.2.5"],
-    "normalization": "none; exact string match only",
-    "otherVersions": "diagnostics only; no source ingest or business writes"
+    "protocolBaseline": "2.2.5",
+    "acceptedInfoVersionRange": ">=2.2.5 <3.0.0 stable releases",
+    "normalization": "optional v prefix and SemVer build metadata admitted; raw string preserved for diagnostics and connection identity; no whitespace or prereleases",
+    "otherVersions": "diagnostics only; no source ingest or business writes",
+    "validation": "release admission is not proof of compatibility; authentication, response shape, registration and source continuity checks remain mandatory; write capabilities stay gated by implementation and native acceptance"
   },
   "registration": {
     "defaultRelativeFile": ".local/state/opencode/service.json",

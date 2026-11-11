@@ -51,7 +51,12 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         descriptor = await provider.discover()
         assert descriptor.available and not descriptor.recommended
         assert descriptor.instance_policy == "single" and descriptor.max_instances == 1
-        assert descriptor.metadata["synchronizationReady"] and descriptor.metadata["readOnly"]
+        assert (
+            descriptor.metadata["synchronizationReady"]
+            and descriptor.metadata["readOnly"]
+        )
+        assert descriptor.metadata["supportedVersion"] == ">=2.2.5 <3.0.0"
+        assert descriptor.metadata["protocolBaseline"] == "2.2.5"
         config = await provider.validate_config(
             {**ENDPOINT, "passwordEnv": "MISSING_SECRET"}
         )
@@ -60,9 +65,7 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         assert config.values["sourceId"] == "default"
         assert config.values["sourceDecision"] == "none"
         assert "password" not in config.values
-        assert (
-            config.metadata["readOnly"] and config.metadata["synchronizationReady"]
-        )
+        assert config.metadata["readOnly"] and config.metadata["synchronizationReady"]
         discovery = await provider.validate_config(
             {"registrationFile": str(tmp_path / "not-running.json")}
         )
@@ -221,7 +224,65 @@ def test_attach_confirmation_start_stop_is_idempotent_and_publishes_nothing(tmp_
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("version", ["2.2.4", "v2.2.5", "2.2.5+build"])
+@pytest.mark.parametrize("version", ["2.2.5", "2.2.6", "2.3.0", "v2.2.6+desktop.1"])
+def test_compatible_attach_reports_actual_version_and_clears_it_on_stop(
+    tmp_path, version
+):
+    async def run():
+        def handler(request):
+            assert request.url.path == "/api/info"
+            return httpx.Response(200, json={"version": version, "pid": 123})
+
+        runtime, _, _ = await confirm_runtime(tmp_path, handler)
+        assert runtime.identity.runtime_version is None
+        await runtime.start()
+        assert runtime.identity.runtime_version == version
+        await runtime.stop()
+        assert runtime.identity.runtime_version is None
+
+    asyncio.run(run())
+
+
+def test_compatible_upgrade_reattach_preserves_anchored_session_identity(tmp_path):
+    async def run():
+        info = fixture("session.failed")["response"]["json"]["data"]
+        version, pid = "2.2.5", 123
+
+        def handler(request):
+            assert request.method == "GET"
+            if request.url.path == "/api/info":
+                return httpx.Response(200, json={"version": version, "pid": pid})
+            assert request.url.path == f"/api/session/{info['id']}"
+            return httpx.Response(200, json={"data": info})
+
+        runtime, host, clients = await confirm_runtime(tmp_path, handler)
+        await runtime.start()
+        source = runtime._verified
+        session_id = runtime._identity_store.session_id(source, info["id"])
+        await runtime._identity_store.record_anchor_after_ack(
+            source, info["id"], info["time"]["created"]
+        )
+        await runtime._identity_store.record_inventory_acked(source)
+        await runtime.stop()
+
+        version, pid = "2.2.6", 456
+        resumed, _, _ = await make_runtime(
+            tmp_path, handler, host=host, clients=clients
+        )
+        await resumed.start()
+        assert resumed.identity.runtime_version == "2.2.6"
+        assert resumed._verified.generation == source.generation
+        assert (
+            resumed._identity_store.session_id(resumed._verified, info["id"])
+            == session_id
+        )
+        host.publish_runtime_notifications.assert_not_awaited()
+        await resumed.stop()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("version", ["2.2.4", "1.99.99", "3.0.0", "2.2.6-rc.1"])
 def test_unsupported_version_closes_only_its_client_before_source_confirmation(
     tmp_path, version
 ):
@@ -232,6 +293,7 @@ def test_unsupported_version_closes_only_its_client_before_source_confirmation(
         runtime, host, clients = await make_runtime(tmp_path, handler)
         with pytest.raises(OpenCodeDiscoveryError, match="unsupported_version"):
             await runtime.start()
+        assert runtime.identity.runtime_version is None
         assert clients[-1]._closed and runtime._client is None
         assert not host.kv.path.exists()
         host.publish_runtime_notifications.assert_not_awaited()

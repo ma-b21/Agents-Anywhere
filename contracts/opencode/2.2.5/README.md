@@ -13,13 +13,13 @@
 
 ## 已核对的接线事实
 
-首版版本门禁只接受`/api/info.version`精确字符串`2.2.5`，不做trim、去`v`或semver后缀归一化。缺失、`v2.2.5`、预发布、构建后缀及其他版本都只提供诊断，不执行来源导入/投影或业务写；扩展接受集合必须另有探针证据。
+协议资料和fixture继续固定在2.2.5，便于复现，不代表运行时精确锁版本。2026-11-11用户确认的版本策略为：接受`>=2.2.5 <3.0.0`稳定版本，允许可选`v`前缀和SemVer构建后缀；不接受缺失、空白、预发布或其他major。保留服务返回的原始版本用于诊断、注册记录和连接世代校验。2.2.6及后续2.x无需逐patch改白名单，但仍须通过认证、响应结构与来源连续性检查；被接受不等于所有未来版本已实测，更不自动开启尚未实现/验收的写能力。注册声明与健康响应不一致仍拒绝；运行中换PID/版本需重新attach校准，不能拿兼容版本覆盖旧连接的身份。
 
 | 项目 | 2.2.5事实 | AA后续实现约束 |
 | --- | --- | --- |
 | 服务发现 | service-probe.ts的fallback为XDG_STATE_HOME/opencode/service.json；未设置则用户目录/.local/state/opencode/service.json，Promise发现实现Windows也走此规则 | 按注册文件契约读取，不猜4096或Windows AppData路径；真实Windows安装仍需探针 |
 | 认证/健康 | 注册password存在时，官方注册探测用Basic用户名opencode；/api/info返回version/pid，需与注册记录匹配 | 注册认证和手动Endpoint的可选自定义Basic认证分开；不把info的urls用于自动出网 |
-| 生命周期 | discover只读；ensure会启动/替换，stop会发进程信号 | AA只attach，不调用ensure/stop，不删用户service.json |
+| 生命周期 | discover只读；ensure会启动/替换，stop会发进程信号 | 已实现部分仍只attach；已确认后续增加复用优先的受控CLI启动，不直接调用会替换外部服务的ensure/stop，不删用户service.json；详见计划5.2与13.64 |
 | 来源身份 | 注册id在server-process.ts中每次randomUUID；/api/info.paths仅有tmp，没有持久数据库UUID；数据库路径可受OPENCODE_DB影响 | 不把注册id/pid/端口/tmp当持久来源指纹，见下方来源连续性设计 |
 | 模型/Agent | /api/model与/api/agent均支持location[directory]的deepObject查询；/api/provider不是模型目录 | 项目上下文独立缓存；Model.Info.id与modelID可能不同，不混用；Agent按primary/all、hidden事实筛选 |
 | 分页 | session与message响应均为data+cursor{previous,next}，游标opaque | 不能按data.length或第一页判断全量；message带cursor时不再带order |
