@@ -38,7 +38,7 @@ import type {
 import { useTranslations } from "next-intl"
 import { InteractionCard, NotificationCard } from "@/components/session/session-approval-card"
 import { SessionSkeleton, SessionSkeletonInline } from "@/components/session/session-skeleton"
-import { TimelineEntry } from "@/components/session/session-timeline-entry"
+import { OpenCodePreviewProvider, OpenCodeTimelineEntry as TimelineEntry } from "@/components/session/opencode-preview-view"
 import { TurnActions, type TurnAction } from "@/components/session/turn-actions"
 import {
   JsonBlock,
@@ -1921,6 +1921,7 @@ export function SessionDetail({
             blockingInteractionList.length === 0 ? (
               <p className="py-12 text-center text-sm text-muted-foreground">{tSession("noActivity")}</p>
             ) : null}
+            <OpenCodePreviewProvider value={state?.openCodePreview ?? null}>
             {timelineGroups.map((group) => {
               const groupKey = timelineGroupKey(group)
               const turnAction = turnActionsByGroupKey.get(groupKey)
@@ -1964,6 +1965,7 @@ export function SessionDetail({
                 </React.Fragment>
               )
             })}
+            </OpenCodePreviewProvider>
             {detachedInteractions.map((notice) => (
               <InteractionCard
                 key={notice.noticeId}

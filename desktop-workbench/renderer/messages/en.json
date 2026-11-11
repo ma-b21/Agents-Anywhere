@@ -1049,6 +1049,7 @@
       "toolSummaryCreatedFiles": "Created {count} files",
       "toolSummaryItems": "{count} activities",
       "reconnectSummary": "Reconnecting: {attempts}",
+      "opencodeTemporaryPreview": "Temporary preview · unconfirmed",
       "timelineUnknownMessage": "Unknown message: {role}",
       "timelineUnknownItem": "Unknown timeline item: {type}",
       "toolSearched": "Searched {query}",

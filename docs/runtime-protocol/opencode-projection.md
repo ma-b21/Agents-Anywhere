@@ -1587,8 +1587,8 @@ old setters cannot mutate a successor. Approval-removal and scroll-pruning
 callbacks depend on the current setter to avoid retaining the initial owner.
 StrictMode resubscription does not permanently close the store. This prerequisite
 alone established only the canonical commit point. The later Windows marker,
-receipt and owner integration is described below; rendered overlay UI is still
-pending. Gate integration must finish fallible canonical calculation before
+receipt, owner and rendered overlay integration is described below. Gate
+integration must finish fallible canonical calculation before
 advancing mutable gate state, fail-close after a gate failure, and publish a new
 cached snapshot even for overlay-only expiry/retirement.
 
@@ -1631,8 +1631,9 @@ display. Lifecycle observations must preserve intermediate unmarked/changed-ID
 upserts before coalescing: otherwise A→unmarked→A and A→B→late-A can revive a
 retired preview. Windows now wires the actual owner/gate, local timestamp
 provenance, expiry timer and DOM visibility/blur/focus fences. Rendered temporary
-labels are not implemented yet; Web/Android actual integration, three-client
-and Server-share gates remain closed.
+labels are now implemented for Windows with separate offline component tests;
+real browser/native end-to-end acceptance, Web/Android actual integration,
+three-client and Server-share gates remain closed.
 
 These unknown-part and ordered-observation rules are additional requirements
 for the integrated owner, not the pure gate's default admission policy. The
@@ -1674,8 +1675,30 @@ tombstone. Postcommit listener failure does not replay versions or renew TTL.
 One owned timer publishes expiry-only snapshots; close/cleanup/background cancels
 it, and returning to foreground replaces only OpenCode sockets. Cached render/
 getSnapshot reads do not sweep clocks/gates. Local memory/review/export projections
-omit the overlay field. This is offline owner/effect validation, not rendered UI
-or real browser/native end-to-end validation.
+omit the overlay field. This owner/effect evidence is offline validation, not
+rendered UI or real browser/native end-to-end validation. Separate Windows
+component evidence follows below.
+
+### Windows rendered temporary preview (offline component validation)
+
+SessionDetail scopes a preview context to its timeline group map. Single rows
+and expanded reasoning/tool groups use OpenCodeTimelineEntry, which renders the
+ordinary TimelineEntry unchanged, then a sibling temporary preview section
+outside the canonical card/copy menu. Selection checks canonical item/session,
+runtime ID/type, source generation and assistant text/reasoning shape; hidden,
+partial, missing, mismatched and readOnly items do not display. Shared callers
+without the local provider also do not display. Existing groups are not forced
+open. Render reads cached values only, without gate/clock/timer calls.
+
+The translated Marker labels the surface as temporary and unconfirmed. Its
+bounded-height pre renders React plain text, not HTML/Markdown, links or actions.
+Item-copy/export data stays canonical; users can still deliberately select and
+copy visible temporary text, including via page-wide selection. This is not an
+assertion that the clipboard can never contain a preview. Tests execute the real
+component/context, React/Marker, selector and canonical dispatcher/sanitizer with
+heavy downstream Card/Menu primitives stubbed. Existing canonical-copy/export
+tests are separate evidence. No real app/browser/native E2E, model or marker
+publication is authorized or claimed by these component tests.
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/

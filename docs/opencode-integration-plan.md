@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。内部只读runtime生命周期/恢复接线已提交2c5bf64c；后续13.45失效分流、13.46候选累积器、13.47 existing-only事务、13.48预览codec均有各节提交与验证证据。13.49 Windows纯gate已提交a468e420，13.50 Web纯gate已提交2c40d2e5，13.51 Android纯gate及差分审阅已提交c125c507；13.52 Windows同步canonical owner已提交cd9c3c90，13.53实际canonical/复制/导出marker隔离已提交f1fd9687，13.54实际WS来源/接收时间及生命周期缓冲保真已提交d19f93e1。13.55 Windows实际owner/gate/原子提交/expiry及DOM前后台已完成离线测试与独立审阅，尚无UI预览展示；其余两端实际接线仍未完成。三端纯helper不等于实际预览交付，live runtime/marker发布仍未实现；durable/unknown变化仍保守失效，不能宣称OpenCode可用，默认Provider及synchronizationReady保持关闭。各单元证据见13.12–13.55。13.6环境事件已获授权恢复、独立复核通过，无需重启。未部署/推送；P0b/D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。内部只读runtime生命周期/恢复接线已提交2c5bf64c；后续13.45失效分流、13.46候选累积器、13.47 existing-only事务、13.48预览codec均有各节提交与验证证据。13.49 Windows纯gate已提交a468e420，13.50 Web纯gate已提交2c40d2e5，13.51 Android纯gate及差分审阅已提交c125c507；13.52 Windows同步canonical owner已提交cd9c3c90，13.53实际canonical/复制/导出marker隔离已提交f1fd9687，13.54实际WS来源/接收时间及生命周期缓冲保真已提交d19f93e1，13.55实际owner/gate/原子提交/expiry及DOM前后台已提交d90e1359。13.56 Windows实际临时预览展示完成离线组件测试与独立审阅；尚无真实浏览器/Electron E2E，其余两端实际接线仍未完成。三端纯helper不等于实际预览交付，live runtime/marker发布仍未实现；durable/unknown变化仍保守失效，不能宣称OpenCode可用，默认Provider及synchronizationReady保持关闭。各单元证据见13.12–13.56。13.6环境事件已获授权恢复、独立复核通过，无需重启。未部署/推送；P0b/D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1131,7 +1131,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 实际生产接线完成，完整renderer tsc通过；buffer/state专项28 passed，加实际effect 17项共45 passed，无skip，含1000事件/秒仍最多30批提交且全部OpenCode生命周期事件与receipt原对象保留、两组真实gate退休回归。effect测试执行生产完整网络effect、parser/reducer、serial store和buffer，只mock HTTP/WS/时钟/timer，未挂真实React UI或连接真实服务，不作为浏览器/原生联调证据。本阶段不新增原始HTTP/WS缓冲总预算或全链路内存界，相关发布前预算仍需后继owner/publisher落实。
 - 主全量505项：504 passed/1 failed（4.186s，无skip），唯一仍既有task-composer-preferences.test.mjs:229的CRLF源码标记问题；排除该模块后499 passed/3.957s、无skip，不宣称全量全绿。独立实现最终APPROVE，独立复验45 passed/0.519s、完整tsc及限定diff-check通过；另10,000组普通runtime coalesce/drain/capability与HEAD基线差分、1,000组OpenCode批次逐事件/receipt保真通过，不累加正式测试数。仅本阶段8文件本地提交，不push/部署；gate/expiry/UI与三端验收仍未完成，marker继续禁发。
 
-### 13.55 P2c-3 Windows实际预览owner与原子提交（已完成测试与独立审阅，无UI展示）
+### 13.55 P2c-3 Windows实际预览owner与原子提交（已提交d90e1359，本阶段不含UI）
 
 - 13.54已提交d19f93e1。本阶段把gate接入实际WS/canonical提交；组件effect内每个物理WS一个owner，generation仅从本会话/runtime严格合法且合并胜出的原始item锁定。首次有效subscribe高水位只记一次；冲突、坏时钟、溢出永久关闭当前owner，不在同WS重置。每个未知(partId, previewId)首次只冷播种（包括live）；由gate自身seen表控制，不另建正文/无界记忆表，后续真实live更高keyVersion才激活，首次通过live准入的冷播种也推进live全局水位；REST/snapshot不推进该live水位。
 - 事务：先完成整批纯canonical merge/净化和每步观测计划，实际赢家及pre-item序列来自该步输入/输出，older相同序列输家不能退役预览。只有纯计算成功后推进gate并一次发布独立preview快照；gate失败关闭并清空预览，不影响已经计算出的canonical。通知抛错发生在提交后，不回滚、不重放/续TTL；getSnapshot/render只读缓存。actual snapshot移除项可保守退休已跟踪预览，但latest100缺席不推断原生删除、不创建墓碑。
@@ -1145,3 +1145,12 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 主专项83 passed/1.326s（owner13、actual older7、actual effect35、buffer/state28），完整renderer tsc通过；主全量543项：542 passed/1 failed（4.596s，无skip），唯一仍旧task-composer-preferences CRLF夹具故障，排除该模块后537 passed/3.963s，无skip。Web gate+source/test parity共95 passed/0.153s、完整Web tsc通过。初次owner测试2项失败均为夹具预期错误：较高合法keyVersion应续期，older重复ID初始Map实际最后项赢；修正测试并补后者prepare差异，无放宽门禁规则。
 - 独立实现最终APPROVE：83项相关测试、两端gate各93项、renderer tsc、source parity及限定diff-check通过。另固定seed 0x1355bb1的10,000组实际merge赢家/prepare比对、10,000步owner对独立gate(coldStart)混合trace逐步一致（不累加正式用例数）。UI/readOnly展示尚未接入；不宣称预览已实际可见，更不宣称OpenCode可用。仅本阶段文件本地commit，不push/部署；Server分享/其余两端/总队列预算/发布门禁继续关闭。
 - 计划/协议读者审完成，按意见消除旧“Windows仍未接线”的现状矛盾、明确blur和无UI边界，并限定只有live准入冷播种推进live高水位；条件修订已完成，无剩余文档阻断。
+
+### 13.56 P2c-3 Windows临时预览展示（已完成测试与独立审阅）
+
+- 13.55已提交d90e1359。本阶段仅把已提交的缓存view接入真实会话timeline，不新增gate/clock/timer或改正式文本。复用项目Marker，克制的辅助状态标签+有界高度纯文本区，不新增组件库、全局字体/颜色或滚动框架。最新版CLI离线索引未缓存，已使用项目已安装shadcn CLI查询info/docs；Marker无文档链接，按技能回退阅读本地已安装源码与组合规则，不下载/覆盖组件。
+- 用组件局部context承载独立view，在正式TimelineEntry及其复制菜单之外渲染临时区；普通消息和已展开的推理分组共用wrapper，不强制展开现有折叠组。每次选择核对session/runtime/sourceGeneration、item归属及合法text/reasoning canonical形状。readOnly/shared、无context、跨scope/缺失/隐藏/partial项一律不显示；render只读已缓存值，不用当前时间延长或清理TTL。过期和断线仍由13.55正式owner提交空view。
+- 新增中英标签，明确“未确认的临时预览”，文本只作React文本节点，不解析Markdown/HTML，不生成链接/执行/发送操作；item props不夹带overlay，memory/review/export继续显式投影且不含该字段。用户主动选择临时文本复制不受限制；所谓复制隔离仅指正式item的复制菜单与既有导出，不保证页面全选不含可见预览。
+- 测试实际组件/context与真实scope selector，覆盖实时换view/过期空view、只读分享、跨session/runtime/generation、未知项、HTML/Markdown按原文显示及与canonical复制节点的兄弟结构；源码AST核对实际SessionDetail provider及三种group的wrapper引用。完整tsc/renderer回归后独立实现/文档审阅，按意见修正后单独本地commit。未运行真实服务/模型、未启用marker；其他两端、Server分享、预算与真实E2E仍是发布门禁。
+- 主UI专项26 passed/0.943s，执行正式新模块声明、真实React/Marker/context、scope selector及原TimelineEntry dispatcher/sanitizer；重型Card/Menu primitive为stub，原27项真实copy/export路径测试是另组证据，不称本26项执行真实剪贴板/E2E。readOnly/无provider验证的是分享调用契约，并未挂载分享页；实际Collapsible没有挂载/点击，折叠语义不改来自源码审和真实3处wrapper引用检查。真实React context更新为新view再清空时只去掉临时区，正式卡片DOM节点保留。
+- 主联合108 passed/1.155s（UI26+canonical27+owner13+actual effect35+actual older7），完整renderer tsc通过。主全量569项：568 passed/1 failed（4.751s，无skip），唯一仍既有task-composer-preferences CRLF夹具问题；排除该模块后563 passed/4.146s、无skip。独立实现限定APPROVE，独立UI/canonical/owner/effect组合101 passed及完整tsc/限定diff-check通过，无阻断；文档读者审建议已落实到本记录与协议，区分离线UI、历史owner阶段及未完成E2E。仅本阶段6文件本地commit，不push/部署，不把Windows展示当三端可用或marker发布授权。
