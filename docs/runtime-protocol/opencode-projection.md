@@ -1487,7 +1487,7 @@ Full/live still need one publication lock, current ACKed baseline templates,
 sealed source/owner/layout/step guards, only-existing slots and bounded strict
 ACK handling. No canonical body overwrite is authorized by this design.
 
-## Three-client pure preview lifecycle gates (not wired)
+## Three-client pure preview lifecycle gates (standalone contract)
 
 `desktop-workbench/renderer/src/components/session/opencode-live-preview.ts`
 and `web-next/src/components/session/opencode-live-preview.ts` implement the
@@ -1497,14 +1497,15 @@ their helpers and 93-case contracts after line-ending normalization, without
 cross-application production imports. Android's
 `feature/sessiondetail/OpenCodeLivePreviewGate.kt` implements the equivalent
 pure lifecycle contract in Kotlin; it is not a WS/reducer/Compose integration.
-No preview is activated in any actual application, and marker publication
-is still forbidden. Standalone JVM tests are not an Android APK/device result.
+These standalone units do not deliver rendered UI. Windows owner/effect wiring
+is described below; Web/Android actual wiring and marker publication remain
+gated. Standalone JVM tests are not an Android APK/device result.
 
 One gate is permanently bound to the original physical connection object and
 copied session/runtime/source-generation scope. Foreign connection methods
 return before touching clock or state. It has no reset/rebind; close and any
 budget/clock failure release its bodies and permanently disable the gate.
-Only the first subscribe sets the highwater. A future WS owner must enforce
+Only the first subscribe sets the highwater. Each integrated WS owner must enforce
 exactly one gate per physical WS; constructing a pure gate is not proof of a
 network subscription. Repeated subscribed frames cannot reset state.
 
@@ -1516,7 +1517,7 @@ ignored; this is not a claim of out-of-order liveness. Actual integration must
 call the gate and merge canonical state within one reducer action. Shape checks
 validate preview fields/scope/type, not crypto hashes or native freshness.
 
-The future WS callback must capture monotonic receivedAt when receiving the
+Each integrated WS callback must capture monotonic receivedAt when receiving the
 frame, retain it through buffering, and separately pass processing now. Only
 processing now must never regress; an earlier buffered receivedAt is valid.
 Both clocks are finite/nonnegative and safely support adding 30000. A version
@@ -1543,7 +1544,7 @@ or truncation. Unmarked unseen parts never create tombstone/sequence entries.
 Snapshot outputs detach/freeze metadata; consumer retention needs separate bounds.
 
 The helper has no I/O, timers or persistent storage. Snapshot/nextExpiry reads
-sweep expired bodies; a future UI must own one expiry timer and close on
+sweep expired bodies; the integrated lifecycle must own one expiry timer and close on
 disconnect/background-resume/scope change. This helper alone does not deliver
 those lifecycle integrations, rendered labels, canonical copy/search/export
 separation, cross-client conformance or any authorization to publish markers.
@@ -1584,12 +1585,12 @@ after other subscribers run and cannot roll back a committed value.
 The hook changes owner on sessionKey, preserving same-key method identity;
 old setters cannot mutate a successor. Approval-removal and scroll-pruning
 callbacks depend on the current setter to avoid retaining the initial owner.
-StrictMode resubscription does not permanently close the store. This establishes
-a canonical state commit point only: no preview gate, physical-WS owner, receive
-timestamp propagation, marker sanitation, expiry timer or rendered overlay is
-wired. Future gate integration must finish fallible canonical calculation before
-advancing mutable gate state, fail-close/recover after a partial failure, and
-publish a new cached snapshot even for overlay-only expiry/retirement.
+StrictMode resubscription does not permanently close the store. This prerequisite
+alone established only the canonical commit point. The later Windows marker,
+receipt and owner integration is described below; rendered overlay UI is still
+pending. Gate integration must finish fallible canonical calculation before
+advancing mutable gate state, fail-close after a gate failure, and publish a new
+cached snapshot even for overlay-only expiry/retirement.
 
 ### Windows canonical marker separation (not live display)
 
@@ -1605,7 +1606,7 @@ of marker validity. This is sanitation, not marker validation or source trust.
 Server `contentHash`, revision and updatedSeq remain wire-version facts. The
 retained hash is NOT a digest of the sanitized content. A sanitized item must
 not be resubmitted as original wire data or used as an integrity proof.
-Original API/WS objects remain untouched: the future owner must use their
+Original API/WS objects remain untouched: the integrated owner must use their
 version/sequence evidence during the same atomic canonical/gate commit, before
 discarding their preview bodies. There is deliberately no global API sanitation
 that would remove that evidence before the gate can observe it.
@@ -1620,21 +1621,24 @@ not every raw response/event buffer or arbitrary user text containing the same
 strings. They do not erase durable Server markers/backups. Server share storage
 and public JSON still need their own sanitizer before any marker publication.
 
-The upcoming WS owner must lock generation once from a strictly valid,
+The Windows WS owner locks generation once from a strictly valid,
 canonical-accepted item matching session/runtime, never from an assumed
 SessionView.metadata field (it is not exposed). Conflicts close the physical
 connection's preview admission, not rebind it. The latest-100 cold read is not a
-complete seen inventory: an unknown part's first marker must be treated as a
+complete seen inventory: each unknown (partId, previewId) pair's first marker must be treated as a
 cold version even if delivered live, and only a later higher keyVersion may
 display. Lifecycle observations must preserve intermediate unmarked/changed-ID
 upserts before coalescing: otherwise A→unmarked→A and A→B→late-A can revive a
-retired preview. Actual WS/gate, timestamp provenance, expiry timer and rendered
-temporary labels are still unimplemented; three-client and Server-share gates
-remain closed.
+retired preview. Windows now wires the actual owner/gate, local timestamp
+provenance, expiry timer and DOM visibility/blur/focus fences. Rendered temporary
+labels are not implemented yet; Web/Android actual integration, three-client
+and Server-share gates remain closed.
 
 These unknown-part and ordered-observation rules are additional requirements
-for the future integrated owner, not behavior already provided by the pure
-gate on its own.
+for the integrated owner, not the pure gate's default admission policy. The
+Windows/Web pure gate has an optional coldStart argument used by the Windows
+owner; its own bounded seen table consumes first versions and live watermarks
+without activating them. Android still needs an equivalent integrated path.
 
 ## Remaining integration requirements
 
@@ -1650,9 +1654,28 @@ OpenCode upserts (recognized by session/item identity, source or the reserved
 namespace, including unmarked/malformed facts) are now coalesce barriers. The
 30Hz batch window remains; ordinary runtime coalescing and the existing stable
 sequence sort during recovery drain are unchanged. This preserves lifecycle
-facts, not a guarantee of end-to-end receive ordering. Later gate integration
-must distinguish receipt time from monotonic processing now. This stage does
+facts, not a guarantee of end-to-end receive ordering. Windows gate integration
+distinguishes receipt time from monotonic processing now. This receipt stage does
 not add a global byte/event bound to the existing raw HTTP/WS queues.
+
+Windows owns one preview gate per physical socket, locking scope only from a
+strict valid raw marker accepted by the canonical merge. HTTP requests capture
+their physical attempt at request start; late old responses may merge canonical
+data but cannot seed a successor gate. REST receipt remains kind=recovery; a
+local WeakMap tracks attempt ownership without adding wire/item fields. Initial
+snapshot loads retain rawItems only transiently beside sanitized canonical data.
+
+Each batch completes all pure merges and accepted-observation preparation before
+advancing the gate and publishing canonical items plus a separate cached local
+openCodePreview field in one serial-store update. Equal-sequence older losers
+cannot retire a preview. Actual snapshot removals conservatively retire tracked
+IDs at an allowed watermark; absence is not native deletion proof or a new
+tombstone. Postcommit listener failure does not replay versions or renew TTL.
+One owned timer publishes expiry-only snapshots; close/cleanup/background cancels
+it, and returning to foreground replaces only OpenCode sockets. Cached render/
+getSnapshot reads do not sweep clocks/gates. Local memory/review/export projections
+omit the overlay field. This is offline owner/effect validation, not rendered UI
+or real browser/native end-to-end validation.
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/

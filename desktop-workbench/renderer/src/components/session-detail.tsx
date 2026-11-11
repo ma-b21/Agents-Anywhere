@@ -50,6 +50,12 @@ import { needsOlderTimelinePage } from "@/components/session/timeline-autofill"
 import { createTimelineScrollFollow } from "@/components/session/timeline-scroll-follow"
 import { createSessionEventBuffer } from "@/components/session/session-event-buffer"
 import { useSessionRemoteState } from "@/components/session/use-session-remote-state"
+import {
+  OpenCodePreviewOwner,
+  prepareOpenCodePreviewObservations,
+  type OpenCodePreviewObservation,
+  type OpenCodePreviewView,
+} from "@/components/session/opencode-preview-owner"
 import { CAPABILITY, capabilityIsUsable } from "@/components/session/capabilities"
 import { SessionComposer, type AttachedFile } from "@/components/session/session-composer"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
@@ -121,6 +127,16 @@ type SessionRemoteState = {
     permission?: ProtocolPermissionCatalog
     [key: string]: unknown
   }
+  // Local ephemeral overlay, deliberately absent from SessionMemorySnapshot.
+  openCodePreview?: OpenCodePreviewView | null
+}
+
+type PreviewAttempt = { owner: OpenCodePreviewOwner | null }
+type PreviewLifecycle = {
+  sessionId: string
+  capture: () => PreviewAttempt | null
+  cold: (attempt: PreviewAttempt | null, before: SessionRemoteState, next: SessionRemoteState, items: TimelineItem[]) => SessionRemoteState
+  scheduled: () => void
 }
 
 function remoteStateFromOptimisticState(optimisticState: SessionLocalTimelineState): SessionRemoteState {
@@ -158,7 +174,7 @@ async function loadInitialSessionState(
   token: string,
   sessionId: string,
   options: { reason?: string } = {},
-): Promise<SessionRemoteState> {
+): Promise<{ canonical: SessionRemoteState; rawItems: TimelineItem[] }> {
   const reason = options.reason ?? "session-detail.initial-load"
   const snapshot = await dashboardApi.getSessionSnapshot(token, sessionId, INITIAL_TIMELINE_LIMIT, {
     reason,
@@ -176,7 +192,7 @@ async function loadInitialSessionState(
     runtimeSource: state.state?.metadata?.source ?? null,
     eventCursor: state.eventCursor,
   })
-  return state
+  return { canonical: state, rawItems: snapshot.timeline.items }
 }
 
 function sessionStateFromSnapshot(snapshot: SessionSnapshotResponse): SessionRemoteState {
@@ -401,6 +417,7 @@ export function SessionDetail({
   const timelineFollowRef = React.useRef<ReturnType<typeof createTimelineScrollFollow> | null>(null)
   const initialScrollDoneRef = React.useRef(false)
   const loadingOlderRef = React.useRef(false)
+  const previewLifecycleRef = React.useRef<PreviewLifecycle | null>(null)
   const pendingPrependScrollRestoreRef = React.useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const initialScrollQuietTimerRef = React.useRef<number | null>(null)
   const initialScrollFallbackTimerRef = React.useRef<number | null>(null)
@@ -805,6 +822,11 @@ export function SessionDetail({
     if (loadingOlderRef.current || loadingOlder || !state?.hasMore) return
     const oldestItem = state.items[0]
     if (!oldestItem) return
+    const lifecycle = previewLifecycleRef.current
+    if (!lifecycle || lifecycle.sessionId !== sessionId) return
+    const previewAttempt = lifecycle?.capture() ?? null
+    const isCurrent = () => activeSessionIdRef.current === sessionId &&
+      previewLifecycleRef.current === lifecycle
 
     const viewport = timelineRef.current
     const previousScrollHeight = viewport?.scrollHeight ?? 0
@@ -819,7 +841,8 @@ export function SessionDetail({
         oldestItem.orderSeq,
         TIMELINE_PAGE_LIMIT,
       )
-      setState((current) => {
+      if (!isCurrent()) return
+      try { setState((current) => {
         if (!current) return current
         if (older.items.length === 0) return { ...current, hasMore: older.hasMore, serverTime: older.serverTime }
         const items = mergeTimelineItems(older.items, current.items)
@@ -827,21 +850,24 @@ export function SessionDetail({
           scrollHeight: previousScrollHeight,
           scrollTop: previousScrollTop,
         }
-        return {
+        const next = {
           ...current,
           items,
           hasMore: older.hasMore,
           nextSeq: Math.max(current.nextSeq, older.nextSeq),
           serverTime: older.serverTime,
         }
-      })
+        return lifecycle?.cold(previewAttempt, current, next, older.items) ?? next
+      }) } finally { lifecycle?.scheduled() }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : tSession("loadFailed"))
+      if (isCurrent()) toast.error(err instanceof Error ? err.message : tSession("loadFailed"))
     } finally {
-      loadingOlderRef.current = false
-      setLoadingOlder(false)
+      if (isCurrent()) {
+        loadingOlderRef.current = false
+        setLoadingOlder(false)
+      }
     }
-  }, [loadingOlder, sessionId, state?.hasMore, state?.items, tSession, token])
+  }, [loadingOlder, sessionId, setState, state?.hasMore, state?.items, tSession, token])
 
   const handleTimelineScroll = React.useCallback(() => {
     const viewport = timelineRef.current
@@ -869,6 +895,9 @@ export function SessionDetail({
       initialScrollFallbackTimerRef.current = null
     }
     setSending(messageInFlightRef.current.has(sessionId))
+    loadingOlderRef.current = false
+    setLoadingOlder(false)
+    pendingPrependScrollRestoreRef.current = null
     setInterrupting(false)
     setError(null)
     const optimisticState = getOptimisticSessionStateRef.current(sessionId)
@@ -893,6 +922,13 @@ export function SessionDetail({
     let cancelled = false
     let socket: WebSocket | null = null
     let connectionAttempt = 0
+    let previewAttempt: PreviewAttempt | null = null
+    let expiryTimer: number | null = null
+    let expiryGeneration = 0
+    let isOpenCode = false
+    let foreground = document.visibilityState !== "hidden"
+    let foregroundReconnect = !foreground
+    const recoveryOwners = new WeakMap<ReceivedSessionEvent, PreviewAttempt | null>()
     let reconnectTimer: number | null = null
     let refetchPromise: Promise<void> | null = null
     let recoveryPromise: Promise<void> | null = null
@@ -901,10 +937,86 @@ export function SessionDetail({
     let socketSubscribed = false
     let bufferedEvents: ReceivedSessionEvent[] = []
     let processedEventIds = new Set<string>()
+    const withPreview = (next: SessionRemoteState, view: OpenCodePreviewView | null): SessionRemoteState =>
+      next.openCodePreview === view ? next : { ...next, openCodePreview: view }
+    const advancePreview = (next: SessionRemoteState, observations: OpenCodePreviewObservation[]): SessionRemoteState => {
+      isOpenCode = sessionRuntimeType(next.session) === "opencode"
+      const owner = previewAttempt?.owner
+      if (!foreground && isOpenCode) {
+        foregroundReconnect = true
+        owner?.close()
+      }
+      return withPreview(next, owner && !owner.closed()
+        ? owner.advance(next.session, observations, performance.now()) : null)
+    }
+    const cancelExpiry = () => {
+      expiryGeneration += 1
+      if (expiryTimer !== null) window.clearTimeout(expiryTimer)
+      expiryTimer = null
+    }
+    const scheduleExpiry = () => {
+      cancelExpiry()
+      if (cancelled) return
+      // Runtime identity may arrive only after the app has already resumed.
+      // Preserve the earlier background fence until an OpenCode commit can
+      // request its fresh socket; never reconnect unrelated runtimes for it.
+      if (isOpenCode && foreground && foregroundReconnect) { resume(); return }
+      const owner = previewAttempt?.owner
+      const expiry = owner?.nextExpiry()
+      if (!owner || expiry == null) return
+      const generation = expiryGeneration
+      expiryTimer = window.setTimeout(() => {
+        if (cancelled || previewAttempt?.owner !== owner || generation !== expiryGeneration) return
+        expiryTimer = null
+        try {
+          setState(current => current ? withPreview(current, owner.sweep(performance.now())) : current)
+        } finally { scheduleExpiry() }
+      }, Math.max(0, expiry - performance.now()))
+    }
+    const coldPreview = (
+      captured: PreviewAttempt | null,
+      before: SessionRemoteState | null,
+      next: SessionRemoteState,
+      items: TimelineItem[],
+      options: { older?: boolean; removalWatermark?: number } = {},
+    ): SessionRemoteState => {
+      const observations = captured && captured === previewAttempt
+        ? prepareOpenCodePreviewObservations(before?.items ?? [], next.items, items, options) : []
+      return advancePreview(next, observations)
+    }
+    const lifecycle: PreviewLifecycle = {
+      sessionId, capture: () => previewAttempt,
+      cold: (captured, before, next, items) => coldPreview(captured, before, next, items, { older: true }),
+      scheduled: scheduleExpiry,
+    }
+    previewLifecycleRef.current = lifecycle
     const renderBuffer = createSessionEventBuffer<ReceivedSessionEvent>((events) => {
       if (cancelled) return
-      setState((current) => events.reduce((next, event) =>
-        next && event.sequence < next.nextSeq ? next : mergeSessionEvent(next, event), current))
+      try { setState((current) => {
+        let next = current
+        const observations: OpenCodePreviewObservation[] = []
+        // Finish every fallible pure merge/observation preparation before
+        // advancing the mutable gate. One serial-store commit publishes both.
+        for (const event of events) {
+          if (next && event.sequence < next.nextSeq) continue
+          const previous = next
+          next = mergeSessionEvent(next, event)
+          if (!previous || !next) continue
+          const ownsReceipt = event.receipt.kind === "live"
+            ? event.receipt.connection === socket
+            : recoveryOwners.get(event) === previewAttempt
+          if (!ownsReceipt) continue
+          const items = event.type === "timeline.snapshot" && Array.isArray(event.payload.items)
+            ? event.payload.items.filter(isTimelineItem)
+            : (event.type === "timeline.item_created" || event.type === "timeline.item_updated") && isTimelineItem(event.payload.item)
+              ? [event.payload.item] : []
+          observations.push(...prepareOpenCodePreviewObservations(previous.items, next.items, items, {
+            event: event.type === "timeline.snapshot" ? undefined : event,
+            removalWatermark: event.type === "timeline.snapshot" ? event.sequence : undefined,
+          }))
+        }
+        return next ? advancePreview(next, observations) : next
+      }) } finally { scheduleExpiry() }
       const items = events.flatMap((event) => {
         const item = readPayloadValue<TimelineItem>(event.payload.item)
         if (item) return [item]
@@ -914,8 +1026,9 @@ export function SessionDetail({
     })
     const refetch = (reason: string) => {
       if (refetchPromise) return refetchPromise
+      const captured = previewAttempt
       refetchPromise = loadInitialSessionState(token, sessionId, { reason })
-        .then((next) => {
+        .then(({ canonical: next, rawItems }) => {
           if (cancelled) return
           const merged = applyOptimisticItemsRef.current(next)
           renderBuffer.clear()
@@ -925,10 +1038,10 @@ export function SessionDetail({
             cursorSequence(next.eventCursor) || next.nextSeq,
           )
           processedEventIds = new Set()
-          setState((current) => ({
+          try { setState((current) => coldPreview(captured, current, {
             ...merged,
             timelineResetVersion: nextTimelineResetVersion(current?.timelineResetVersion ?? 0, true),
-          }))
+          }, rawItems, { removalWatermark: next.nextSeq })) } finally { scheduleExpiry() }
           onSessionUpdatedRef.current?.(next.session)
         })
         .catch(() => undefined)
@@ -967,6 +1080,7 @@ export function SessionDetail({
     const recoverEvents = async (afterSeq: number, reason: string) => {
       if (recoveryPromise || recoveryStarting) return recoveryPromise
       recoveryStarting = true
+      const captured = previewAttempt
       // Events received before this recovery request causally precede its
       // response. Apply them first so the recovered live projection wins at
       // the same sequence; events received during the request remain queued.
@@ -996,7 +1110,9 @@ export function SessionDetail({
               if (event.type === "runtime.capability.updated" && shouldReadLiveCapabilities) {
                 continue
               }
-              applyEvent({ ...event, receipt: Object.freeze({ kind: "recovery" }) })
+              const received: ReceivedSessionEvent = { ...event, receipt: Object.freeze({ kind: "recovery" }) }
+              recoveryOwners.set(received, captured)
+              applyEvent(received)
             }
             eventSequenceCursor.advance(
               sessionId,
@@ -1102,12 +1218,16 @@ export function SessionDetail({
 
     const connect = async () => {
       const attempt = ++connectionAttempt
+      const ownerAttempt: PreviewAttempt = { owner: null }
+      previewAttempt = ownerAttempt
       try {
         const ticket = await dashboardApi.createWsTicket(token, createClientId("web"), sessionId)
         if (cancelled || attempt !== connectionAttempt) return
         socketSubscribed = false
         const connection = new WebSocket(dashboardApi.sessionWebSocketUrl(sessionId, ticket.ticket))
         socket = connection
+        ownerAttempt.owner = new OpenCodePreviewOwner(sessionId, connection)
+        if (!foreground) ownerAttempt.owner.close()
         connection.onopen = () => {
           if (cancelled || socket !== connection) return
           streamConnectedRef.current = true
@@ -1123,6 +1243,7 @@ export function SessionDetail({
             // projection cannot fall between recovery and socket registration.
             if (socketSubscribed) return
             socketSubscribed = true
+            ownerAttempt.owner?.subscribe(event.sequence, receivedAt)
             if (snapshotReady) {
               void recoverAfterSubscription(connection, "websocket.subscribed")
             }
@@ -1140,6 +1261,8 @@ export function SessionDetail({
         connection.onclose = () => {
           if (cancelled || socket !== connection) return
           socket = null // Invalidate immediately, including the reconnect gap.
+          ownerAttempt.owner?.close()
+          cancelExpiry()
           socketSubscribed = false
           streamConnectedRef.current = false
           reconnectTimer = window.setTimeout(() => {
@@ -1147,6 +1270,7 @@ export function SessionDetail({
             reconnectTimer = null
             void connect()
           }, 1200)
+          setState(current => current ? withPreview(current, null) : current)
         }
       } catch {
         if (cancelled || attempt !== connectionAttempt) return
@@ -1158,17 +1282,54 @@ export function SessionDetail({
       }
     }
 
+    const closeForBackground = () => {
+      if (cancelled) return
+      foreground = false
+      foregroundReconnect = true
+      if (!isOpenCode) return
+      previewAttempt?.owner?.close()
+      cancelExpiry()
+      setState(current => current ? withPreview(current, null) : current)
+    }
+    const resume = () => {
+      if (cancelled || document.visibilityState === "hidden") return
+      foreground = true
+      if (!isOpenCode || !foregroundReconnect) return
+      foregroundReconnect = false
+      connectionAttempt += 1
+      previewAttempt?.owner?.close()
+      cancelExpiry()
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
+      reconnectTimer = null
+      const previous = socket
+      socket = null
+      socketSubscribed = false
+      streamConnectedRef.current = false
+      previous?.close()
+      void connect()
+    }
+    const visibilityChanged = () => {
+      if (document.visibilityState === "hidden") closeForBackground()
+      else resume()
+    }
+    document.addEventListener("visibilitychange", visibilityChanged)
+    window.addEventListener("blur", closeForBackground)
+    window.addEventListener("focus", resume)
+
     void connect()
+    const initialPreviewAttempt = previewAttempt
 
     loadInitialSessionState(token, sessionId, {
       reason: "session-detail.initial-load",
     })
-      .then((next) => {
+      .then(({ canonical: next, rawItems }) => {
         if (cancelled) return
         setError(null)
         const merged = applyOptimisticItemsRef.current(next)
         clearResolvedOptimisticMessagesRef.current(sessionId, merged.items)
-        setState((current) => current ? mergeSessionSnapshot(current, merged) : merged)
+        try { setState((current) => coldPreview(initialPreviewAttempt, current,
+          current ? mergeSessionSnapshot(current, merged) : merged, rawItems,
+          { removalWatermark: next.nextSeq })) } finally { scheduleExpiry() }
         eventSequenceCursor.advance(
           sessionId,
           cursorSequence(next.eventCursor) || next.nextSeq,
@@ -1197,6 +1358,12 @@ export function SessionDetail({
     return () => {
       cancelled = true
       connectionAttempt += 1
+      document.removeEventListener("visibilitychange", visibilityChanged)
+      window.removeEventListener("blur", closeForBackground)
+      window.removeEventListener("focus", resume)
+      previewAttempt?.owner?.close()
+      cancelExpiry()
+      if (previewLifecycleRef.current === lifecycle) previewLifecycleRef.current = null
       renderBuffer.dispose()
       bufferedEvents = []
       streamConnectedRef.current = false

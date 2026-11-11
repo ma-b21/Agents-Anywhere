@@ -10,6 +10,9 @@ const { createSessionEventBuffer, SESSION_EVENT_FLUSH_MS } = await import("../sr
 const { createSessionRemoteStore } = await import("../src/components/session/session-remote-store.ts")
 const { mergeTimelineItems, mergeTimelineSnapshot } = await import("../src/components/session/optimistic-timeline.ts")
 const { nextTimelineResetVersion } = await import("../src/components/session/session-review-history.ts")
+const { OpenCodePreviewOwner, prepareOpenCodePreviewObservations } = await import("../src/components/session/opencode-preview-owner.ts")
+const { sessionRuntimeType } = await import("../src/features/dashboard/runtime-instances.ts")
+const { OPENCODE_PREVIEW_TTL_MS } = await import("../src/components/session/opencode-live-preview.ts")
 loader.deregister()
 
 // Execute the actual complete WS effect and production parse/reducers. Only
@@ -52,7 +55,7 @@ function deferred() {
   const promise = new Promise((ok, fail) => { resolve = ok; reject = fail })
   return { promise, resolve, reject }
 }
-function item(sequence, { sessionId = SESSION, preview = "A", runtime = "opencode", id = `opencode-item-${"b".repeat(64)}` } = {}) {
+function item(sequence, { sessionId = SESSION, preview = "A", keyVersion = sequence, runtime = "opencode", id = `opencode-item-${"b".repeat(64)}` } = {}) {
   return {
     id, sessionId, type: "message", status: "running", role: "assistant", orderSeq: 1,
     updatedSeq: sequence, revision: sequence, contentHash: `hash-${sequence}`,
@@ -60,7 +63,7 @@ function item(sequence, { sessionId = SESSION, preview = "A", runtime = "opencod
     content: { kind: "markdown", text: `canonical-${sequence}`,
       ...(runtime === "opencode" ? { opencodeProjection: {
         version: 1, sourceGeneration: GENERATION, hidden: false, partial: false,
-        ...(preview === null ? {} : { livePreview: { version: 1, provisional: true, previewId: preview, keyVersion: sequence, text: `private-${sequence}` } }),
+        ...(preview === null ? {} : { livePreview: { version: 1, provisional: true, previewId: preview, keyVersion, text: `private-${keyVersion}` } }),
       } } : {}),
     },
     createdAt: "fixture", updatedAt: "fixture", completedAt: null,
@@ -72,25 +75,50 @@ function event(sequence, type = "timeline.item_updated", payload, sessionId = SE
     payload: payload ?? { item: item(sequence, { sessionId }) },
   }
 }
-function session(sessionId = SESSION, sequence = 10, status = "offline") {
-  return { id: sessionId, runtime: "opencode", runtimeId: "fixture", updatedSeq: sequence, connectorStatus: status, takeover: true }
+function session(sessionId = SESSION, sequence = 10, status = "offline", runtime = "opencode") {
+  return { id: sessionId, runtime, runtimeId: "fixture", updatedSeq: sequence, connectorStatus: status, takeover: true }
 }
-function snapshot(sessionId = SESSION, sequence = 10, items = []) {
+function snapshot(sessionId = SESSION, sequence = 10, items = [], runtime = "opencode") {
   return helpers.sessionStateFromSnapshot({
-    session: session(sessionId, sequence), state: null, timeline: { items, nextSeq: sequence, hasMore: false },
+    session: session(sessionId, sequence, "offline", runtime), state: null, timeline: { items, nextSeq: sequence, hasMore: false },
     notices: [], catalogs: {}, effectiveCapabilities: null, eventCursor: `seq:${sequence}`, serverTime: "snapshot",
   })
 }
 const recovery = (events = [], sequence = 10) => ({ events, nextCursor: `seq:${sequence}`, snapshotRequired: false })
 const capabilitySet = allowed => ({ capabilities: [{ capabilityId: "session.send_message", version: "1", supported: true, available: true, allowed }] })
 
-function setup(t, { sessionId = SESSION, parseDelay = 0 } = {}) {
+function eventTarget(extra = {}) {
+  const listeners = new Map()
+  return {
+    ...extra, listeners,
+    addEventListener(type, callback) {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type).add(callback)
+    },
+    removeEventListener(type, callback) { listeners.get(type)?.delete(callback) },
+    emit(type) { for (const callback of [...(listeners.get(type) ?? [])]) callback() },
+  }
+}
+
+function setup(t, { sessionId = SESSION, runtime = "opencode", parseDelay = 0, visibility = "visible" } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const store = createSessionRemoteStore(null)
-  const calls = { tickets: [], loads: [], recoveries: [], capabilities: [], timers: [], parsed: [], order: [], batches: [], pushed: [], resolved: [], errors: [], loading: [], sessions: [], cursorReads: 0 }
+  const calls = { tickets: [], loads: [], recoveries: [], capabilities: [], timers: [], parsed: [], order: [], batches: [], pushed: [], resolved: [], errors: [], loading: [], sessions: [], publications: [], merges: [], cursorReads: 0 }
+  store.subscribe(() => calls.publications.push(store.getSnapshot()))
   const sockets = []
   const clock = { now: 0 }
   const stream = { current: false }
+  const previewLifecycleRef = { current: null }
+  const fault = { mergeSequence: null }
+  const document = eventTarget({ visibilityState: visibility })
+  const window = eventTarget({
+    setTimeout: (callback, delay) => {
+      const id = setTimeout(callback, delay)
+      calls.timers.push({ id, callback, delay })
+      return id
+    },
+    clearTimeout: id => clearTimeout(id),
+  })
   const cursor = new eventState.SessionEventSequenceCursor(sessionId, 0)
   const originalCurrent = cursor.current.bind(cursor)
   cursor.current = key => { calls.cursorReads++; return originalCurrent(key) }
@@ -108,6 +136,12 @@ function setup(t, { sessionId = SESSION, parseDelay = 0 } = {}) {
   let nextId = 0
   const bindings = {
     ...eventState, ...helpers, nextTimelineResetVersion,
+    OpenCodePreviewOwner, prepareOpenCodePreviewObservations, sessionRuntimeType, previewLifecycleRef,
+    mergeSessionEvent: (current, incoming) => {
+      calls.merges.push(incoming)
+      if (incoming.sequence === fault.mergeSequence) throw new Error("fixture pure merge failure")
+      return helpers.mergeSessionEvent(current, incoming)
+    },
     isLocalOptimisticSession: false, sessionId, token: "fixture-token", eventSequenceCursor: cursor,
     createSessionEventBuffer: commit => {
       const buffer = createSessionEventBuffer(events => { calls.batches.push(events); commit(events) })
@@ -133,23 +167,19 @@ function setup(t, { sessionId = SESSION, parseDelay = 0 } = {}) {
       calls.parsed.push(parsed)
       return parsed
     },
-    window: {
-      setTimeout: (callback, delay) => {
-        const id = setTimeout(callback, delay)
-        calls.timers.push({ id, callback, delay })
-        return id
-      },
-      clearTimeout: id => clearTimeout(id),
-    },
+    window, document,
     streamConnectedRef: stream, tSessionRef: { current: key => key },
     setError: value => calls.errors.push(value), setLoading: value => calls.loading.push(value),
   }
   const cleanup = evaluate(`const effect = ${effects[0].getText(ast)};`, bindings, "effect()")
   t.after(cleanup)
   return {
-    calls, sockets, store, clock, stream, cursor, cleanup,
+    calls, sockets, store, clock, stream, cursor, cleanup, document, window, previewLifecycleRef, fault,
     async connect(index = 0) { calls.tickets[index].resolve({ ticket: `ticket-${index}` }); await pump(); return sockets.at(-1) },
-    async load(sequence = 10, items = [], index = 0) { calls.loads[index].resolve(snapshot(sessionId, sequence, items)); await pump() },
+    async load(sequence = 10, items = [], index = 0) {
+      calls.loads[index].resolve({ canonical: snapshot(sessionId, sequence, items, runtime), rawItems: items })
+      await pump()
+    },
     tick: () => t.mock.timers.tick(SESSION_EVENT_FLUSH_MS),
     events: () => calls.batches.flat(),
     send(socket, value, receivedAt) { if (receivedAt !== undefined) clock.now = receivedAt; socket.message(value) },
@@ -384,7 +414,7 @@ test("full refetch still clears superseded render-buffer facts and then drains l
 
 test("ordinary Codex revisions still coalesce through the real WS effect and serial owner", async t => {
   const sessionId = "codex-session"
-  const h = setup(t, { sessionId })
+  const h = setup(t, { sessionId, runtime: "codex" })
   const ws = await h.connect()
   await h.load()
   for (let sequence = 11; sequence <= 110; sequence++) {
@@ -411,4 +441,310 @@ test("cleanup discards pending batches and all subsequent callbacks without touc
   assert.equal(h.events().length, 0)
   assert.equal(h.calls.timers.length, 0)
   assert.equal(h.stream.current, false)
+})
+
+async function subscribed(t, { seeds = [item(10)], ...options } = {}) {
+  const h = setup(t, options)
+  const ws = await h.connect()
+  h.send(ws, event(10, "session.subscribed", {}, options.sessionId ?? SESSION), 1)
+  await h.load(10, seeds)
+  h.calls.recoveries[0].resolve(recovery())
+  await pump()
+  return { h, ws }
+}
+
+test("actual effect atomically publishes canonical items and the live owner view after cold snapshot seeding", async t => {
+  const { h, ws } = await subscribed(t)
+  const owner = h.previewLifecycleRef.current.capture().owner
+  assert.equal(owner.view(), null, "the initial raw marker is cold")
+  const before = h.store.getSnapshot()
+  const count = h.calls.publications.length
+  h.send(ws, event(11), 100)
+  assert.equal(h.store.getSnapshot(), before, "receipt alone does not publish")
+  assert.equal(owner.view(), null, "receipt alone does not advance the gate")
+  h.tick()
+  const after = h.store.getSnapshot()
+  assert.equal(h.calls.publications.length, count + 1)
+  assert.equal(h.calls.publications.at(-1), after)
+  assert.equal(after.openCodePreview, owner.view())
+  assert.equal(after.openCodePreview.overlays[0].text, "private-11")
+  assert.equal(after.openCodePreview.overlays[0].expiresAt, 100 + OPENCODE_PREVIEW_TTL_MS)
+  assert.equal(after.items[0].content.text, "canonical-11")
+  assert.equal(JSON.stringify(after.items).includes("livePreview"), false)
+  assert.equal(JSON.stringify(after.items).includes("receipt"), false)
+  assert.equal(after.nextSeq, 11)
+})
+
+test("actual live ingress cold-seeds every unknown preview ID and part before activation", async t => {
+  const { h, ws } = await subscribed(t, { seeds: [] })
+  h.send(ws, event(11), 100)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview, null, "unknown first pair is cold")
+  h.send(ws, event(12), 200)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview.overlays[0].previewId, "A")
+  h.send(ws, event(13, "timeline.item_updated", { item: item(13, { preview: "B" }) }), 300)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview, null, "unknown preview ID retires A but stays cold")
+  h.send(ws, event(14, "timeline.item_updated", { item: item(14, { preview: "B" }) }), 400)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview.overlays[0].previewId, "B")
+  const other = `opencode-item-${"c".repeat(64)}`
+  h.send(ws, event(15, "timeline.item_updated", { item: item(15, { id: other }) }), 500)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview.overlays.length, 1, "a new part is also cold")
+  h.send(ws, event(16, "timeline.item_updated", { item: item(16, { id: other }) }), 600)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview.overlays.length, 2)
+})
+
+test("a forged REST live receipt can only seed cold state, never activate a preview", async t => {
+  const h = setup(t)
+  const ws = await h.connect()
+  await h.load()
+  h.send(ws, event(10, "session.subscribed", {}), 10)
+  const wire = event(11)
+  wire.receipt = { kind: "live", connection: ws, receivedAt: 100 }
+  h.clock.now = 100
+  h.calls.recoveries[0].resolve(recovery([wire], 11))
+  await pump()
+  h.tick()
+  assert.equal(h.store.getSnapshot().items[0].updatedSeq, 11)
+  assert.equal(h.store.getSnapshot().openCodePreview, null)
+  assert.equal(h.previewLifecycleRef.current.capture().owner.nextExpiry(), null)
+  assert.deepEqual(h.events()[0].receipt, { kind: "recovery" })
+  h.send(ws, event(12), 200)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview.overlays[0].keyVersion, 12)
+})
+
+for (const request of ["initial", "refetch", "recovery"]) {
+  test(`late ${request} HTTP data cannot seed the replacement physical WS`, async t => {
+    const h = setup(t)
+    const old = await h.connect()
+    if (request !== "initial") await h.load()
+    if (request === "refetch") {
+      h.send(old, event(10, "session.refetch_required", {}), 1)
+      h.calls.recoveries[0].resolve({ ...recovery(), snapshotRequired: true })
+      await pump()
+      assert.equal(h.calls.loads.length, 2)
+    } else if (request === "recovery") {
+      h.send(old, event(10, "session.subscribed", {}), 1)
+    }
+    const oldOwner = h.previewLifecycleRef.current.capture().owner
+    old.close()
+    t.mock.timers.tick(1200)
+    const current = await h.connect(1)
+    h.send(current, event(10, "session.subscribed", {}), 2)
+    const owner = h.previewLifecycleRef.current.capture().owner
+    assert.notEqual(owner, oldOwner)
+    assert.equal(oldOwner.closed(), true)
+    if (request === "recovery") h.calls.recoveries[0].resolve(recovery([event(11)], 11))
+    else await h.load(11, [item(11)], request === "initial" ? 0 : 1)
+    await pump()
+    h.calls.recoveries.at(-1).resolve(recovery([], 11))
+    await pump()
+    h.tick()
+    assert.equal(h.store.getSnapshot().items[0].updatedSeq, 11, "canonical HTTP data still merges")
+    assert.equal(owner.view(), null)
+    h.send(current, event(12), 100)
+    h.tick()
+    assert.equal(owner.view(), null, "old HTTP marker did not warm the new owner")
+    h.send(current, event(13), 200)
+    h.tick()
+    assert.equal(owner.view().overlays[0].keyVersion, 13)
+  })
+}
+
+test("an expiry-only callback removes the view without changing canonical state or event progress", async t => {
+  const { h, ws } = await subscribed(t)
+  h.send(ws, event(11), 100)
+  h.tick()
+  const before = h.store.getSnapshot()
+  const cursor = h.cursor.current(SESSION)
+  const publications = h.calls.publications.length
+  const resolved = h.calls.resolved.length
+  const batches = h.calls.batches.length
+  h.clock.now = 100 + OPENCODE_PREVIEW_TTL_MS
+  t.mock.timers.tick(OPENCODE_PREVIEW_TTL_MS)
+  const after = h.store.getSnapshot()
+  assert.equal(after.openCodePreview, null)
+  assert.equal(after.items, before.items)
+  assert.equal(after.session, before.session)
+  assert.equal(after.nextSeq, before.nextSeq)
+  assert.equal(after.eventCursor, before.eventCursor)
+  assert.equal(h.cursor.current(SESSION), cursor)
+  assert.equal(h.calls.publications.length, publications + 1)
+  assert.equal(h.calls.resolved.length, resolved)
+  assert.equal(h.calls.batches.length, batches)
+  assert.equal(h.previewLifecycleRef.current.capture().owner.nextExpiry(), null)
+})
+
+for (const invalidation of ["reschedule", "reconnect", "cleanup"]) {
+  test(`a queued expiry callback is inert after ${invalidation}`, async t => {
+    const { h, ws } = await subscribed(t)
+    h.send(ws, event(11), 100)
+    h.tick()
+    const stale = h.calls.timers.at(-1)
+    assert.equal(stale.delay, OPENCODE_PREVIEW_TTL_MS)
+    if (invalidation === "reschedule") {
+      h.send(ws, event(12), 200)
+      h.tick()
+    } else if (invalidation === "reconnect") {
+      ws.close()
+      t.mock.timers.tick(1200)
+      await h.connect(1)
+    } else h.cleanup()
+    const before = h.store.getSnapshot()
+    const order = h.calls.order.length
+    const publications = h.calls.publications.length
+    const timers = h.calls.timers.length
+    stale.callback()
+    assert.equal(h.store.getSnapshot(), before)
+    assert.equal(h.calls.order.length, order, "stale callback must not even read the clock")
+    assert.equal(h.calls.publications.length, publications)
+    assert.equal(h.calls.timers.length, timers)
+  })
+}
+
+for (const runtime of ["opencode", "codex"]) {
+  test(`repeated foreground signals reconnect ${runtime === "opencode" ? "OpenCode once" : "no Codex socket"}`, async t => {
+    const h = setup(t, { runtime })
+    const ws = await h.connect()
+    await h.load()
+    const delayed = [...h.document.listeners.get("visibilitychange"), ...h.window.listeners.get("blur"), ...h.window.listeners.get("focus")]
+    h.window.emit("blur")
+    h.document.visibilityState = "hidden"
+    h.document.emit("visibilitychange")
+    h.window.emit("blur")
+    h.window.emit("focus")
+    assert.equal(h.calls.tickets.length, 1, "focus while hidden is ignored")
+    h.document.visibilityState = "visible"
+    h.document.emit("visibilitychange")
+    h.window.emit("focus")
+    h.document.emit("visibilitychange")
+    h.window.emit("focus")
+    assert.equal(h.calls.tickets.length, runtime === "opencode" ? 2 : 1)
+    assert.equal(ws.closed, runtime === "opencode")
+    if (runtime === "opencode") await h.connect(1)
+    h.cleanup()
+    assert.equal(h.previewLifecycleRef.current, null)
+    for (const listeners of [...h.document.listeners.values(), ...h.window.listeners.values()]) assert.equal(listeners.size, 0)
+    const before = h.store.getSnapshot()
+    const order = h.calls.order.length
+    for (const callback of delayed) callback()
+    assert.equal(h.store.getSnapshot(), before)
+    assert.equal(h.calls.order.length, order)
+    assert.equal(h.calls.tickets.length, runtime === "opencode" ? 2 : 1)
+  })
+}
+
+for (const runtime of ["opencode", "codex"]) {
+  test(`startup hidden then visible before the first ${runtime} snapshot keeps the deferred foreground fence`, async t => {
+    const h = setup(t, { runtime, visibility: "hidden" })
+    const ws = await h.connect()
+    h.document.visibilityState = "visible"
+    h.document.emit("visibilitychange")
+    h.window.emit("focus")
+    assert.equal(h.calls.tickets.length, 1, "runtime identity is not known yet")
+    await h.load()
+    assert.equal(h.calls.tickets.length, runtime === "opencode" ? 2 : 1)
+    assert.equal(ws.closed, runtime === "opencode")
+    h.document.emit("visibilitychange")
+    h.window.emit("focus")
+    assert.equal(h.calls.tickets.length, runtime === "opencode" ? 2 : 1)
+  })
+}
+
+test("a later pure merge failure leaves both the canonical store and gate at their pre-batch state", async t => {
+  const { h, ws } = await subscribed(t)
+  const owner = h.previewLifecycleRef.current.capture().owner
+  const before = h.store.getSnapshot()
+  const publications = h.calls.publications.length
+  h.fault.mergeSequence = 12
+  h.send(ws, event(11), 100)
+  h.send(ws, event(12), 200)
+  assert.throws(() => h.tick(), /fixture pure merge failure/)
+  assert.equal(h.store.getSnapshot(), before)
+  assert.equal(h.calls.publications.length, publications)
+  assert.equal(owner.view(), null)
+  assert.equal(owner.nextExpiry(), null)
+  h.fault.mergeSequence = null
+  h.send(ws, event(13, "timeline.item_updated", { item: item(13, { keyVersion: 11 }) }), 300)
+  h.tick()
+  assert.equal(h.store.getSnapshot().items[0].updatedSeq, 13)
+  assert.equal(owner.view().overlays[0].keyVersion, 11, "failed batch did not consume marker version 11")
+})
+
+test("notification failure occurs after atomic commit and cannot replay or renew the gate", async t => {
+  const { h, ws } = await subscribed(t)
+  const owner = h.previewLifecycleRef.current.capture().owner
+  const unsubscribe = h.store.subscribe(() => { throw new Error("fixture notification failure") })
+  h.send(ws, event(11), 100)
+  assert.throws(() => h.tick(), /Session state notification failed/)
+  unsubscribe()
+  const committed = h.store.getSnapshot()
+  assert.equal(committed.items[0].updatedSeq, 11)
+  assert.equal(committed.openCodePreview, owner.view())
+  const expiry = owner.nextExpiry()
+  assert.equal(expiry, 100 + OPENCODE_PREVIEW_TTL_MS)
+  const merges = h.calls.merges.length
+  h.tick()
+  assert.equal(h.calls.merges.length, merges, "failed notification does not replay the already committed batch")
+  h.send(ws, event(12, "timeline.item_updated", { item: item(12, { keyVersion: 11 }) }), 200)
+  h.tick()
+  assert.equal(h.store.getSnapshot().items[0].updatedSeq, 12)
+  assert.equal(owner.view(), committed.openCodePreview, "duplicate version preserves the cached view")
+  assert.equal(owner.nextExpiry(), expiry, "duplicate version cannot renew its TTL")
+})
+
+test("backgrounding immediately drops an active preview, continues canonical data, and resumes with a cold owner", async t => {
+  const { h, ws } = await subscribed(t)
+  h.send(ws, event(11), 100)
+  h.tick()
+  const owner = h.previewLifecycleRef.current.capture().owner
+  const expiry = h.calls.timers.at(-1)
+  const canonical = h.store.getSnapshot().items
+  h.window.emit("blur")
+  assert.equal(owner.closed(), true)
+  assert.equal(h.store.getSnapshot().openCodePreview, null)
+  assert.equal(h.store.getSnapshot().items, canonical)
+  const order = h.calls.order.length
+  expiry.callback()
+  assert.equal(h.calls.order.length, order)
+  h.send(ws, event(12), 200)
+  h.tick()
+  assert.equal(h.store.getSnapshot().items[0].updatedSeq, 12)
+  assert.equal(h.store.getSnapshot().openCodePreview, null)
+  h.window.emit("focus")
+  const current = await h.connect(1)
+  h.send(current, event(12, "session.subscribed", {}), 300)
+  h.calls.recoveries.at(-1).resolve(recovery([], 12))
+  await pump()
+  h.send(current, event(13), 400)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview, null, "old foreground owner did not warm the successor")
+  h.send(current, event(14), 500)
+  h.tick()
+  assert.equal(h.store.getSnapshot().openCodePreview.overlays[0].keyVersion, 14)
+})
+
+test("socket-close notification failure still drops the owner and schedules exactly one reconnect", async t => {
+  const { h, ws } = await subscribed(t)
+  h.send(ws, event(11), 100)
+  h.tick()
+  const owner = h.previewLifecycleRef.current.capture().owner
+  const unsubscribe = h.store.subscribe(() => { throw new Error("fixture notification failure") })
+  assert.throws(() => ws.close(), /Session state notification failed/)
+  unsubscribe()
+  assert.equal(owner.closed(), true)
+  assert.equal(h.store.getSnapshot().openCodePreview, null)
+  assert.equal(h.calls.timers.at(-1).delay, 1200)
+  t.mock.timers.tick(1200)
+  assert.equal(h.calls.tickets.length, 2)
+  const current = await h.connect(1)
+  current.open()
+  ws.close()
+  assert.equal(h.calls.tickets.length, 2)
+  assert.equal(h.stream.current, true)
 })

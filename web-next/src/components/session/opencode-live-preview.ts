@@ -197,7 +197,7 @@ export class OpenCodeLivePreviewGate {
     this.#lastLiveSequence = highwater
   }
 
-  observeLive(connection: object, event: unknown, preEventItemSequence: number, receivedAt: number, now: number): void {
+  observeLive(connection: object, event: unknown, preEventItemSequence: number, receivedAt: number, now: number, coldStart = false): void {
     if (!this.#enter(connection, now) || this.#subscription === null || !record(event) ||
         event.sessionId !== this.#scope.sessionId ||
         (event.type !== "timeline.item_created" && event.type !== "timeline.item_updated") ||
@@ -208,7 +208,7 @@ export class OpenCodeLivePreviewGate {
         event.sequence < this.#partSequence(item.id)) return
     if (!clock(receivedAt) || receivedAt > now) { this.#disable(); return }
     this.#lastLiveSequence = event.sequence
-    this.#observe(item, true, receivedAt, now)
+    this.#observe(item, true, receivedAt, now, coldStart)
   }
 
   observeSnapshot(connection: object, value: unknown, preMergeItemSequence: number, now: number): void {
@@ -218,12 +218,15 @@ export class OpenCodeLivePreviewGate {
     this.#observe(item, false, now, now)
   }
 
-  #observe(item: Item, live: boolean, receivedAt: number, now: number): void {
+  #observe(item: Item, live: boolean, receivedAt: number, now: number, coldStart = false): void {
     const value = this.#marker(item)
     if (this.#closed) return
     if (!value) { this.#retire(item.id, item.updatedSeq); return }
     const seen = this.#remember(item.id, value, item.updatedSeq)
     if (!seen || seen.retired) return
+    // Integrated owners cannot regard a partial history read as a complete
+    // inventory. Seed each unknown pair cold, without bypassing live watermarks.
+    const firstIsCold = coldStart && seen.maxVersion === 0
     const newer = value.keyVersion > seen.maxVersion
     seen.sequence = Math.max(seen.sequence, item.updatedSeq)
     if (!newer) return // Duplicate/revision bumps cannot renew or revive.
@@ -235,7 +238,7 @@ export class OpenCodeLivePreviewGate {
     // Even an expired/baseline observation consumes this version and retires
     // older IDs, so redelivery cannot restart its lifetime at a newer timestamp.
     const expiresAt = receivedAt + OPENCODE_PREVIEW_TTL_MS
-    if (!live || expiresAt <= now) return
+    if (!live || firstIsCold || expiresAt <= now) return
     if (this.#activeBytes + value.bytes > OPENCODE_PREVIEW_MAX_ACTIVE_BYTES) {
       this.#disable()
       return
