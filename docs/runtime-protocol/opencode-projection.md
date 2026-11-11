@@ -1550,8 +1550,8 @@ disconnect/background-resume/scope change. This helper alone does not deliver
 those lifecycle integrations, rendered labels, canonical copy/search/export
 separation, cross-client conformance or any authorization to publish markers.
 
-The Android pure gate consumes raw `JSONObject` values, not the existing Int
-timeline DTO. It uses referential connection identity (`===`), immutable copied
+The Android pure gate consumes raw `JSONObject` values, not reconstructed
+timeline DTOs. It uses referential connection identity (`===`), immutable copied
 scope/overlay values and an unmodifiable detached output list. All calls must be
 serialized by the future owner. JSON string/boolean/null coercion is forbidden;
 safe nonnegative integer sequences/key versions use Long up to 2^53-1, while
@@ -1560,10 +1560,11 @@ Decimal exponents are magnitude-checked before exact-integer conversion, without
 expanding enormous integers. Strict UTF-16/UTF-8 checks match the TS body bounds.
 Invalid scope strings are not retained, and overlay toString redacts the body;
 raw JSON and explicit text access still contain bodies and must not be logged.
-The existing Int DTO/Controller has not been fixed by this helper: actual wiring
-must preserve raw safe sequence/highwater values and receipt timestamps through
-canonical merging and buffering. Android SDK/Gradle and on-device validation,
-plus all three clients' owner/reducer/timer/UI acceptance, remain separate gates.
+The original Int timeline DTO narrowing was not fixed by this pure helper;
+the later numeric-ingress phase below migrates that timeline chain to Long.
+Actual preview wiring must still preserve raw sequence/highwater evidence and
+receipt timestamps through canonical merging and buffering. Android SDK/Gradle
+and on-device validation, plus actual owner/timer/UI acceptance, remain gates.
 The offline TS/Kotlin differential traces cover the canonical integer contract.
 Noncanonical fractional JSON tokens can be rounded to integers by JS parsing
 while the JVM test JSON library preserves a BigDecimal and conservatively
@@ -1746,13 +1747,54 @@ tombstones for unknown absent IDs. Native hiding needs an explicit same-ID
 update. This is canonical inventory, not a preview seen registry or a new
 full-history memory bound.
 
-These tests compile real DTO/state/projection helpers on the JVM; controller
-call sites are reviewed but the complete Android controller/reducer/Compose
-and platform org.json are not executed by that subset. Timeline DTO Int
-narrowing, strict raw evidence, receipt/owner/timers, partial labels and Compose
-preview integration remain pending. There is no local full-JSON export in this
+The canonical phase's base tests compile real DTO/state/projection helpers on
+the JVM, without the full controller/reducer/Compose. Its independent expanded
+review also executes the real reducer. Neither subset executes platform
+org.json or an APK. The later numeric phase below executes more of the real
+controller chain, but raw provenance/receipt/owner/timers, partial labels and
+Compose preview integration remain pending. There is no local full-JSON export in this
 Android path; Server-created sharing/public JSON still needs Server sanitation.
 No APK/device acceptance or marker publication is established here.
+
+### Android timeline numeric ingress and recovery barrier (offline)
+
+Timeline item orderSeq/revision/updatedSeq, page/snapshot/state nextSeq, projected
+ordering/messages, and history/changes parameters now use Long end to end.
+The reducer no longer clamps event cursors to Int.MAX_VALUE. Non-timeline
+session/runtime/notice metadata still has Int fields; no all-Android migration
+is claimed, and these fields must not supply future gate freshness evidence.
+
+Real REST/snapshot/event decoders validate original JSONObject numeric values
+before DTO conversion, using the same bounded exact-integer helper as the gate.
+Absent legacy fields keep their documented 0/1 defaults; present invalid values
+fail, rather than coercing strings/null/fractions or silently defaulting to 0.
+This does not preserve original wire number lexemes or replace JSONTokener;
+the existing platform/JS fractional-rounding limitation above still applies.
+Synthetic fallback/optimistic ordering can exceed MAX_SAFE locally in Long;
+it is not wire evidence or permission to exceed the gate's safe-integer bound.
+
+Event cursors require canonical ASCII seq:(0|[1-9][0-9]*) within MAX_SAFE and
+must match the envelope sequence. A present subscription payload cursor must
+match too. Snapshot cursor and nextSeq must agree when both are present;
+legacy absent-field defaults remain explicit. Recovery nextCursor cannot be
+below the request cursor or this page's events, but may legally be higher,
+including on an empty page. A bad recovery response is rejected atomically.
+
+The session realtime parser only returns null for keepalive; malformed frames
+throw a fixed, body-free error and trigger reconnect. Live batch delivery waits
+for pending recovery, including recovery started by a subscription in that batch.
+Failed recovery closes the incoming channel and enters reconnect without
+delivering that response or queued live batch. An independently cancelled child
+is not success merely because Job.join returned; parent cancellation still
+propagates. Persistently corrupt history may keep failing; no cursor reset,
+skip, self-healing guarantee or new raw-queue memory bound is introduced.
+
+Offline tests compile the real API, controller, reducer and realtime production
+closure with cached library jars, not cached old DTO classes or API/enum stubs.
+In-memory HTTP/WS fixtures execute real parsers and the realtime controller;
+they do not open sockets or validate actual Android lifecycle/Compose behavior.
+SDK/Gradle/APK, platform org.json, receipt/physical-WS ownership, temporary UI,
+Server share sanitation and Connector publication remain separate gates.
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/

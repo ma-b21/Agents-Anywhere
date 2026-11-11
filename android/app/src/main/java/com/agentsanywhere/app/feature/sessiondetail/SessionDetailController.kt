@@ -7,6 +7,7 @@ import com.agentsanywhere.app.api.RemoteSessionShareResponse
 import com.agentsanywhere.app.api.RemoteRuntimeModelCatalog
 import com.agentsanywhere.app.api.RemoteRuntimePermissionCatalog
 import com.agentsanywhere.app.api.SessionsApi
+import com.agentsanywhere.app.api.eventCursorSequence
 import com.agentsanywhere.app.api.UploadFilePart
 import com.agentsanywhere.app.feature.auth.AuthSessionReader
 import com.agentsanywhere.app.feature.sessions.toAgentSession
@@ -82,7 +83,7 @@ class SessionDetailController(
                         notices = mergeRuntimeNotices(emptyList(), snapshot.notices, replace = true),
                         serverTime = snapshot.serverTime,
                         isLoaded = true,
-                        eventSequence = snapshot.eventCursor.removePrefix("seq:").toLongOrNull() ?: 0L,
+                        eventSequence = eventCursorSequence(snapshot.eventCursor) ?: 0L,
                     ),
                     catalogs = RuntimeCatalogs(
                         model = snapshot.catalogs.model,
@@ -387,7 +388,7 @@ class SessionDetailController(
 
     suspend fun loadOlder(
         sessionId: String,
-        beforeOrderSeq: Int,
+        beforeOrderSeq: Long,
     ): Result<SessionTimelineState> {
         return withContext(Dispatchers.IO) {
             runCatching {

@@ -309,7 +309,7 @@ class SessionsApi(
         serverUrl: String,
         authorizationToken: String,
         sessionId: String,
-        beforeOrderSeq: Int,
+        beforeOrderSeq: Long,
         limit: Int = 100,
     ): RemoteSessionTimelinePage {
         return client.getJson(
@@ -324,7 +324,7 @@ class SessionsApi(
         serverUrl: String,
         authorizationToken: String,
         sessionId: String,
-        afterSeq: Int = 0,
+        afterSeq: Long = 0,
         limit: Int = 100,
     ): RemoteSessionTimelinePage {
         return client.getJson(
@@ -651,11 +651,18 @@ class SessionsApi(
         val payload = value.optJSONObject("payload") ?: JSONObject()
         val catalogType = payload.optNullableString("catalogType")
         val catalog = payload.optJSONObject("catalog")
+        val sequence = value.requireJsonSequence("sequence")
+        val cursor = requireEventCursor(value.opt("cursor"))
+        require(eventCursorSequence(cursor) == sequence) { "Event cursor does not match sequence." }
+        val payloadCursor = if (payload.has("eventCursor")) requireEventCursor(payload.opt("eventCursor")) else null
+        if (value.opt("type") == "session.subscribed" && payloadCursor != null) {
+            require(payloadCursor == cursor) { "Subscription cursor does not match sequence." }
+        }
         return RemoteSessionEventEnvelope(
             protocolVersion = value.optString("protocolVersion", ""),
             eventId = value.getString("eventId"),
-            sequence = value.getLong("sequence"),
-            cursor = value.getString("cursor"),
+            sequence = sequence,
+            cursor = cursor,
             type = value.getString("type"),
             sessionId = value.getString("sessionId"),
             emittedAt = value.optNullableString("emittedAt"),
@@ -671,7 +678,7 @@ class SessionsApi(
                 modelCatalog = catalog?.takeIf { catalogType == "model" }?.toRemoteRuntimeModelCatalog(),
                 permissionCatalog = catalog?.takeIf { catalogType == "permission" }
                     ?.toRemoteRuntimePermissionCatalog(),
-                eventCursor = payload.optNullableString("eventCursor"),
+                eventCursor = payloadCursor,
             ),
         )
     }
@@ -768,28 +775,19 @@ class SessionsApi(
         )
     }
 
-    private fun JSONObject.toRemoteSessionTimelinePage(): RemoteSessionTimelinePage {
-        return RemoteSessionTimelinePage(
-            sessionId = optString("sessionId", ""),
-            items = optJSONArray("items").toObjectList { toRemoteTimelineItem() },
-            nextSeq = optInt("nextSeq", 0),
-            hasMore = optBoolean("hasMore", false),
-            serverTime = optNullableString("serverTime"),
-        )
-    }
-
     private fun JSONObject.toRemoteSessionSnapshot(): RemoteSessionSnapshot {
         val timeline = optJSONObject("timeline") ?: JSONObject()
         val catalogs = optJSONObject("catalogs")
         val session = getJSONObject("session").toRemoteSession()
+        val decodedTimeline = timeline.toRemoteSessionTimelineSnapshot()
+        val cursor = if (has("eventCursor")) requireEventCursor(opt("eventCursor")) else "seq:0"
+        if (has("eventCursor") && timeline.has("nextSeq")) {
+            require(eventCursorSequence(cursor) == decodedTimeline.nextSeq) { "Snapshot cursor does not match sequence." }
+        }
         return RemoteSessionSnapshot(
             session = session,
             state = optJSONObject("state")?.toRemoteSessionRuntimeState(),
-            timeline = RemoteSessionTimelineSnapshot(
-                items = timeline.optJSONArray("items").toObjectList { toRemoteTimelineItem() },
-                nextSeq = timeline.optInt("nextSeq", 0),
-                hasMore = timeline.optBoolean("hasMore", false),
-            ),
+            timeline = decodedTimeline,
             notices = optJSONArray("notices").toObjectList { toRemoteRuntimeNotice() },
             effectiveCapabilities = optJSONObject("effectiveCapabilities").toRemoteRuntimeCapabilitySet(),
             runtimeCapabilities = optJSONObject("runtimeCapabilities").toRemoteRuntimeCapabilitySet(),
@@ -798,7 +796,7 @@ class SessionsApi(
                 permission = catalogs?.optJSONObject("permission")
                     ?.toRemoteRuntimePermissionCatalog(session.runtimeId),
             ),
-            eventCursor = optString("eventCursor", "seq:0"),
+            eventCursor = cursor,
             serverTime = optNullableString("serverTime"),
         )
     }
@@ -978,29 +976,6 @@ class SessionsApi(
             result = opt("result").takeUnless { it == JSONObject.NULL },
             session = optJSONObject("session")?.toRemoteSession(),
             serverTime = optNullableString("serverTime"),
-        )
-    }
-
-    private fun JSONObject.toRemoteTimelineItem(): RemoteTimelineItem {
-        val content = optJSONObject("content") ?: JSONObject()
-        return RemoteTimelineItem(
-            id = getString("id"),
-            sessionId = optString("sessionId", ""),
-            type = optString("type", "message"),
-            status = optString("status", "done"),
-            role = optNullableString("role"),
-            text = content.optNullableString("text")
-                ?: content.optNullableString("message")
-                ?: content.optNullableString("description")
-                ?: "",
-            content = content,
-            source = optJSONObject("source") ?: JSONObject(),
-            orderSeq = optInt("orderSeq", 0),
-            revision = optInt("revision", 1),
-            updatedSeq = optInt("updatedSeq", 0),
-            createdAt = optString("createdAt", ""),
-            updatedAt = optNullableString("updatedAt"),
-            contentHash = optString("contentHash", ""),
         )
     }
 

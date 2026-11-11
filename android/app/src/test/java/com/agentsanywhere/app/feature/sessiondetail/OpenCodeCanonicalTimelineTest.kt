@@ -16,7 +16,7 @@ class OpenCodeCanonicalTimelineTest {
         .put("livePreview", JSONObject().put("text", secret))
 
     private fun item(
-        seq: Int = 10, revision: Int = seq, text: String = "canonical", hidden: Any = false,
+        seq: Long = 10, revision: Long = seq, text: String = "canonical", hidden: Any = false,
         runtime: String = "opencode", type: String = "message", kind: String = "markdown", id: String = "part",
     ) = RemoteTimelineItem(
         id = id, sessionId = "session", type = type, status = "failed", role = "assistant", text = text,
@@ -103,7 +103,7 @@ class OpenCodeCanonicalTimelineTest {
         val hidden = project(item(seq = 20, hidden = true), previous = multiple)
         assertTrue(hidden.messages.isEmpty())
         assertTrue(hidden.orderingItems.single().hidden)
-        assertEquals(20, hidden.orderingItems.single().updatedSeq)
+        assertEquals(20L, hidden.orderingItems.single().updatedSeq)
         assertTrue(project(item(hidden = true), replace = true).messages.isEmpty())
     }
 
@@ -156,7 +156,7 @@ class OpenCodeCanonicalTimelineTest {
         val hidden = project(item(seq = 20, hidden = true))
         assertTrue(project(old, previous = hidden, replace = true).messages.isEmpty())
         val empty = project(item(seq = 30, text = ""), previous = hidden)
-        assertEquals(30, project(old, previous = empty, replace = true).orderingItems.single().updatedSeq)
+        assertEquals(30L, project(old, previous = empty, replace = true).orderingItems.single().updatedSeq)
         assertTrue(project(old, previous = empty, replace = true).messages.isEmpty())
     }
 
@@ -173,7 +173,7 @@ class OpenCodeCanonicalTimelineTest {
 
     @Test fun olderSameSequenceKeepsCurrentOrderingAndBodyIncludingIdenticalRevision() {
         val current = project(item(seq = 30, revision = 2, text = "current"))
-        for (revision in listOf(2, 999)) {
+        for (revision in listOf(2L, 999L)) {
             val old = project(item(seq = 30, revision = revision, text = "older"))
             val result = older(current, old)
             assertEquals(current.orderingItems, result.orderingItems)
@@ -207,7 +207,7 @@ class OpenCodeCanonicalTimelineTest {
 
     @Test fun exactSelectedVersionChecksBothRevisionAndSequenceBeforeGroupShortcuts() {
         val selected = TimelineOrderingItem("part", 1, 2, 30, openCode = true)
-        for ((revision, seq) in listOf(1 to 30, 2 to 29, 3 to 30, 2 to 31)) {
+        for ((revision, seq) in listOf(1L to 30L, 2L to 29L, 3L to 30L, 2L to 31L)) {
             val row = TimelineMessage("row", sourceItemId = "part", author = MessageAuthor.Agent, text = "stale", revision = revision, updatedSeq = seq)
             assertTrue(mergeTimelineMessages(emptyList(), listOf(row), listOf(selected)).isEmpty())
             assertTrue(mergeTimelineMessages(listOf(row), emptyList(), listOf(selected)).isEmpty())
@@ -232,7 +232,7 @@ class OpenCodeCanonicalTimelineTest {
         val oldOpenCode = project(item(seq = 10, revision = 999, text = "older"))
         val order = mergeTimelineOrderingItems(current.orderingItems, oldOpenCode.orderingItems)
         assertTrue(order.single().openCode)
-        assertEquals(30, order.single().updatedSeq)
+        assertEquals(30L, order.single().updatedSeq)
         assertEquals("current", mergeTimelineMessages(current.messages, oldOpenCode.messages, order).single().text)
         val snapshot = project(item(seq = 10, revision = 999), previous = current, replace = true)
         assertTrue(snapshot.orderingItems.single().openCode)

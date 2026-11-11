@@ -2,6 +2,7 @@ package com.agentsanywhere.app.feature.sessiondetail
 
 import com.agentsanywhere.app.api.RemoteRuntimeNotice
 import com.agentsanywhere.app.api.RemoteSessionEventEnvelope
+import com.agentsanywhere.app.api.eventCursorSequence
 import com.agentsanywhere.app.feature.sessions.toAgentSession
 import com.agentsanywhere.app.model.AgentDevice
 import com.agentsanywhere.app.model.AgentSession
@@ -32,7 +33,7 @@ internal fun reduceRealtimeEvent(
             )
         }
         "timeline.snapshot" -> {
-            val currentTimelineSequence = next.timeline.eventCursor.removePrefix("seq:").toLongOrNull() ?: 0L
+            val currentTimelineSequence = eventCursorSequence(next.timeline.eventCursor) ?: 0L
             if (event.sequence >= currentTimelineSequence) {
                 next = next.applyTimelineRealtimeItems(
                     incoming = event.payload.items,
@@ -310,10 +311,7 @@ private fun SessionDetailState.applyTimelineRealtimeItems(
         this.messages,
         projection.orderingItems,
     )
-    val cursorSequence = cursor.removePrefix("seq:").toLongOrNull()
-        ?.coerceAtMost(Int.MAX_VALUE.toLong())
-        ?.toInt()
-        ?: timeline.nextSeq
+    val cursorSequence = eventCursorSequence(cursor) ?: timeline.nextSeq
     return copy(
         timeline = timeline.copy(
             messages = messages,

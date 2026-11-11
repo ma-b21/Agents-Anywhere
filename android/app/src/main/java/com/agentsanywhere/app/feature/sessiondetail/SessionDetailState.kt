@@ -1,6 +1,7 @@
 package com.agentsanywhere.app.feature.sessiondetail
 
 import com.agentsanywhere.app.model.AgentSession
+import com.agentsanywhere.app.api.eventCursorSequence
 
 data class SessionDetailState(
     val meta: SessionMeta = SessionMeta(),
@@ -27,7 +28,7 @@ data class SessionDetailState(
     val messages: List<TimelineMessage>
         get() = timeline.messages
 
-    val nextSeq: Int
+    val nextSeq: Long
         get() = timeline.nextSeq
 
     val hasMore: Boolean
@@ -58,8 +59,8 @@ data class SessionRealtimeState(
 }
 
 internal fun laterEventCursor(current: String, incoming: String): String {
-    val currentSequence = current.removePrefix("seq:").toLongOrNull() ?: 0L
-    val incomingSequence = incoming.removePrefix("seq:").toLongOrNull() ?: return current
+    val currentSequence = eventCursorSequence(current) ?: 0L
+    val incomingSequence = eventCursorSequence(incoming) ?: return current
     return if (incomingSequence >= currentSequence) incoming else current
 }
 

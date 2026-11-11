@@ -87,7 +87,7 @@ data class RemoteSessionShareResponse(
 data class RemoteSessionTimelinePage(
     val sessionId: String,
     val items: List<RemoteTimelineItem>,
-    val nextSeq: Int,
+    val nextSeq: Long,
     val hasMore: Boolean,
     val serverTime: String?,
 )
@@ -180,7 +180,7 @@ data class RemoteSessionRuntimeCatalogs(
 
 data class RemoteSessionTimelineSnapshot(
     val items: List<RemoteTimelineItem>,
-    val nextSeq: Int,
+    val nextSeq: Long,
     val hasMore: Boolean,
 )
 
@@ -193,9 +193,9 @@ data class RemoteTimelineItem(
     val text: String,
     val content: JSONObject,
     val source: JSONObject,
-    val orderSeq: Int,
-    val revision: Int,
-    val updatedSeq: Int,
+    val orderSeq: Long,
+    val revision: Long,
+    val updatedSeq: Long,
     val createdAt: String,
     val updatedAt: String?,
     val contentHash: String = "",

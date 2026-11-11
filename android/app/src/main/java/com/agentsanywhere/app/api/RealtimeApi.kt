@@ -78,9 +78,20 @@ class RealtimeApi(
             path = "/sessions/${sessionId.urlEncode()}/events?after=${after.urlEncode()}",
             authorizationToken = authorizationToken,
         )
+        return parseSessionRecovery(response, after)
+    }
+
+    internal fun parseSessionRecovery(response: JSONObject, after: String): RemoteEventRecoveryResponse {
+        val afterSequence = eventCursorSequence(requireEventCursor(after))!!
+        val events = response.optJSONArray("events").toObjectList { sessionsApi.parseSessionEvent(this) }
+        val nextCursor = if (response.has("nextCursor")) requireEventCursor(response.opt("nextCursor")) else after
+        val nextSequence = eventCursorSequence(nextCursor)!!
+        require(nextSequence >= afterSequence && nextSequence >= (events.maxOfOrNull { it.sequence } ?: 0L)) {
+            "Recovery cursor precedes events."
+        }
         return RemoteEventRecoveryResponse(
-            events = response.optJSONArray("events").toObjectList { sessionsApi.parseSessionEvent(this) },
-            nextCursor = response.optString("nextCursor", after),
+            events = events,
+            nextCursor = nextCursor,
             snapshotRequired = response.optBoolean("snapshotRequired", false),
             serverTime = response.optNullableString("serverTime"),
         )
@@ -103,9 +114,15 @@ class RealtimeApi(
     }
 
     override fun parseSessionMessage(text: String): RemoteSessionEventEnvelope? {
-        val message = runCatching { JSONObject(text) }.getOrNull() ?: return null
-        if (message.optString("type") == "keepalive") return null
-        return runCatching { sessionsApi.parseSessionEvent(message) }.getOrNull()
+        try {
+            val message = JSONObject(text)
+            if (message.opt("type") == "keepalive") return null
+            return sessionsApi.parseSessionEvent(message)
+        } catch (_: Exception) {
+            // Do not silently skip a corrupt frame then acknowledge later ones.
+            // Parser exceptions may contain body snippets: expose fixed text only.
+            throw IllegalArgumentException("Invalid session realtime payload.")
+        }
     }
 
     override fun openWebSocket(url: String, listener: WebSocketListener): WebSocket {

@@ -1,7 +1,7 @@
 package com.agentsanywhere.app.feature.sessiondetail
 
-import java.math.BigDecimal
-import java.math.BigInteger
+import com.agentsanywhere.app.api.MAX_SAFE_SEQUENCE
+import com.agentsanywhere.app.api.safeJsonSequence as sequence
 import java.util.Collections
 import org.json.JSONObject
 
@@ -9,7 +9,6 @@ internal const val OPENCODE_PREVIEW_TTL_MS = 30_000.0
 internal const val OPENCODE_PREVIEW_MAX_SEEN = 64
 internal const val OPENCODE_PREVIEW_MAX_ACTIVE_BYTES = 256 * 1024
 private const val MAX_TEXT_BYTES = 64 * 1024
-private const val MAX_SAFE_SEQUENCE = 9_007_199_254_740_991L
 private val ITEM_ID = Regex("opencode-item-[0-9a-f]{64}")
 private val SESSION_ID = Regex("opencode-[0-9a-f]{64}")
 private val GENERATION = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -34,7 +33,7 @@ internal data class OpenCodePreviewStats(val closed: Boolean, val seen: Int, val
 /** Pure, bounded lifecycle gate. No WS/reducer/UI/timers, I/O or publication.
  * A future owner must serialize calls and create exactly one gate per physical WS.
  * JSON shape validation is not source provenance or canonical freshness proof.
- * Raw JSON avoids existing Int DTO truncation; this does not fix those DTOs.
+ * Raw JSON is required; validated DTOs alone do not prove live provenance.
  */
 internal class OpenCodeLivePreviewGate(inputScope: OpenCodePreviewScope?, private val connection: Any?) {
     private val scope: OpenCodePreviewScope?
@@ -222,25 +221,6 @@ internal class OpenCodeLivePreviewGate(inputScope: OpenCodePreviewScope?, privat
 }
 
 private fun validSequence(value: Long) = value in 0..MAX_SAFE_SEQUENCE
-
-// Never optLong/optInt: those APIs coerce strings/booleans and may truncate.
-private fun sequence(value: Any?): Long? {
-    val number = when (value) {
-        is Int -> value.toLong()
-        is Long -> value
-        is Double -> if (value.isFinite() && value >= 0 && value <= MAX_SAFE_SEQUENCE.toDouble() && value % 1.0 == 0.0) value.toLong() else return null
-        is BigInteger -> if (value.signum() >= 0 && value <= BigInteger.valueOf(MAX_SAFE_SEQUENCE)) value.toLong() else return null
-        is BigDecimal -> try {
-            // Compare magnitude before exact integer conversion: a compact JSON
-            // exponent like 1e2147483647 must not allocate an enormous integer.
-            if (value.signum() == 0) return 0L
-            if (value < BigDecimal.ONE || value > BigDecimal.valueOf(MAX_SAFE_SEQUENCE)) return null
-            value.toBigIntegerExact().let { if (it.signum() >= 0 && it <= BigInteger.valueOf(MAX_SAFE_SEQUENCE)) it.toLong() else return null }
-        } catch (_: ArithmeticException) { return null }
-        else -> return null
-    }
-    return number.takeIf(::validSequence)
-}
 
 private fun clock(value: Double) = value.isFinite() && value >= 0 && value <= MAX_SAFE_SEQUENCE.toDouble() - OPENCODE_PREVIEW_TTL_MS
 

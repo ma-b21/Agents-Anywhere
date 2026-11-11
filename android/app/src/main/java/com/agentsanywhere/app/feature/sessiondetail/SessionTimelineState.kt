@@ -3,7 +3,7 @@ package com.agentsanywhere.app.feature.sessiondetail
 data class SessionTimelineState(
     val messages: List<TimelineMessage> = emptyList(),
     val orderingItems: List<TimelineOrderingItem> = emptyList(),
-    val nextSeq: Int = 0,
+    val nextSeq: Long = 0,
     val hasMore: Boolean = false,
     val eventCursor: String = "seq:0",
     val isLoading: Boolean = false,
@@ -18,9 +18,9 @@ data class SessionTimelineState(
  */
 data class TimelineOrderingItem(
     val id: String,
-    val orderSeq: Int,
-    val revision: Int,
-    val updatedSeq: Int,
+    val orderSeq: Long,
+    val revision: Long,
+    val updatedSeq: Long,
     val openCode: Boolean = false,
     val hidden: Boolean = false,
     // Preserve even before OpenCode identity is learned. Only OpenCode applies
@@ -51,9 +51,9 @@ data class TimelineMessage(
     val fileChanges: List<TimelineFileChange> = emptyList(),
     val agentCall: TimelineAgentCall? = null,
     val rawContent: String = "",
-    val orderSeq: Int = 0,
-    val revision: Int = 1,
-    val updatedSeq: Int = 0,
+    val orderSeq: Long = 0,
+    val revision: Long = 1,
+    val updatedSeq: Long = 0,
     val clientMessageId: String? = null,
     val contentHash: String = "",
     val sourceRuntime: String? = null,

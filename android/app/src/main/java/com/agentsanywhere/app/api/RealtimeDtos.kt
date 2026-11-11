@@ -54,6 +54,8 @@ data class RemoteEventRecoveryResponse(
 
 internal fun eventCursorSequence(cursor: String?): Long? {
     val value = cursor?.takeIf { it.startsWith("seq:") }?.removePrefix("seq:") ?: return null
-    if (value.isBlank() || (value.length > 1 && value.startsWith('0'))) return null
-    return value.toLongOrNull()?.takeIf { it >= 0L }
+    if (value.isEmpty() || value.length > 16 || value.any { it !in '0'..'9' } ||
+        (value.length > 1 && value.startsWith('0'))
+    ) return null
+    return value.toLongOrNull()?.takeIf { it in 0..MAX_SAFE_SEQUENCE }
 }

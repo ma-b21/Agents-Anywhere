@@ -720,7 +720,7 @@ private fun reconcileDshAssistantActivity(messages: List<TimelineMessage>): List
             val legacyReplacement = candidate.sourceItemType == null &&
                 finalMessage.sourceItemType == null &&
                 candidate.revision > 1 &&
-                finalMessage.revision == 1
+                finalMessage.revision == 1L
             if (!nativeReplacement && !legacyReplacement) continue
 
             supersededSourceIds += candidate.sourceItemId

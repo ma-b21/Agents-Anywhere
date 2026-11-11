@@ -12,6 +12,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
@@ -85,6 +87,7 @@ class SessionRealtimeController(
             val opened = AtomicBoolean(false)
             val openSignal = CompletableDeferred<Boolean>()
             var recoveryJob: Job? = null
+            val recoveryFailure = AtomicReference<Exception?>()
             var runtimeRefreshJob: Job? = null
             var latestRuntimeRefreshGeneration = 0L
             try {
@@ -112,18 +115,22 @@ class SessionRealtimeController(
                 if (!openSignal.await()) throw IllegalStateException("Session WebSocket handshake failed.")
 
                 fun refreshRuntime() {
-                    runtimeRefreshJob?.cancel()
-                    val refreshGeneration = runtimeRefreshSequence.incrementAndGet()
-                    latestRuntimeRefreshGeneration = refreshGeneration
-                    activeRuntimeRefreshGeneration.set(refreshGeneration)
-                    runtimeRefreshJob = launch {
-                        onRuntimeRefreshRequired(connectionGeneration, refreshGeneration)
+                    synchronized(connectionLock) {
+                        if (!isCurrentConnection(connectionGeneration)) return
+                        runtimeRefreshJob?.cancel()
+                        val refreshGeneration = runtimeRefreshSequence.incrementAndGet()
+                        latestRuntimeRefreshGeneration = refreshGeneration
+                        activeRuntimeRefreshGeneration.set(refreshGeneration)
+                        runtimeRefreshJob = launch {
+                            onRuntimeRefreshRequired(connectionGeneration, refreshGeneration)
+                        }
                     }
                 }
 
                 fun recoverFrom(recoveryCursor: String) {
                     recoveryJob?.cancel()
                     recoveryJob = launch {
+                        var completed = false
                         try {
                             recover(
                                 serverUrl = serverUrl,
@@ -142,12 +149,29 @@ class SessionRealtimeController(
                                     requestSnapshotOnce(reason, connectionGeneration)
                                 },
                             )
+                            currentCoroutineContext().ensureActive()
+                            completed = true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            val failure = IllegalStateException("Session event recovery failed.")
+                            recoveryFailure.compareAndSet(null, failure)
+                            incoming.close(failure)
                         } finally {
-                            if (isCurrentConnection(connectionGeneration)) {
+                            if (completed && isActive && isCurrentConnection(connectionGeneration) && recoveryFailure.get() == null) {
                                 onConnectionChanged(true, false, 0, null)
                             }
                         }
                     }
+                }
+
+                suspend fun awaitRecovery() {
+                    val recovery = recoveryJob ?: return
+                    recovery.join()
+                    recoveryFailure.get()?.let { throw it }
+                    // join alone does not propagate an independently cancelled
+                    // child's result. Parent cancellation still escapes join.
+                    check(!recovery.isCancelled) { "Session event recovery failed." }
                 }
 
                 if (hasConnected) {
@@ -178,6 +202,11 @@ class SessionRealtimeController(
                     delay(remainingBatchMillis(flushDeadline))
                     if (batch.isEmpty()) continue
                     if (!isCurrentConnection(connectionGeneration)) break
+                    // Recovery is an atomic response. Do not let a higher live
+                    // event advance the cursor past a still-unvalidated page.
+                    awaitRecovery()
+                    currentCoroutineContext().ensureActive()
+                    if (!isCurrentConnection(connectionGeneration)) break
                     batch.forEach { event ->
                         when (event.type) {
                         "session.subscribed" -> {
@@ -197,6 +226,9 @@ class SessionRealtimeController(
                         else -> Unit
                         }
                     }
+                    // A subscription in this batch may have started recovery.
+                    awaitRecovery()
+                    currentCoroutineContext().ensureActive()
                     if (isCurrentConnection(connectionGeneration)) onEvents(batch)
                 }
             } catch (cancelled: CancellationException) {
@@ -242,6 +274,9 @@ class SessionRealtimeController(
         var after = initialCursor
         repeat(MAX_RECOVERY_PAGES) {
             val response = transport.recoverSessionEvents(serverUrl, accessToken, sessionId, after)
+            // Blocking HTTP need not observe coroutine cancellation. Check at
+            // return before any callback can publish a now-cancelled result.
+            currentCoroutineContext().ensureActive()
             if (response.snapshotRequired) {
                 onSnapshotRequired("events.snapshotRequired")
                 return
@@ -249,8 +284,12 @@ class SessionRealtimeController(
             val events = response.events.sortedWith(
                 compareBy<RemoteSessionEventEnvelope> { it.sequence }.thenBy { it.eventId },
             )
-            if (events.isNotEmpty()) onEvents(events)
+            if (events.isNotEmpty()) {
+                currentCoroutineContext().ensureActive()
+                onEvents(events)
+            }
             val next = response.nextCursor
+            currentCoroutineContext().ensureActive()
             onCursorAdvanced(next)
             val lastEventSequence = response.events.maxOfOrNull { it.sequence } ?: eventCursorSequence(after) ?: 0L
             val nextSequence = eventCursorSequence(next) ?: lastEventSequence
