@@ -31,6 +31,7 @@ import { toast } from "sonner"
 import { dashboardApi } from "@/features/dashboard/api"
 import type { Notice, SessionView as SessionViewData, TimelineItem } from "@/features/dashboard/types"
 import { sortTimelineItems } from "@/components/session/session-utils"
+import { canonicalTimelineItems } from "@/components/session/opencode-canonical-timeline"
 import { SessionSkeleton } from "@/components/session/session-skeleton"
 import type { SessionReviewTarget } from "@/components/session/session-review-model"
 
@@ -179,7 +180,7 @@ export function SessionView() {
 
       while (true) {
         const page = await dashboardApi.getSessionTimeline(token, session.id, afterSeq, 500)
-        allItems.push(...page.items)
+        allItems.push(...canonicalTimelineItems(page.items))
         serverTime = page.serverTime
         nextSeq = page.nextSeq
         if (!page.hasMore) break
@@ -353,7 +354,8 @@ function downloadTimelineJson(
   },
   filename: string,
 ) {
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" })
+  const canonicalPayload = { ...payload, items: canonicalTimelineItems(payload.items) }
+  const blob = new Blob([JSON.stringify(canonicalPayload, null, 2)], { type: "application/json" })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement("a")
   anchor.href = url

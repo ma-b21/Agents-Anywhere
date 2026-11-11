@@ -1591,6 +1591,51 @@ wired. Future gate integration must finish fallible canonical calculation before
 advancing mutable gate state, fail-close/recover after a partial failure, and
 publish a new cached snapshot even for overlay-only expiry/retirement.
 
+### Windows canonical marker separation (not live display)
+
+The Windows timeline merge now strips the reserved
+`content.opencodeProjection.livePreview` path from both current and incoming
+items, including initial snapshots, live upserts, recovery snapshots, older
+pages, optimistic preservation and review history. This is copy-on-write:
+unaffected items keep their references, confirmed text/source are unchanged,
+and no full-history deep copy is introduced. A malformed non-record projection
+namespace is dropped; a record retains all fields except livePreview, regardless
+of marker validity. This is sanitation, not marker validation or source trust.
+
+Server `contentHash`, revision and updatedSeq remain wire-version facts. The
+retained hash is NOT a digest of the sanitized content. A sanitized item must
+not be resubmitted as original wire data or used as an integrity proof.
+Original API/WS objects remain untouched: the future owner must use their
+version/sequence evidence during the same atomic canonical/gate commit, before
+discarding their preview bodies. There is deliberately no global API sanitation
+that would remove that evidence before the gate can observe it.
+
+TimelineEntry also sanitizes raw callers before message/system/unknown JSON
+rendering and the context menu. Remote export sanitizes each page before
+accumulating items; the shared download function sanitizes both memory and
+remote exports again. The production memory callback feeds canonical items into
+the review/sidebar store; the store itself remains a generic direct-write API.
+These guarantees cover canonical/memory/review state and local item exports,
+not every raw response/event buffer or arbitrary user text containing the same
+strings. They do not erase durable Server markers/backups. Server share storage
+and public JSON still need their own sanitizer before any marker publication.
+
+The upcoming WS owner must lock generation once from a strictly valid,
+canonical-accepted item matching session/runtime, never from an assumed
+SessionView.metadata field (it is not exposed). Conflicts close the physical
+connection's preview admission, not rebind it. The latest-100 cold read is not a
+complete seen inventory: an unknown part's first marker must be treated as a
+cold version even if delivered live, and only a later higher keyVersion may
+display. Lifecycle observations must preserve intermediate unmarked/changed-ID
+upserts before coalescing: otherwise A→unmarked→A and A→B→late-A can revive a
+retired preview. Actual WS/gate, timestamp provenance, expiry timer and rendered
+temporary labels are still unimplemented; three-client and Server-share gates
+remain closed.
+
+These unknown-part and ordered-observation rules are additional requirements
+for the future integrated owner, not behavior already provided by the pure
+gate on its own.
+
 ## Remaining integration requirements
 
 No enabled runtime history API, live incremental adapter or complete

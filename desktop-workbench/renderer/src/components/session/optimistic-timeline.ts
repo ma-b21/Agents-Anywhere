@@ -3,6 +3,7 @@
 import type { AttachedFile } from "@/components/attachment-input"
 import type { TimelineItem } from "@/features/dashboard/types"
 import { sortTimelineItems } from "@/components/session/session-utils"
+import { canonicalTimelineItem, canonicalTimelineItems } from "@/components/session/opencode-canonical-timeline"
 import {
   incomingTimelineItemCanReplace,
   mergeSequencedTimelineSnapshot,
@@ -50,8 +51,9 @@ export function mergeTimelineItems(
   currentItems: TimelineItem[],
   incomingItems: TimelineItem[],
 ): TimelineItem[] {
-  const byId = new Map(currentItems.map((item) => [item.id, item]))
-  for (const item of incomingItems) {
+  const byId = new Map(canonicalTimelineItems(currentItems).map((item) => [item.id, item]))
+  for (const incoming of incomingItems) {
+    const item = canonicalTimelineItem(incoming)
     let nextItem = item
     const clientMessageId = timelineClientMessageId(item)
     if (!isOptimisticTimelineItem(item)) {
