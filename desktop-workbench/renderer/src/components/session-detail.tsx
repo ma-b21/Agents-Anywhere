@@ -62,6 +62,7 @@ import {
   settleSessionEventRecovery,
   sessionEventUsesDurableEventIdDedup,
   stableStringify,
+  type ReceivedSessionEvent,
 } from "@/components/session/session-event-state"
 import {
   buildOptimisticUserMessage,
@@ -891,15 +892,16 @@ export function SessionDetail({
     if (isLocalOptimisticSession) return
     let cancelled = false
     let socket: WebSocket | null = null
+    let connectionAttempt = 0
     let reconnectTimer: number | null = null
     let refetchPromise: Promise<void> | null = null
     let recoveryPromise: Promise<void> | null = null
     let recoveryStarting = false
     let snapshotReady = false
     let socketSubscribed = false
-    let bufferedEvents: ProtocolEventEnvelope[] = []
+    let bufferedEvents: ReceivedSessionEvent[] = []
     let processedEventIds = new Set<string>()
-    const renderBuffer = createSessionEventBuffer((events) => {
+    const renderBuffer = createSessionEventBuffer<ReceivedSessionEvent>((events) => {
       if (cancelled) return
       setState((current) => events.reduce((next, event) =>
         next && event.sequence < next.nextSeq ? next : mergeSessionEvent(next, event), current))
@@ -936,7 +938,7 @@ export function SessionDetail({
       return refetchPromise
     }
 
-    const applyEvent = (event: ProtocolEventEnvelope) => {
+    const applyEvent = (event: ReceivedSessionEvent) => {
       if (cancelled || event.sessionId !== sessionId) return
       if (event.type === "keepalive") return
       const usesDurableEventIdDedup = sessionEventUsesDurableEventIdDedup(event)
@@ -994,7 +996,7 @@ export function SessionDetail({
               if (event.type === "runtime.capability.updated" && shouldReadLiveCapabilities) {
                 continue
               }
-              applyEvent(event)
+              applyEvent({ ...event, receipt: Object.freeze({ kind: "recovery" }) })
             }
             eventSequenceCursor.advance(
               sessionId,
@@ -1091,54 +1093,65 @@ export function SessionDetail({
       }
     }
 
-    const recoverAfterSubscription = async (reason: string) => {
+    const recoverAfterSubscription = async (connection: WebSocket, reason: string) => {
       const pendingRecovery = recoveryPromise
       if (pendingRecovery) await pendingRecovery
-      if (cancelled || !snapshotReady || !socketSubscribed) return
+      if (cancelled || socket !== connection || !snapshotReady || !socketSubscribed) return
       await recoverEvents(eventSequenceCursor.current(sessionId), reason)
     }
 
     const connect = async () => {
+      const attempt = ++connectionAttempt
       try {
         const ticket = await dashboardApi.createWsTicket(token, createClientId("web"), sessionId)
-        if (cancelled) return
+        if (cancelled || attempt !== connectionAttempt) return
         socketSubscribed = false
-        socket = new WebSocket(dashboardApi.sessionWebSocketUrl(sessionId, ticket.ticket))
-        socket.onopen = () => {
-          if (!cancelled) streamConnectedRef.current = true
+        const connection = new WebSocket(dashboardApi.sessionWebSocketUrl(sessionId, ticket.ticket))
+        socket = connection
+        connection.onopen = () => {
+          if (cancelled || socket !== connection) return
+          streamConnectedRef.current = true
         }
-        socket.onmessage = (message) => {
-          if (cancelled || typeof message.data !== "string") return
+        connection.onmessage = (message) => {
+          if (cancelled || socket !== connection || typeof message.data !== "string") return
+          const receivedAt = performance.now()
           const event = parseProtocolEvent(message.data)
-          if (!event) return
+          if (!event || event.sessionId !== sessionId) return
           if (event.type === "session.subscribed") {
             // The Server registers the broker subscription before emitting this
             // event. Recover only after that point so a same-sequence live
             // projection cannot fall between recovery and socket registration.
+            if (socketSubscribed) return
             socketSubscribed = true
             if (snapshotReady) {
-              void recoverAfterSubscription("websocket.subscribed")
+              void recoverAfterSubscription(connection, "websocket.subscribed")
             }
             return
           }
+          const received: ReceivedSessionEvent = {
+            ...event, receipt: Object.freeze({ kind: "live", connection, receivedAt }),
+          }
           if (!snapshotReady || recoveryPromise || recoveryStarting) {
-            bufferedEvents.push(event)
+            bufferedEvents.push(received)
             return
           }
-          applyEvent(event)
+          applyEvent(received)
         }
-        socket.onclose = () => {
-          if (cancelled) return
+        connection.onclose = () => {
+          if (cancelled || socket !== connection) return
+          socket = null // Invalidate immediately, including the reconnect gap.
           socketSubscribed = false
           streamConnectedRef.current = false
           reconnectTimer = window.setTimeout(() => {
+            if (cancelled || attempt !== connectionAttempt) return
             reconnectTimer = null
             void connect()
           }, 1200)
         }
       } catch {
-        if (cancelled) return
+        if (cancelled || attempt !== connectionAttempt) return
         reconnectTimer = window.setTimeout(() => {
+          if (cancelled || attempt !== connectionAttempt) return
           reconnectTimer = null
           void connect()
         }, 2000)
@@ -1162,8 +1175,8 @@ export function SessionDetail({
         )
         onSessionUpdatedRef.current?.(next.session)
         snapshotReady = true
-        if (socketSubscribed) {
-          void recoverAfterSubscription("websocket.initial-subscription")
+        if (socketSubscribed && socket) {
+          void recoverAfterSubscription(socket, "websocket.initial-subscription")
         } else {
           drainBufferedEvents()
         }
@@ -1173,8 +1186,8 @@ export function SessionDetail({
           snapshotReady = true
           setError(err instanceof Error ? err.message : tSessionRef.current("loadFailed"))
           setLoading(false)
-          if (socketSubscribed) {
-            void recoverAfterSubscription("websocket.initial-subscription")
+          if (socketSubscribed && socket) {
+            void recoverAfterSubscription(socket, "websocket.initial-subscription")
           } else {
             drainBufferedEvents()
           }
@@ -1183,6 +1196,7 @@ export function SessionDetail({
 
     return () => {
       cancelled = true
+      connectionAttempt += 1
       renderBuffer.dispose()
       bufferedEvents = []
       streamConnectedRef.current = false

@@ -1638,6 +1638,22 @@ gate on its own.
 
 ## Remaining integration requirements
 
+Windows receipt wiring has passed offline effect tests and independent review,
+separately from the pure gate and from live display. ReceivedSessionEvent is a local envelope extension: real
+onmessage attaches the original physical connection object and performance.now
+captured before parsing, while REST recovery attaches kind=recovery without a
+fabricated live clock/connection. Queues, drains and capability filtering retain
+these objects, never relabeling old frames with a new socket. Receipt is not an
+item field, network protocol extension, canonical export field or freshness proof.
+
+OpenCode upserts (recognized by session/item identity, source or the reserved
+namespace, including unmarked/malformed facts) are now coalesce barriers. The
+30Hz batch window remains; ordinary runtime coalescing and the existing stable
+sequence sort during recovery drain are unchanged. This preserves lifecycle
+facts, not a guarantee of end-to-end receive ordering. Later gate integration
+must distinguish receipt time from monotonic processing now. This stage does
+not add a global byte/event bound to the existing raw HTTP/WS queues.
+
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/
 whole-session lifecycle wiring can now calibrate through the four verified

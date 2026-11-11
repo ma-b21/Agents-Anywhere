@@ -1,6 +1,6 @@
 # OpenCode 2.2.5 接入 Agents Anywhere：开发与验收计划
 
-状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。内部只读runtime生命周期/恢复接线已提交2c5bf64c；后续13.45失效分流、13.46候选累积器、13.47 existing-only事务、13.48预览codec均有各节提交与验证证据。13.49 Windows纯gate已提交a468e420，13.50 Web纯gate已提交2c40d2e5，13.51 Android纯gate及差分审阅已提交c125c507；13.52 Windows同步canonical owner已提交cd9c3c90。13.53开始处理Windows实际canonical正文/缓存/复制/导出的marker隔离边界。三端纯helper不等于实际WS/reducer/UI接线，live runtime/marker发布仍未实现；durable/unknown变化仍保守失效，不能宣称OpenCode可用，默认Provider及synchronizationReady保持关闭。各单元证据见13.12–13.53。13.6环境事件已获授权恢复、独立复核通过，无需重启。未部署/推送；P0b/D4真实测试授权仍单独确认。
+状态：P0a、P1、P2a/P2b及P2c-1/2已完成；P2c-3只读同步仍在开发。内部只读runtime生命周期/恢复接线已提交2c5bf64c；后续13.45失效分流、13.46候选累积器、13.47 existing-only事务、13.48预览codec均有各节提交与验证证据。13.49 Windows纯gate已提交a468e420，13.50 Web纯gate已提交2c40d2e5，13.51 Android纯gate及差分审阅已提交c125c507；13.52 Windows同步canonical owner已提交cd9c3c90，13.53实际canonical/复制/导出marker隔离已提交f1fd9687。13.54实现Windows实际WS来源/接收时间及生命周期缓冲保真，测试与审阅中；gate/expiry/UI预览接线仍未完成。三端纯helper不等于实际预览交付，live runtime/marker发布仍未实现；durable/unknown变化仍保守失效，不能宣称OpenCode可用，默认Provider及synchronizationReady保持关闭。各单元证据见13.12–13.54。13.6环境事件已获授权恢复、独立复核通过，无需重启。未部署/推送；P0b/D4真实测试授权仍单独确认。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -1110,7 +1110,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立审阅在提交前发现并关闭两处新引入风险：removeNoticeFromState原空依赖会捕获初会话setter，scrollToBottom在同长度A→B时亦可能捕获旧setter。均补setState依赖，永久新增AST抽取实际生产callback的真实React StrictMode测试，验证B审批卡立即移除、同长度切换后裁剪B以及迟到A callback隔离；不是手抄模拟实现。
 - 最终主/独立专项均23 passed（14项store+7项hook/源码+2项实际callback），完整renderer tsc通过。主全量453项：452 passed/1 failed（4.061s，无skip），唯一仍为既有task-composer-preferences CRLF源码标记故障；排除该模块后447 passed/4.627s，无skip，不宣称全量全绿。独立额外StrictMode+真实Suspense探针验证A→B transition中B挂起、A更新只执行一次，恢复后B独立初始化且晚到A setter不影响B。代码最终APPROVE；实际调用点专项独立2/2通过并APPROVE，计划读者审APPROVE。仅本阶段文件本地提交，不push/部署。
 
-### 13.53 P2c-3 Windows实际canonical marker隔离（已完成测试与独立审阅）
+### 13.53 P2c-3 Windows实际canonical marker隔离（已提交f1fd9687）
 
 - 本阶段完成真实客户端数据路径中的必要隔离，而不是增加另一个未引用helper：在timeline merge入口以copy-on-write剥离content.opencodeProjection.livePreview，覆盖初次snapshot、timeline.snapshot、实时upsert、older page、optimistic保留及review history。两侧输入均净化，防旧缓存中的marker被保留；未带预留namespace的Codex/Claude/Dsh项保持原引用与业务语义。不修改canonical text、source、server contentHash/revision/updatedSeq，不重算服务端wire身份，不深拷贝整段历史。
 - 合法/非法livePreview均不属于canonical正文；record flags保留其余字段，非record的畸形opencodeProjection整体移除，防复制/导出不透明值夹带正文。净化不等于marker合法性验证，不赋予live资格。原始API/WS对象不就地修改，后继门禁仍必须在同次提交中读取原始输入的版本/序列，再丢弃原始正文；禁止在API层全局提前剥离，也不能从净化后的canonical重建marker证据。
@@ -1120,7 +1120,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 独立设计/范围审阅APPROVE，并补充后继约束：初始latest100并非完整seen库存，每个未知part首次携带marker一律冷播种，后续更高keyVersion真实live才显示，不能仅凭seq大于subscribe就激活。coalesce已由独立离线探针复现会丢A→无marker→A和A→B→迟到A的永久退休事实，后继必须保留原顺序生命周期流。Server分享现直接存储/公开item，客户端隔离不覆盖公开JSON；发布marker前另补Server分享净化，作为明确发布阻断，不在本阶段宣称全链路清除。
 - 实现后主专项27 passed，完整renderer tsc通过。首次专项23 passed/4 failed均因同一测试夹具给不同runtime项用了相同item ID，触发现有按ID保留较高sequence的正确合并；修正夹具唯一ID后27项全过，无生产规则放宽。主全量480项：479 passed/1 failed（3.767s，无skip），唯一仍既有task-composer-preferences.test.mjs:229的CRLF源码标记问题，未导入新模块且相关既有文件无本阶段diff。排除该模块后474 passed/3.717s、无skip，不宣称全量全绿。独立专项27 passed/0.531s及完整renderer tsc通过；计划/协议最终读者审APPROVE，独立实现最终APPROVE。额外确定seed探针：5000组深冻结/畸形namespace/特殊JSON键、15000组stale/equal/new双侧净化；与HEAD生产基线比较5000组无预留namespace的四runtime合并、另5000组snapshot(items+nextSeq)及optimistic保留均一致，不与正式用例数相加。仅本阶段7文件本地提交，不push/部署。
 
-### 13.54 P2c-3 Windows实际WS接收来源与生命周期保真（设计审通过，待13.53提交后实现）
+### 13.54 P2c-3 Windows实际WS接收来源与生命周期保真（已完成测试与独立审阅）
 
 - 目的：在实际WS/recovery路径保留未来gate需要的事实，先关闭“恢复冒充live”和“合并丢退休事实”的接线缺口。本阶段仍不调用gate、不推进generation/seen、不显示overlay或新增expiry timer；后继真正原子gate+canonical及UI验收仍单独完成。marker/Provider继续关闭，不以本阶段代替实际预览交付。
 - 本地ReceivedSessionEvent在ProtocolEventEnvelope上附只读receipt：真实WS为kind=live、原物理connection对象与onmessage开始接收时performance.now；REST恢复为kind=recovery，不伪造connection/receivedAt。原wire不就地修改，receipt不从服务端自报字段读取，也不写入canonical item/导出/网络协议。缓冲、drain、capability筛选及30Hz批提交均保留原事件/receipt对象，不在处理时重新打时间或绑定新socket。
@@ -1128,3 +1128,5 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - WS回调闭包绑定const物理socket，onopen/onmessage/onclose在任何状态/时钟修改前检查cancelled与当前物理身份；onclose立即将socket置空，close到重连间的旧回调也无效。ticket成功、失败和重连timer均以attempt代数守卫，清理使代数失效；旧失败/已排队timer不能创建重复连接或覆盖新状态。session.subscribed仅接收本会话且同WS首次有效；等待既有recovery后的后续操作必须再次确认触发订阅的物理socket。
 - 已合法入队的旧WS事件仍保留原receipt用于canonical，不因新连接重标live；已发起的REST恢复仍属session级cold事实，不因换socket直接丢整批。保持现有恢复先前/期间的因果顺序、nested recovery暂停余项、先解除recovery再drain、live capability只过滤read前旧capability，以及完整snapshot清覆盖队列语义。
 - 验证：现有buffer/cursor/recovery/Codex测试；新增coalesce退休序列与gate联用回归、receipt对象/收到时间穿过delay/drain/筛选；AST抽取实际网络effect配mock WS/clock/timer/HTTP证明onmessage、close间隙、旧ticket成功与拒绝、旧timer、等待恢复时换socket、cleanup迟到回调均不误绑/误写。专项/全量renderer/tsc后子代理独立实现审与修正，更新两文档并单独本地commit，不动其他端或真实服务。
+- 实际生产接线完成，完整renderer tsc通过；buffer/state专项28 passed，加实际effect 17项共45 passed，无skip，含1000事件/秒仍最多30批提交且全部OpenCode生命周期事件与receipt原对象保留、两组真实gate退休回归。effect测试执行生产完整网络effect、parser/reducer、serial store和buffer，只mock HTTP/WS/时钟/timer，未挂真实React UI或连接真实服务，不作为浏览器/原生联调证据。本阶段不新增原始HTTP/WS缓冲总预算或全链路内存界，相关发布前预算仍需后继owner/publisher落实。
+- 主全量505项：504 passed/1 failed（4.186s，无skip），唯一仍既有task-composer-preferences.test.mjs:229的CRLF源码标记问题；排除该模块后499 passed/3.957s、无skip，不宣称全量全绿。独立实现最终APPROVE，独立复验45 passed/0.519s、完整tsc及限定diff-check通过；另10,000组普通runtime coalesce/drain/capability与HEAD基线差分、1,000组OpenCode批次逐事件/receipt保真通过，不累加正式测试数。仅本阶段8文件本地提交，不push/部署；gate/expiry/UI与三端验收仍未完成，marker继续禁发。

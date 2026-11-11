@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { coalesceSessionEvents, createSessionEventBuffer, SESSION_EVENT_FLUSH_MS } from "../src/components/session/session-event-buffer.ts"
+import { OpenCodeLivePreviewGate } from "../src/components/session/opencode-live-preview.ts"
 
 function event(sequence, id = "message", sessionId = "session") {
   return { eventId: `event-${sequence}`, sessionId, sequence, cursor: `seq:${sequence}`,
@@ -84,3 +85,72 @@ test("a live-read barrier drains older projections once before the authoritative
   assert.deepEqual(order, [2, "live-read", 3])
   buffer.dispose()
 })
+
+for (const hint of ["session", "item", "source", "projection"]) {
+  test(`OpenCode ${hint} identity preserves unmarked and malformed upserts as barriers`, () => {
+    const changes = [event(2), event(3), event(4)]
+    for (const value of changes) {
+      if (hint === "session") value.sessionId = "opencode-fixture"
+      if (hint === "item") value.payload.item.id = "opencode-item-fixture"
+      if (hint === "source") value.payload.item.source = { runtime: "opencode" }
+      if (hint === "projection") value.payload.item.content.opencodeProjection = null
+    }
+    const merged = coalesceSessionEvents([event(1), ...changes, event(5), event(6)])
+    assert.deepEqual(merged.map(value => value.sequence), [1, 2, 3, 4, 6])
+    for (const [index, value] of changes.entries()) assert.equal(merged[index + 1], value)
+  })
+}
+
+test("OpenCode retains every lifecycle fact while still publishing at most 30 batches per second", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+  const commits = []
+  const received = []
+  const connection = {}
+  const buffer = createSessionEventBuffer(events => commits.push(events))
+  for (let sequence = 1; sequence <= 1000; sequence++) {
+    const value = { ...event(sequence, "opencode-item-fixture"), receipt: Object.freeze({ kind: "live", connection, receivedAt: Date.now() }) }
+    received.push(value)
+    buffer.push(value)
+    t.mock.timers.tick(1)
+  }
+  t.mock.timers.tick(SESSION_EVENT_FLUSH_MS)
+  assert.ok(commits.length > 20 && commits.length <= 30)
+  const committed = commits.flat()
+  assert.equal(committed.length, 1000)
+  for (const [index, value] of received.entries()) {
+    assert.equal(committed[index], value)
+    assert.equal(committed[index].receipt, value.receipt)
+    assert.equal(value.receipt.receivedAt, index)
+  }
+  buffer.dispose()
+})
+
+const scope = { sessionId: `opencode-${"a".repeat(64)}`, runtimeId: "fixture", sourceGeneration: "c6fbc64b-6391-49f5-aebe-d2e1bec4295a" }
+function previewEvent(sequence, previewId, version = 1) {
+  const value = event(sequence, `opencode-item-${"b".repeat(64)}`, scope.sessionId)
+  Object.assign(value.payload.item, {
+    type: "message", role: "assistant", status: "running",
+    source: { runtime: "opencode", runtimeId: scope.runtimeId, itemType: "text" },
+    content: { kind: "markdown", text: "canonical", opencodeProjection: {
+      version: 1, sourceGeneration: scope.sourceGeneration, hidden: false, partial: false,
+      ...(previewId ? { livePreview: { version: 1, provisional: true, previewId, keyVersion: version, text: previewId } } : {}),
+    } },
+  })
+  return value
+}
+for (const scenario of ["unmarked", "replacement"]) {
+  test(`actual gate cannot revive retired A after coalescing ${scenario} lifecycle facts`, () => {
+    const ws = {}
+    const gate = new OpenCodeLivePreviewGate(scope, ws)
+    gate.subscribe(ws, 0, 0)
+    gate.observeLive(ws, previewEvent(1, "A"), 0, 0, 0)
+    const batch = scenario === "unmarked" ? [previewEvent(2, null), previewEvent(3, "A", 2)] : [previewEvent(2, "B"), previewEvent(3, "A", 99)]
+    const retained = coalesceSessionEvents(batch)
+    let preSequence = 1
+    for (const value of retained) {
+      gate.observeLive(ws, value, preSequence, 1, 1)
+      preSequence = value.sequence
+    }
+    assert.deepEqual(gate.snapshot(ws, 1).map(value => value.previewId), scenario === "unmarked" ? [] : ["B"])
+  })
+}
