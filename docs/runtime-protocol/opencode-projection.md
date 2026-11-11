@@ -1722,6 +1722,38 @@ real three-client/browser/native acceptance are still validation gates, not
 claims that Windows/Web remain unwired. Live P0b/D4 probes also require separate
 authorization. No marker or runtime is enabled.
 
+### Android canonical projection (offline validation, owner still unwired)
+
+Android now sanitizes reserved markers before converting any timeline item to
+visible messages or rawContent JSON. It uses copy-on-write content/flag paths,
+without mutating the raw transport item or changing server version/hash facts.
+Existing projected rawContent gets minimal reserved-namespace sanitation at
+public merge/sort boundaries; ordinary text is not globally censored, and
+already-canonical flag JSON is not reparsed on every batch.
+
+Known OpenCode ordering entries retain identity, revision, updatedSeq, hidden
+state and an explicit zero-visible-row fact (emptyProjection). The zero-row
+fact is recorded even before OpenCode identity is known, but only OpenCode
+uses it as a row filter. A hidden flag is accepted only
+with strict version/generation/boolean fields and partial=false. Either side's OpenCode identity
+selects updatedSeq-first arbitration; ordinary runtimes retain their existing
+revision-or-sequence policy. Older-page equal sequences keep current ordering
+and card bodies; normal live ties prefer incoming. Both message groups are
+filtered to the selected exact revision/updatedSeq and zero-row result before empty-group branches,
+so hidden then empty-visible cannot be filled by an older row. A latest-N
+snapshot neither deletes known OpenCode versions/rows by omission nor creates
+tombstones for unknown absent IDs. Native hiding needs an explicit same-ID
+update. This is canonical inventory, not a preview seen registry or a new
+full-history memory bound.
+
+These tests compile real DTO/state/projection helpers on the JVM; controller
+call sites are reviewed but the complete Android controller/reducer/Compose
+and platform org.json are not executed by that subset. Timeline DTO Int
+narrowing, strict raw evidence, receipt/owner/timers, partial labels and Compose
+preview integration remain pending. There is no local full-JSON export in this
+Android path; Server-created sharing/public JSON still needs Server sanitation.
+No APK/device acceptance or marker publication is established here.
+
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/
 whole-session lifecycle wiring can now calibrate through the four verified

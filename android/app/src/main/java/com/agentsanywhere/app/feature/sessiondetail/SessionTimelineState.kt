@@ -21,6 +21,11 @@ data class TimelineOrderingItem(
     val orderSeq: Int,
     val revision: Int,
     val updatedSeq: Int,
+    val openCode: Boolean = false,
+    val hidden: Boolean = false,
+    // Preserve even before OpenCode identity is learned. Only OpenCode applies
+    // this fence, but a stale identity observation cannot recover lost facts.
+    val emptyProjection: Boolean = false,
 )
 
 data class TimelineMessage(

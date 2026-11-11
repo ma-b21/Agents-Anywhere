@@ -719,11 +719,13 @@ class SessionDetailController(
         val orderingItems = mergeTimelineOrderingItems(
             current.timeline.orderingItems,
             older.orderingItems,
+            incomingOpenCodeWinsTies = false,
         )
         val realMessages = mergeTimelineMessages(
             current = current.messages.filterNot { it.optimistic },
             incoming = older.messages,
             orderingItems = orderingItems,
+            incomingOpenCodeWinsTies = false,
         )
         val messages = mergeOptimistic(
             sessionId = sessionId,

@@ -32,17 +32,28 @@ internal fun mergeRemoteTimelineItems(
     incoming: List<RemoteTimelineItem>,
     replace: Boolean,
 ): TimelineProjection {
-    val latestIncoming = latestTimelineItemsById(incoming)
-    val normalizedIncoming = normalizeTimelineOrderingItems(currentOrdering, latestIncoming)
+    val openCodeIds = currentOrdering.filter { it.openCode }.mapTo(mutableSetOf()) { it.id }
+    incoming.filter { it.isOpenCodeTimelineItem() }.mapTo(openCodeIds) { it.id }
+    val latestIncoming = latestTimelineItemsById(incoming, openCodeIds).map(::canonicalTimelineItem)
+    // Carry zero-row facts with the selected version, even for equal tuples.
+    // Project once, after sanitation, rather than inferring emptiness from
+    // whichever side happens to still have a visible card during a later merge.
+    val rowsById = latestIncoming.associate { item ->
+        item.id to if (item.isHiddenOpenCodeItem()) emptyList() else item.toTimelineMessages()
+    }
+    val emptyIds = rowsById.filterValues { it.isEmpty() }.keys
+    val normalizedIncoming = normalizeTimelineOrderingItems(currentOrdering, latestIncoming, openCodeIds, emptyIds)
     val orderingItems = if (replace) {
-        normalizedIncoming
+        // A latest-N snapshot is not deletion proof for known OpenCode items.
+        // Keep its existing canonical version inventory, including zero rows.
+        mergeTimelineOrderingItems(currentOrdering.filter { it.id in openCodeIds }, normalizedIncoming)
     } else {
         mergeTimelineOrderingItems(currentOrdering, normalizedIncoming)
     }
     val normalizedOrderById = orderingItems.associateBy { it.id }
     val incomingMessages = latestIncoming.flatMap { item ->
         val orderSeq = normalizedOrderById[item.id]?.orderSeq ?: item.orderSeq
-        item.toTimelineMessages().map { it.copy(orderSeq = orderSeq) }
+        rowsById.getValue(item.id).map { it.copy(orderSeq = orderSeq) }
     }
     val messages = if (replace) {
         val previewAwareIncoming = incomingMessages.map { incomingMessage ->
@@ -52,19 +63,21 @@ internal fun mergeRemoteTimelineItems(
             }
             incomingMessage.inheritLocalAttachmentPreviews(previousVersions)
         }
-        reconcileDshAssistantActivity(sortTimelineMessages(previewAwareIncoming, orderingItems))
+        val retainedOpenCode = currentMessages.filter { normalizedOrderById[it.sourceItemId]?.openCode == true }
+        mergeTimelineMessages(retainedOpenCode, previewAwareIncoming, orderingItems)
     } else {
         mergeTimelineMessages(currentMessages, incomingMessages, orderingItems)
     }
     return TimelineProjection(orderingItems, messages)
 }
 
-private fun latestTimelineItemsById(incoming: List<RemoteTimelineItem>): List<RemoteTimelineItem> {
+private fun latestTimelineItemsById(incoming: List<RemoteTimelineItem>, openCodeIds: Set<String>): List<RemoteTimelineItem> {
     val byId = linkedMapOf<String, RemoteTimelineItem>()
     incoming.forEach { observed ->
         val existing = byId[observed.id]
-        if (existing == null || observed.revision > existing.revision ||
-            observed.updatedSeq >= existing.updatedSeq
+        if (existing == null || if (observed.id in openCodeIds) {
+                observed.updatedSeq >= existing.updatedSeq
+            } else observed.revision > existing.revision || observed.updatedSeq >= existing.updatedSeq
         ) {
             byId[observed.id] = observed
         }
@@ -574,6 +587,8 @@ internal data class TimelineProjection(
 private fun normalizeTimelineOrderingItems(
     current: List<TimelineOrderingItem>,
     incoming: List<RemoteTimelineItem>,
+    openCodeIds: Set<String>,
+    emptyIds: Set<String>,
 ): List<TimelineOrderingItem> {
     val currentById = current.associateBy { it.id }
     var maxOrderSeq = maxOf(
@@ -590,6 +605,9 @@ private fun normalizeTimelineOrderingItems(
             orderSeq = normalizedOrder,
             revision = item.revision,
             updatedSeq = item.updatedSeq,
+            openCode = item.id in openCodeIds,
+            hidden = item.isHiddenOpenCodeItem(),
+            emptyProjection = item.id in emptyIds,
         )
     }
 }
@@ -597,16 +615,27 @@ private fun normalizeTimelineOrderingItems(
 internal fun mergeTimelineOrderingItems(
     current: List<TimelineOrderingItem>,
     incoming: List<TimelineOrderingItem>,
+    incomingOpenCodeWinsTies: Boolean = true,
 ): List<TimelineOrderingItem> {
     val byId = current.associateByTo(linkedMapOf()) { it.id }
     incoming.forEach { observed ->
         val existing = byId[observed.id]
-        if (existing == null || observed.revision > existing.revision || observed.updatedSeq >= existing.updatedSeq) {
+        val openCode = observed.openCode || existing?.openCode == true
+        if (existing == null || if (openCode) {
+                observed.updatedSeq > existing.updatedSeq ||
+                    (incomingOpenCodeWinsTies && observed.updatedSeq == existing.updatedSeq)
+            } else observed.revision > existing.revision || observed.updatedSeq >= existing.updatedSeq
+        ) {
             byId[observed.id] = observed.copy(
+                openCode = openCode,
                 orderSeq = observed.orderSeq.takeIf { it > 0 }
                     ?: existing?.orderSeq?.takeIf { it > 0 }
                     ?: ((byId.values.maxOfOrNull { it.orderSeq } ?: 0) + 1),
             )
+        } else if (openCode && !existing.openCode) {
+            // A stale observation cannot change the selected body/version,
+            // but must not let message merge fall back to the ordinary OR rule.
+            byId[observed.id] = existing.copy(openCode = true)
         }
     }
     return byId.values.toList()
@@ -617,7 +646,7 @@ internal fun sortTimelineMessages(
     orderingItems: List<TimelineOrderingItem> = emptyList(),
 ): List<TimelineMessage> {
     val orderingById = orderingItems.associateBy { it.id }
-    return messages.sortedWith { left, right ->
+    return canonicalRowsAtSelectedVersion(messages, orderingById).sortedWith { left, right ->
         val leftOrder = orderingById[left.sourceItemId]?.orderSeq ?: left.orderSeq
         val rightOrder = orderingById[right.sourceItemId]?.orderSeq ?: right.orderSeq
         compareValues(leftOrder, rightOrder).takeIf { it != 0 }
@@ -626,13 +655,27 @@ internal fun sortTimelineMessages(
     }
 }
 
+private fun canonicalRowsAtSelectedVersion(
+    messages: List<TimelineMessage>,
+    orderingById: Map<String, TimelineOrderingItem>,
+): List<TimelineMessage> = messages.mapNotNull { message ->
+    val selected = orderingById[message.sourceItemId]
+    if (!message.optimistic && selected?.openCode == true &&
+        (selected.hidden || selected.emptyProjection || message.revision != selected.revision || message.updatedSeq != selected.updatedSeq)
+    ) null else canonicalTimelineMessage(message)
+}
+
 internal fun mergeTimelineMessages(
     current: List<TimelineMessage>,
     incoming: List<TimelineMessage>,
     orderingItems: List<TimelineOrderingItem> = emptyList(),
+    incomingOpenCodeWinsTies: Boolean = true,
 ): List<TimelineMessage> {
-    val currentBySource = current.filterNot { it.optimistic }.groupBy { it.sourceItemId }
-    val incomingBySource = incoming.filterNot { it.optimistic }.groupBy { it.sourceItemId }
+    val orderingById = orderingItems.associateBy { it.id }
+    // Filter BOTH sides before empty-group shortcuts. A newer empty visible
+    // version must never be filled by an older card after a hidden version.
+    val currentBySource = canonicalRowsAtSelectedVersion(current, orderingById).filterNot { it.optimistic }.groupBy { it.sourceItemId }
+    val incomingBySource = canonicalRowsAtSelectedVersion(incoming, orderingById).filterNot { it.optimistic }.groupBy { it.sourceItemId }
     val sourceIds = currentBySource.keys + incomingBySource.keys
     return sourceIds.flatMap { sourceId ->
         val currentGroup = currentBySource[sourceId].orEmpty()
@@ -643,7 +686,9 @@ internal fun mergeTimelineMessages(
         val incomingRevision = incomingGroup.maxOf { it.revision }
         val currentUpdatedSeq = currentGroup.maxOf { it.updatedSeq }
         val incomingUpdatedSeq = incomingGroup.maxOf { it.updatedSeq }
-        if (incomingRevision > currentRevision || incomingUpdatedSeq >= currentUpdatedSeq) {
+        val incomingWins = if (orderingById[sourceId]?.openCode == true) incomingOpenCodeWinsTies
+            else incomingRevision > currentRevision || incomingUpdatedSeq >= currentUpdatedSeq
+        if (incomingWins) {
             incomingGroup.map { incomingMessage ->
                 incomingMessage.inheritLocalAttachmentPreviews(currentGroup)
             }
