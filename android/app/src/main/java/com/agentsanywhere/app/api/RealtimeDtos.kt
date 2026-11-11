@@ -29,6 +29,7 @@ data class RemoteSessionEventEnvelope(
     val sessionId: String,
     val emittedAt: String?,
     val payload: RemoteSessionEventPayload,
+    val wireEvidence: SessionWireEvidence? = null,
 )
 
 data class RemoteSessionEventPayload(

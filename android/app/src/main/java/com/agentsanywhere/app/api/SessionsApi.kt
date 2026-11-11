@@ -680,6 +680,7 @@ class SessionsApi(
                     ?.toRemoteRuntimePermissionCatalog(),
                 eventCursor = payloadCursor,
             ),
+            wireEvidence = SessionWireEvidence(value),
         )
     }
 

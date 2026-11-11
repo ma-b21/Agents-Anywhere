@@ -3,6 +3,9 @@ package com.agentsanywhere.app.feature.realtime
 import com.agentsanywhere.app.api.RealtimeTransport
 import com.agentsanywhere.app.api.RemoteSessionEventEnvelope
 import com.agentsanywhere.app.api.eventCursorSequence
+import com.agentsanywhere.app.api.SessionEventOrigin
+import com.agentsanywhere.app.api.SessionEventReceipt
+import com.agentsanywhere.app.api.withReceipt
 import com.agentsanywhere.app.feature.auth.AuthSessionReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -21,12 +24,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-class SessionRealtimeController(
+class SessionRealtimeController internal constructor(
     private val transport: RealtimeTransport,
     private val sessionStore: AuthSessionReader,
     private val clientId: String,
-    private val retryDelay: (Int) -> Long = ::reconnectDelayMillis,
+    private val retryDelay: (Int) -> Long,
+    private val clock: () -> Double,
 ) {
+    // Preserve the original four-argument/trailing-lambda retryDelay form.
+    constructor(
+        transport: RealtimeTransport,
+        sessionStore: AuthSessionReader,
+        clientId: String,
+        retryDelay: (Int) -> Long = ::reconnectDelayMillis,
+    ) : this(transport, sessionStore, clientId, retryDelay, SessionMonotonicClock::now)
+
     private val retryNow = Channel<Unit>(Channel.CONFLATED)
     private val connectionLock = Any()
     private val activeSocket = AtomicReference<WebSocket?>()
@@ -82,7 +94,8 @@ class SessionRealtimeController(
                 activeConnectionGeneration.set(connectionGeneration)
             }
 
-            val incoming = Channel<String>(Channel.UNLIMITED)
+            val connection = Any() // One referential token per physical WS.
+            val incoming = Channel<SessionWireFrame>(Channel.UNLIMITED)
             var socket: WebSocket? = null
             val opened = AtomicBoolean(false)
             val openSignal = CompletableDeferred<Boolean>()
@@ -95,7 +108,7 @@ class SessionRealtimeController(
                 if (!isCurrentConnection(connectionGeneration)) return@launch
                 socket = transport.openWebSocket(
                     transport.sessionWebSocketUrl(serverUrl, sessionId, ticket.ticket),
-                    channelListener(incoming) {
+                    SessionFrameListener(incoming, connection, clock) {
                         opened.set(true)
                         openSignal.complete(true)
                         if (isCurrentConnection(connectionGeneration)) {
@@ -137,6 +150,7 @@ class SessionRealtimeController(
                                 accessToken = accessToken,
                                 sessionId = sessionId,
                                 initialCursor = recoveryCursor,
+                                connection = connection,
                                 onEvents = { events ->
                                     if (isCurrentConnection(connectionGeneration)) onEvents(events)
                                 },
@@ -185,7 +199,7 @@ class SessionRealtimeController(
                     // postpone the flush. The reducer merges complete item revisions.
                     val flushDeadline = System.nanoTime() + EVENT_BATCH_WINDOW_MILLIS * 1_000_000L
                     val batch = mutableListOf<RemoteSessionEventEnvelope>()
-                    transport.parseSessionMessage(firstMessage)?.let(batch::add)
+                    transport.parseSessionMessage(firstMessage.text)?.withReceipt(firstMessage.receipt)?.let(batch::add)
                     var timelineEvents = batch.count(RemoteSessionEventEnvelope::isTimelineUpsert)
                     while (timelineEvents < MAX_TIMELINE_EVENT_BATCH_SIZE && batch.size < MAX_WIRE_EVENT_BATCH_SIZE) {
                         val remaining = remainingBatchMillis(flushDeadline)
@@ -193,8 +207,8 @@ class SessionRealtimeController(
                         val message = withTimeoutOrNull(remaining) {
                             incoming.receiveCatching().getOrNull()
                         } ?: break
-                        transport.parseSessionMessage(message)?.let { event ->
-                            batch += event
+                        transport.parseSessionMessage(message.text)?.let { event ->
+                            batch += event.withReceipt(message.receipt)
                             if (event.isTimelineUpsert()) timelineEvents += 1
                         }
                     }
@@ -267,12 +281,14 @@ class SessionRealtimeController(
         accessToken: String,
         sessionId: String,
         initialCursor: String,
+        connection: Any,
         onEvents: suspend (List<RemoteSessionEventEnvelope>) -> Unit,
         onCursorAdvanced: suspend (String) -> Unit,
         onSnapshotRequired: suspend (reason: String) -> Unit,
     ) {
         var after = initialCursor
         repeat(MAX_RECOVERY_PAGES) {
+            val receipt = SessionEventReceipt(SessionEventOrigin.Recovery, connection, attempt = Any())
             val response = transport.recoverSessionEvents(serverUrl, accessToken, sessionId, after)
             // Blocking HTTP need not observe coroutine cancellation. Check at
             // return before any callback can publish a now-cancelled result.
@@ -281,7 +297,7 @@ class SessionRealtimeController(
                 onSnapshotRequired("events.snapshotRequired")
                 return
             }
-            val events = response.events.sortedWith(
+            val events = response.events.map { it.withReceipt(receipt) }.sortedWith(
                 compareBy<RemoteSessionEventEnvelope> { it.sequence }.thenBy { it.eventId },
             )
             if (events.isNotEmpty()) {

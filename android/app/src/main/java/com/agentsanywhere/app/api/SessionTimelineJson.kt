@@ -25,6 +25,7 @@ internal fun JSONObject.toRemoteTimelineItem(): RemoteTimelineItem {
         createdAt = optString("createdAt", ""),
         updatedAt = optNullableString("updatedAt"),
         contentHash = optString("contentHash", ""),
+        wireEvidence = SessionWireEvidence(this),
     )
 }
 

@@ -1751,8 +1751,9 @@ The canonical phase's base tests compile real DTO/state/projection helpers on
 the JVM, without the full controller/reducer/Compose. Its independent expanded
 review also executes the real reducer. Neither subset executes platform
 org.json or an APK. The later numeric phase below executes more of the real
-controller chain, but raw provenance/receipt/owner/timers, partial labels and
-Compose preview integration remain pending. There is no local full-JSON export in this
+controller chain, and the receipt phase below preserves raw provenance and local
+receive context. Serial owner/timers, partial labels and Compose preview
+integration remain pending. There is no local full-JSON export in this
 Android path; Server-created sharing/public JSON still needs Server sanitation.
 No APK/device acceptance or marker publication is established here.
 
@@ -1793,8 +1794,50 @@ Offline tests compile the real API, controller, reducer and realtime production
 closure with cached library jars, not cached old DTO classes or API/enum stubs.
 In-memory HTTP/WS fixtures execute real parsers and the realtime controller;
 they do not open sockets or validate actual Android lifecycle/Compose behavior.
-SDK/Gradle/APK, platform org.json, receipt/physical-WS ownership, temporary UI,
+SDK/Gradle/APK, platform org.json, serial physical-WS ownership, temporary UI,
 Server share sanitation and Connector publication remain separate gates.
+
+### Android borrowed wire evidence and local receive receipts (offline)
+
+Real item/event JSON decoders now attach optional short-lived evidence containing
+the original JSONObject reference. Item evidence points only at the item, not
+back at its entire envelope/page. Raw content/source children remain shared:
+this is borrowed mutable JSON, not an immutable identity/freshness proof. A DTO
+copy can retain stale evidence. A future serial owner must revalidate raw
+identity, tuple/scope and the actual canonical winner in one transaction.
+
+Evidence and receipts are ordinary public classes needed by public DTO types,
+with internal constructors/fields and fixed redacted toString. They have no
+generated data-class components. Projection clears evidence even when there is
+no marker, so canonical DTOs, ordering and messages do not carry it. Raw input,
+source and server hash/version facts are not mutated. This does not make the
+enclosing DTO's existing text/content fields log-safe.
+
+The session-only WebSocket listener samples a local monotonic clock exactly once
+at onMessage entry, before queuing. The receipt contains origin=Live, the
+referential token of that physical connection and that original receivedAt.
+Parsing/queuing/batching/copying does not resample it or accept wire-reported
+receipt fields. Each HTTP recovery page gets a fresh local attempt token taken
+before the request, origin=Recovery, the current physical-connection token and
+no receivedAt. REST/snapshot items have
+raw evidence but no receipt yet. DTO-only transports never acquire fabricated
+raw evidence. The dashboard listener is unchanged.
+
+The default receive clock shares one System.nanoTime-relative origin in
+milliseconds, also available to the future owner; it is not Android
+elapsedRealtime, a wall clock, or device sleep/background TTL acceptance.
+Invalid injected clock values are preserved for fail-closed validation, not
+repaired. Receipt tokens do not reference sockets or controllers. The original
+public retryDelay constructor forms, including trailing lambda, remain valid;
+the explicit five-argument clock injection seam is internal.
+
+Thirty-Hz transport batches preserve every original event, receipt and order,
+including A-to-unmarked-to-A. This is not yet a per-event canonical/gate
+transaction and proves no gate retirement lifecycle. Unconsumed queues/last
+batches can retain raw JSON; there is no prompt-GC or bounded-memory claim.
+The unbounded raw queue budget remains a release blocker. Serial owner,
+REST-attempt/canonical association, foreground/disconnect fencing, owned expiry
+and Compose preview are still pending. No marker or provider is enabled.
 
 No enabled runtime history API, live incremental adapter or complete
 synchronization is delivered here. Internal scheduling and whole-directory/

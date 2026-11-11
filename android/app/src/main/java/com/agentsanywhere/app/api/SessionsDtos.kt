@@ -199,6 +199,7 @@ data class RemoteTimelineItem(
     val createdAt: String,
     val updatedAt: String?,
     val contentHash: String = "",
+    val wireEvidence: SessionWireEvidence? = null,
 )
 
 data class RemoteRpcResponse(

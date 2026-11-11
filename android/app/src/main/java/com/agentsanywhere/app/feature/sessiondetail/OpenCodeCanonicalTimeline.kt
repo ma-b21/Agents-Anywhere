@@ -11,7 +11,8 @@ import org.json.JSONObject
  */
 internal fun canonicalTimelineItem(item: RemoteTimelineItem): RemoteTimelineItem {
     val content = canonicalTimelineContent(item.content)
-    return if (content === item.content) item else item.copy(content = content)
+    return if (content === item.content && item.wireEvidence == null) item
+        else item.copy(content = content, wireEvidence = null)
 }
 
 internal fun canonicalTimelineContent(content: JSONObject): JSONObject {

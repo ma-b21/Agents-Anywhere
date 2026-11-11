@@ -5,11 +5,13 @@ import com.agentsanywhere.app.feature.auth.AuthSessionReader
 import com.agentsanywhere.app.feature.auth.NativeAuthSnapshot
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import okhttp3.*
 import okio.ByteString
 import org.json.JSONArray
@@ -35,28 +37,41 @@ class SessionRealtimeSequenceTest {
         override fun cancel() = Unit
     }
 
-    private inner class MemoryTransport(val firstFrames: List<String>, val parser: RealtimeApi = RealtimeApi()) : RealtimeTransport by parser {
+    private inner class MemoryTransport(
+        val firstFrames: List<String>, val parser: RealtimeApi = RealtimeApi(),
+        val secondFrames: List<String> = listOf("""{"type":"keepalive"}"""), val dropRaw: Boolean = false,
+    ) : RealtimeTransport by parser {
         val opens = AtomicInteger()
         val secondOpen = CompletableDeferred<Unit>()
         val recoveryStarted = CompletableDeferred<String>()
         val recoveryResponse = CompletableFuture<JSONObject>()
         val cancelRecovery = AtomicBoolean(false)
+        val recoveryPages = ConcurrentLinkedQueue<JSONObject>()
+        val requestedCursors = CopyOnWriteArrayList<String>()
+        val listeners = CopyOnWriteArrayList<WebSocketListener>()
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        override fun parseSessionMessage(text: String): RemoteSessionEventEnvelope? = parser.parseSessionMessage(text)?.let {
+            if (dropRaw) it.copy(wireEvidence = null) else it
+        }
         override fun createSessionTicket(serverUrl: String, authorizationToken: String, clientId: String, sessionId: String) = RemoteWsTicket("test", "", "")
         override fun sessionWebSocketUrl(serverUrl: String, sessionId: String, ticket: String) = "https://unit.invalid/"
         override fun openWebSocket(url: String, listener: WebSocketListener): WebSocket {
             val socket = MemorySocket()
+            listeners.add(listener)
+            sockets.add(socket)
             val response = Response.Builder().request(socket.request()).protocol(Protocol.HTTP_1_1).code(101).message("test").build()
             listener.onOpen(socket, response)
             if (opens.incrementAndGet() == 1) firstFrames.forEach { listener.onMessage(socket, it) }
             else {
                 secondOpen.complete(Unit)
-                listener.onMessage(socket, """{"type":"keepalive"}""")
+                secondFrames.forEach { listener.onMessage(socket, it) }
             }
             return socket
         }
         override fun recoverSessionEvents(serverUrl: String, authorizationToken: String, sessionId: String, after: String): RemoteEventRecoveryResponse {
             recoveryStarted.complete(after)
-            val response = recoveryResponse.get(4, TimeUnit.SECONDS)
+            requestedCursors.add(after)
+            val response = recoveryPages.poll() ?: recoveryResponse.get(4, TimeUnit.SECONDS)
             if (cancelRecovery.get()) throw CancellationException("synthetic independent child cancellation")
             return parser.parseSessionRecovery(response, after)
         }
@@ -68,17 +83,19 @@ class SessionRealtimeSequenceTest {
         override fun readAccessToken() = error("Use atomic snapshot")
     }
 
-    private inner class Run(val transport: MemoryTransport) {
+    private inner class Run(val transport: MemoryTransport, clock: () -> Double = { 10.0 }) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val delivered = CopyOnWriteArrayList<RemoteSessionEventEnvelope>()
         val cursor = AtomicReference("seq:0")
         val failed = CompletableDeferred<String>()
         val liveDelivered = CompletableDeferred<Unit>()
         val advanced = CopyOnWriteArrayList<String>()
-        val job = SessionRealtimeController(transport, auth, "test", retryDelay = { 1L }).start(
+        val batches = Channel<List<RemoteSessionEventEnvelope>>(Channel.UNLIMITED)
+        val job = SessionRealtimeController(transport, auth, "test", retryDelay = { 1L }, clock = clock).start(
             scope, "session", cursor = { cursor.get() },
             onEvents = { events ->
                 delivered.addAll(events)
+                batches.trySend(events)
                 events.maxByOrNull { it.sequence }?.let { event ->
                     if (event.sequence > (eventCursorSequence(cursor.get()) ?: 0)) cursor.set(event.cursor)
                 }
@@ -93,6 +110,7 @@ class SessionRealtimeSequenceTest {
             transport.recoveryResponse.complete(JSONObject().put("events", JSONArray()).put("nextCursor", "seq:0"))
             job.cancelAndJoin()
             scope.cancel()
+            batches.close()
         }
     }
 
@@ -183,5 +201,102 @@ class SessionRealtimeSequenceTest {
                 assertEquals(1, transport.opens.get())
             } finally { run.stop() }
         }
+    }
+
+    @Test fun queuedLiveKeepsReceiveTimeAndRecoveryNeverGainsLiveReceipt() = runBlocking {
+        val now = AtomicReference(10.25)
+        val forged = wire(3).put("receivedAt", 999).put("origin", "recovery").put("connection", "FORGED")
+        val transport = MemoryTransport(listOf(wire(0, "session.subscribed").toString(), forged.toString()))
+        val run = Run(transport) { now.get() }
+        try {
+            withTimeout(5000) {
+                transport.recoveryStarted.await()
+                now.set(100_000.0)
+                transport.recoveryResponse.complete(JSONObject().put("events", JSONArray().put(wire(1)).put(wire(2))).put("nextCursor", "seq:2"))
+                run.liveDelivered.await()
+            }
+            val recovered = run.delivered.filter { it.sequence == 1L || it.sequence == 2L }.map { it.wireEvidence!!.receipt!! }
+            val live = run.delivered.single { it.sequence == 3L }.wireEvidence!!.receipt!!
+            assertEquals(SessionEventOrigin.Live, live.origin)
+            assertEquals(10.25, live.receivedAt!!, 0.0)
+            assertNull(live.attempt)
+            for (receipt in recovered) {
+                assertEquals(SessionEventOrigin.Recovery, receipt.origin)
+                assertNull(receipt.receivedAt)
+                assertNotNull(receipt.attempt)
+                assertSame(live.connection, receipt.connection)
+            }
+            assertSame(recovered.first().attempt, recovered.last().attempt)
+        } finally { run.stop() }
+    }
+
+    @Test fun eachRecoveryPageHasAnIndependentAttemptInTheSamePhysicalConnection() = runBlocking {
+        val transport = MemoryTransport(listOf(wire(0, "session.subscribed").toString(), wire(3).toString()))
+        transport.recoveryPages.add(JSONObject().put("events", JSONArray().put(wire(1))).put("nextCursor", "seq:2"))
+        transport.recoveryPages.add(JSONObject().put("events", JSONArray().put(wire(2))).put("nextCursor", "seq:2"))
+        val run = Run(transport)
+        try {
+            withTimeout(5000) { run.liveDelivered.await() }
+            assertEquals(listOf("seq:0", "seq:2"), transport.requestedCursors.toList())
+            val receipts = run.delivered.filter { it.sequence == 1L || it.sequence == 2L }.map { it.wireEvidence!!.receipt!! }
+            assertSame(receipts[0].connection, receipts[1].connection)
+            assertNotSame(receipts[0].attempt, receipts[1].attempt)
+            assertTrue(receipts.all { it.origin == SessionEventOrigin.Recovery && it.receivedAt == null })
+        } finally { run.stop() }
+    }
+
+    @Test fun transportWithoutRawEvidenceCannotAcquireReceiptFromDtoReconstruction() = runBlocking {
+        val run = Run(MemoryTransport(listOf(wire(3).toString()), dropRaw = true))
+        try {
+            withTimeout(5000) { run.liveDelivered.await() }
+            assertNull(run.delivered.single().wireEvidence)
+        } finally { run.stop() }
+    }
+
+    @Test fun reconnectUsesDistinctPhysicalIdentityNotJustEqualGenerationValues() = runBlocking {
+        val transport = MemoryTransport(listOf(wire(1).toString()), secondFrames = listOf(wire(2).toString()))
+        val run = Run(transport)
+        try {
+            withTimeout(5000) {
+                val first = run.batches.receive().single().wireEvidence!!.receipt!!
+                transport.listeners[0].onFailure(transport.sockets[0], IllegalStateException("synthetic disconnect"), null)
+                transport.secondOpen.await()
+                val second = run.batches.receive().single().wireEvidence!!.receipt!!
+                assertEquals(SessionEventOrigin.Live, first.origin)
+                assertEquals(SessionEventOrigin.Live, second.origin)
+                assertNotSame(first.connection, second.connection)
+            }
+        } finally { run.stop() }
+    }
+
+    @Test fun aUnmarkedAEventsAndOriginalReceiptTimesSurviveTheActualBatch() = runBlocking {
+        fun candidate(seq: Int, marked: Boolean): String {
+            val flags = JSONObject().put("version", 1).put("hidden", false).put("partial", false)
+            if (marked) flags.put("livePreview", JSONObject().put("previewId", "A").put("text", "PRIVATE"))
+            val item = JSONObject().put("id", "part").put("sessionId", "session").put("type", "message")
+                .put("source", JSONObject().put("runtime", "opencode")).put("updatedSeq", seq)
+                .put("content", JSONObject().put("kind", "markdown").put("opencodeProjection", flags))
+            return wire(seq).put("payload", JSONObject().put("item", item)).toString()
+        }
+        val samples = AtomicInteger(10)
+        val run = Run(MemoryTransport(listOf(candidate(1, true), candidate(2, false), candidate(3, true)))) { samples.getAndIncrement().toDouble() }
+        try {
+            withTimeout(5000) { run.liveDelivered.await() }
+            assertEquals(listOf(1L, 2L, 3L), run.delivered.map { it.sequence })
+            assertEquals(listOf(10.0, 11.0, 12.0), run.delivered.map { it.wireEvidence!!.receipt!!.receivedAt })
+            assertEquals(listOf(true, false, true), run.delivered.map {
+                it.wireEvidence!!.raw.getJSONObject("payload").getJSONObject("item").getJSONObject("content").getJSONObject("opencodeProjection").has("livePreview")
+            })
+            assertEquals(13, samples.get())
+            for (event in run.delivered) assertSame(event.wireEvidence, event.copy().wireEvidence)
+        } finally { run.stop() }
+    }
+
+    @Test fun originalRetryDelayTrailingLambdaConstructorStillCompiles() {
+        val transport = MemoryTransport(emptyList())
+        assertNotNull(SessionRealtimeController(transport, auth, "test"))
+        assertNotNull(SessionRealtimeController(transport, auth, "test") { 50L })
+        assertNotNull(SessionRealtimeController(transport, auth, "test", { 50L }))
+        assertNotNull(SessionRealtimeController(transport, auth, "test", retryDelay = { 50L }))
     }
 }
