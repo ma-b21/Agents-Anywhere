@@ -1,8 +1,10 @@
 # OpenCode 2.x 接入 Agents Anywhere：开发与验收计划（2.2.5协议基线）
 
-状态（2026-11-11）：P0a、P1及P2只读同步的代码与离线验收已完成，最终收口记录见13.63。P2已接通REST/SSE、库存/历史/后台状态、漏事件补偿、严格Server回执、临时流式预览与三端生命周期；OpenCode Provider在既有三种Provider之后注册，不自动创建/启动/附着实例，写能力仍为空。实际scoped同步器健康运行时才报告synchronizationReady=True。Android最小Compose展示已接线，但本机没有Android SDK，未做Compose类型编译/APK/真机验收；Windows/Web也未做真实浏览器/原生E2E。没有执行真实OpenCode或模型请求，不把离线通过表述为已可日用。尚未部署/推送，P0b/D4真实测试授权仍单独确认。
+当前状态（2026-11-25）：P3服务生命周期、随包CLI接线、Connector原生会话控制与Server配套已实现，通过离线回归及独立代码审阅，详情见13.66。保持现有Python Connector架构，以官方桌面端服务管理和原生协议为主要参考；不新增SSH、Node桥接或第二套远控服务器。真实OpenCode CLI闭环尚未执行，P0b/P3整体验收仍未完成，写能力默认关闭；本轮仅本地提交，不推送、部署或操作主力服务。
 
-剩余工作口径：P2实现收口不等于完整OpenCode接入。仍有真实服务/设备验收，以及P3前置的复用/CLI兜底启动、P0b授权探针、P3创建/发送/steer/停止、P4目录/问答/附件/命令、P5–P7三端完整交互和P8联合/资源验收。用户已确认扩展生命周期边界并放宽版本策略，本轮进入这部分P3前置准备；本轮版本改动不等于启动器或写操作已实现，不安装依赖或操作主力服务。撤回此前缺乏依据的工期估算，不再用零散子阶段代表整体进度。13.12–13.63保留为历史实施记录，最新边界以本页、5.2及13.64为准。
+历史基线（2026-11-11，P2提交时）：P0a、P1及P2只读同步的代码与离线验收已完成，最终收口记录见13.63。P2已接通REST/SSE、库存/历史/后台状态、漏事件补偿、严格Server回执、临时流式预览与三端生命周期；当时Provider不自动创建/启动/附着实例、写能力为空。当前P3已加入按需启动和受门禁控制的写实现，不应再以这段历史状态判断当前代码。Android仍未做Compose类型编译/APK/真机验收，Windows/Web也未做真实UI E2E；无真实OpenCode或模型请求，不把离线通过表述为已可日用。
+
+剩余工作口径：当前P3代码与离线验证不等于完整OpenCode接入。下一门禁为隔离真实CLI的启动、创建/queue/steer/interrupt及恢复验收；P4目录/问答/附件/命令、P5–P7三端完整交互、P8联合/资源与真实设备验收尚未完成。P3不扩展为SSH接入或三端完整适配。主力服务操作、真实模型费用和发布不在本轮范围；隔离零费用本机模型替身方案已询问，尚未获答复，未执行。13.12–13.65为历史记录，最新进度以本页、5.2及13.66为准。
 
 调研日期：2026-11-10。目标读者：实施者、代码审阅者和使用自托管服务的维护者。
 
@@ -111,7 +113,7 @@ AA 新代码只连接用户的 AA Server 和明确选择的本机 OpenCode 服�
 
 ### 5.2 首版配置约束（产品边界已确认）
 
-- 连接策略：现有实现仍是attach-only，后续改为复用优先、服务缺失时受控启动；每个Connector首版最多一个OpenCode实例，独立runtimeId，不影响已有Codex实例。发现/静态配置校验不得启动进程；只在用户启用/启动该runtime时进入按需启动。
+- 连接策略：当前已实现并离线验证复用优先、服务缺失时受控启动，13.65的审阅问题已按13.66修正；真实原生启动尚未验收。每个Connector首版最多一个OpenCode实例，独立runtimeId，不影响已有Codex实例。发现/静态配置校验不启动进程；只在用户启用/启动该runtime时进入按需启动。discovery默认auto，可显式attach；显式endpoint只attach。
 - 自动发现：按 2.2.5 官方 Service.discover 的注册记录契约读取；确切路径、XDG/Windows 默认值在 P0 核对，不猜端口。
 - 可选显式 endpoint：只接受同机回环 HTTP/HTTPS；跨机器通过部署另一个 AA Connector 实现。本期不允许任意远端 URL。
 - 认证：发现记录可能含 password，Endpoint 支持可选 Basic auth；不能假定所有 V2 必须有密码或 username 固定。首选本机记录；手动配置用 passwordEnv 等本地环境变量引用，Server 不保存/回传明文密码。
@@ -122,7 +124,8 @@ AA 新代码只连接用户的 AA Server 和明确选择的本机 OpenCode 服�
 - CLI选择次序：显式配置路径 → 系统PATH CLI → 桌面安装附带CLI → AA随包CLI；仅执行本地候选，不临时联网安装。版本依据实际CLI自报和服务/api/info，桌面version文件只作候选线索，不使用可能属于Bun的PE版本代替OpenCode版本。不因版本字符串不同替换活服务，不用更旧兜底CLI打开已由更新版本使用的共享存储；不能确认安全时提示升级或选择本地CLI。
 - 默认使用同一用户原生数据/配置位置（含已有XDG等设置），不为“打通会话”复制数据库或新建隔离产品目录；优先让桌面/TUI附着同一服务。AA测试单独隔离，不读取真实密钥。原生CLI参数、环境和注册行为需核对源码并通过隔离实测，未实现前不承诺桌面会自动附着。
 - 版本策略：2.2.5为协议/fixture基线，运行时接受`>=2.2.5 <3.0.0`稳定版，允许可选v前缀及SemVer构建后缀，拒绝缺失/空白/预发布。不为2.2.6等逐patch设白名单；保留原始版本和认证、响应结构、注册匹配及来源连续性校验。major变化默认给明确不支持提示，确认协议后适配；同major实际破坏接口同样返回明确错误，不能声称已验证所有未来2.x。
-- 随包CLI可为可复现构建固定具体发行版、下载来源/哈希/许可证，这不等于运行时只允许该版本；需补Windows/Connector打包资产、缺失提示和离线启动测试，不在此轮自动下载或修改用户安装。
+- 随包CLI为可复现构建固定2.2.6官方发行归档、来源/SHA256/许可证，不改变运行时稳定2.x兼容策略。已接Windows/Connector资源路径、完整资源清单及签名后验证；本轮仅合成资产测试，未下载真实归档、签名或生成安装包，不修改用户安装。
+- 业务写入双重门禁：保留Server按请求的客户端特性检查；Connector还必须本地设置`AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1`，默认关闭，未开启时send/steer/interrupt不报告可用、全部runtime写入口拒绝。Server特性头不能绕过本地门禁。该开关仅供受控验收，不表示三端已完成适配或已获准日用。
 
 ### 5.3 身份与所有权
 
@@ -141,7 +144,7 @@ AA 新代码只连接用户的 AA Server 和明确选择的本机 OpenCode 服�
 
 | AA 入口/事实 | OpenCode 2.2.5 对应 | 必须保留的语义 |
 | --- | --- | --- |
-| discovery / validate / start | 官方发现记录、GET /api/info；后续受控CLI启动 | discovery/validate只读；start优先连接，确认无服务后才按5.2选择CLI启动；现有代码尚无启动器 |
+| discovery / validate / start | 官方发现记录、GET /api/info、serve --service | discovery/validate只读；start优先连接，确认无服务后按5.2选择CLI受控启动；代码与离线测试见13.66，原生启动待验收 |
 | list_sessions / inventory | GET /api/session，游标分页 | 全部页成功才报告完整库存；循环 cursor/截断/超时不能标全量 |
 | snapshot / timeline | GET /api/session/{sessionID}/message，游标分页 | 稳定原生消息/part ID；分页历史不伪称完整快照 |
 | create_and_start_session | POST /api/session，再 POST .../prompt | 创建时选 cwd、agent、model；先绑定，再投递；区分创建/投递失败 |
@@ -353,7 +356,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 1 | P0a | 固定2.2.5路由/事件/身份契约，脱敏fixture、fake服务和隔离方案 | 无模型离线校验；把待原生运行证明的项目列给P0b，不操作主力服务 | 协议事实、测试基础和文档 |
 | 2 | P1 | 可选Agent/typedForm契约、Server目录转发/请求门禁、notice可靠ACK规则 | 契约与旧消费者、全部OpenCode写入口、Codex回归通过 | 通用契约与Server；必要时先提交可独立验证的契约 |
 | 3 | P2 | Connector Provider、只读发现、分页历史、实时投影、后台状态和断线补偿 | 分页/ACK/崩溃/重连/超限故障注入通过，不依赖切换会话刷新；无模型阶段可先推进 | Connector只读同步与测试 |
-| 3后 | P3前置（新增；待实现） | 现有服务复用、本地/桌面/随包CLI候选、按需启动、注册/数据位置共享、启动归属与并发单启动、打包资产 | 离线假进程/HTTP验证无服务启动、活服务零启动、不兼容/鉴权失败不替换、中文空格路径、超时/取消/启动竞争、普通停止不杀共享服务；隔离原生无模型smoke另获D4授权，随包文件验证来源/哈希/许可 | 交付可运行生命周期链路与相应打包接线；版本策略先单独落地，不能把计划写成已交付 |
+| 3后 | P3前置（代码/离线完成） | 现有服务复用、本地/桌面/随包CLI候选、按需启动、注册/数据位置共享、启动归属与并发单启动、打包资产 | 离线假进程/HTTP与资源完整性测试通过；隔离真实启动、真实归档/签名与安装包尚未验收 | 与本轮共享runtime接线的P3控制代码同一里程碑提交，各模块分别独立审阅；见13.66 |
 | 4 | P0b → P3 | 获授权的原生探针，随后实现创建、发送、steer、停止与投递恢复 | 原生幂等/身份/queue与steer/中断边界有证据；失败后能继续、消息不重复、投递未知不自动重发 | 探针证据与Connector写操作分别提交 |
 | 5a | P4a | 动态模型/variant/Agent目录，项目上下文、TTL、显式刷新 | 首条plan、目录迟到响应和跨项目隔离通过 | 目录与选择 |
 | 5b | P4b | 审批、typedForm、pending补偿与settled防重开 | optional/0/false/条件/hidden、多端处理、Codex v1表单回归通过 | 审批与问答 |
@@ -362,7 +365,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | 6 | P5 → P6 → P7 | Android → Windows → Web，逐端完成发现/选择/Composer/卡片 | 每端测试/构建与Codex回归；真机或安装测试未做须明确记录，不能写成已验收 | 三端各自独立提交，不混为一个大commit |
 | 7 | P8 | 三端/TUI同源联调、Codex联合负载、资源与隐私检查、升级回滚说明 | 首版范围全部有证据；Windows安装包在对应阶段构建并记录路径/哈希，稳定版仍需联合验收 | 验收文档；推送/发布另获授权 |
 
-最新边界纳入按需启动与随包兜底，仍排除静默在线升级/替换或关闭外部服务、跨机器OpenCode API、Goal、全量slash、@补全。现有接口的必要通用扩展保留，Codex回归门禁不削减。P0a/P1/P2已完成，下一步是上述P3前置；产品边界确认不等于P0b原生行为已验证或模型测试已授权。
+最新边界纳入按需启动与随包兜底，仍排除静默在线升级/替换或关闭外部服务、跨机器OpenCode API、Goal、全量slash、@补全。现有接口的必要通用扩展保留，Codex回归门禁不削减。P0a/P1/P2及P3代码/离线里程碑已完成，下一步为P0b/P3真实验收；产品边界确认不等于原生行为已验证或模型测试已授权。
 
 ### P0a：源码/离线事实与隔离准备（P1/P2前置，无模型实验）
 
@@ -379,7 +382,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P0b：授权的原生写入/模型探针（P3/P4能力开放前置）
 
-- [ ] 在用户允许的资源/模型/费用上限内，隔离验证prompt自定义id重复/超时、创建恢复、queue/steer/stop、首条plan、事件/历史ID和附件payload；记录实际2.2.5结果。
+- [ ] 在用户允许的资源/模型/费用上限内，隔离验证prompt自定义id重复/超时、创建恢复、queue/steer/stop、首条plan、事件/历史ID和附件payload；记录实际验收版本及与2.2.5契约基线的差异，不将2.2.6结果冒称2.2.5实测。
 - [ ] 验证连接所选服务的TUI与独立TUI可见性、外部切换/中断竞态、模型目录作用域、hidden omission与表单默认行为。
 - [ ] 冻结实际支持矩阵：有证据则支持；无法确认的写能力保持关闭并记录阻断，不自动扩大版本范围或调用预算。
 - 完成条件：写语义与身份链能指导实现；可在P2薄传输就绪后用专用探针进行，不要求P3产品代码先写完。没有模型授权时此阶段等待，不影响无模型开发。
@@ -414,12 +417,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P3：创建/发送/steer/停止与投递恢复
 
-- [ ] 前置生命周期交付：按5.2完成复用优先、本地/桌面/随包CLI候选、受控单启动、共享数据位置及打包；发现/校验不启动、外部服务不替换/关闭，故障与竞争测试通过。本轮先修订计划和版本准入，不把该项标完成。
-- [ ] 先通过P0b相关门禁；实现接管、创建绑定、创建时agent/model参数校验与传递、显式queue/steer、resume=false停止、投递未知及AA内串行化；TUI协作限制可见。
-- [ ] 完成clientMessageId/inbox/message关联与本地pending清理，终态后输入解锁；校验新旧执行竞争。
-- [ ] 测重复文本/附件-only/连续steer/HTTP受理后超时/首prompt失败/多端与TUI并发/断线丢终态。
-- 完成条件：真实隔离2.2.5可完成闭环，失败不锁死、无重复消息、未知结果不自动重投。
-- 建议提交：opencode操作与状态恢复。
+- [x] 生命周期代码/离线门禁：复用优先、本地/桌面/随包CLI候选、受控单启动、共享数据位置与打包接线；发现/校验不启动、外部服务不替换/关闭，故障、竞争和资源完整性测试通过，独立审阅APPROVE。
+- [x] 原生控制代码/离线门禁：接管/撤销、创建绑定、首条agent/model、显式queue/steer、resume=false中断、写前持久化及AA内串行；默认写门禁关闭，P0b通过前不对正式客户端开放。
+- [x] 身份与恢复代码/离线门禁：clientMessageId/inbox/message稳定关联，创建成功但首prompt失败保留绑定，超时/取消只GET核实、不重投POST；受理不当完成，状态和终态继续由P2原生读同步确定。
+- [x] 故障注入：重复/并发clientId、不同正文/选择冲突、连续steer、受理后超时、重启恢复、首prompt失败、撤销与创建竞态、外部活动冻结、选择更新超时/回读/外部改写、旧AA消息回退、来源fence/取消、容量及损坏；附件在P3明确拒绝、不伪装成支持附件-only。
+- [ ] P0b/P3真实闭环：隔离真实CLI与本机零费用模型替身验证启动、创建/queue/steer/interrupt、失败后继续、身份/事件与超时恢复；未执行，不以fake替代。2.2.5是契约基线，本机已安装2.2.6；必须记录实际验收版本，不能将2.2.6结果冒称2.2.5实测。
+- [ ] 三端完整交互/实际TUI并发、真实签名安装包及长期资源表现按P5–P8联合验收；P3不提前声称已可日用。
+- 完成条件：上述真实隔离闭环通过，失败不锁死、无重复消息、未知结果不自动重投；未达到时仅标“代码与离线验证完成”，P3整体不标完成。
+- 交付：opencode生命周期、操作、Server状态恢复及相应测试；真实探针证据另记提交。
 
 ### P4：目录、审批/问答、附件和受支持命令
 
@@ -505,8 +510,9 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 | P0a产品决策前置 | 已完成 | 用户已同意三个边界；技术任务见下一行 |
 | P0a离线基础 | 已通过测试与阶段审阅 | 官方21路由/122 schema切片、合成fixture与fake transport；33 tests passed，Ruff通过；独立来源核对通过，未连接原生服务 |
 | P1 | 协议与Server阶段完成，P1c已提交7367a938 | Agent/context目录、写入口门禁、typedForm、可靠notice及收尾见13.7–13.11；未实现OpenCode Provider或UI，不等于整项接入可用。P1a已记录Windows基线失败 |
-| P2 | P2a已提交14bec2a2；P2b已提交983d921a；P2c-1/2已提交cf45b7e9/7d4652e6；P2c-3实施中 | 发现/传输、内部Provider/来源、严格ACK、权威notice snapshot完成；只读投影/同步闭环与默认注册待完成；见13.12–13.16 |
-| P0b、P3–P8 | 未开始 | D4真实测试授权仍单独保留，未部署/push |
+| P2 | 代码与离线验收完成 | REST/SSE、库存/历史/状态、严格ACK、临时预览与默认注册已收口，见13.63；真实服务/设备验收仍保留 |
+| P3前置与原生控制 | 代码与离线验收完成，独立审阅通过 | 生命周期、打包接线、控制journal与Server配套见13.66；真实CLI未测，默认写门禁关闭，P3整体未标完成 |
+| P0b、P4–P8 | 真实探针待授权；后续阶段未完成 | 未调用模型、未操作主力服务、未构建本轮安装包、未部署/push |
 
 ### 13.3 审阅修订记录
 
@@ -1290,3 +1296,70 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 同一live bundle的PID/原始version变化仍quarantine并drain；重新attach时按既有锚点连续性校准，匹配后可保留原namespace与AA会话ID。自动跨进程重发现/恢复属于后续生命周期交付，不冒称本轮已有无感热升级。
 - 离线验证完成：主专项discovery/provider/协议fixture 201/201（1.78s）；全部OpenCode回归2723/2723（76.59s），包括保留的live换版本quarantine测试。覆盖2.2.6/更高稳定2.x/v前缀/build准入、旧版/major/预发布拒绝、注册不匹配拒绝、实际版本显示与stop清空、2.2.5→2.2.6且换PID后重新attach保留锚定会话ID。专项包含在全组中，不相加；无真实服务流量。
 - 七个Python文件Ruff check/format通过；独立代码审APPROVE，另跑discovery/provider/fixture/read_recovery 225/225（4.46s）；独立文档读者审APPROVE。仅提交本轮版本策略、测试与文档；没有模型请求、主力服务操作、依赖安装、push或部署。后续继续P3前置启动链路与打包，不能据此勾选P3写操作或原生验收完成。
+
+### 13.65 P3前置：服务复用、CLI按需启动与随包兜底（审阅未通过；按用户要求暂停）
+
+- 接续ee5b637a，按5.2实现一个完整前置交付，不重做P2。官方9bbb8ce源码核对启动命令为serve --service，原生负责注册记录、共享状态路径、固定服务端口仲裁和incumbent复用；不能使用会替换服务的Service.ensure/stop。
+- 实现范围：discovery默认auto、可显式attach；endpoint仍只attach；配置路径/系统PATH/桌面内置/随包CLI选择与版本防降级；缺失或旧PID确已不存在才启动；保留单个未就绪候选跨取消/重试，普通停止不杀共享后台。自定义registrationFile可连接，但不重定向原生启动位置，需使用对应XDG环境的默认发现位置才能自动启动。
+- 草稿已接线：新增binary.py/service.py及两组专项测试；Provider/config/runtime允许discovery auto及显式attach，并接入启动器；桌面主进程注入bundle目录；prepare-opencode.mjs、dist/pack和extraResources接入构建时CLI准备。构建输入固定官方2.2.6发行归档与release API SHA256，不改变运行时2.x兼容策略；未执行真实归档下载、打包或OpenCode CLI。
+- Windows草稿使用短命隐藏PowerShell Start-Process转交，尝试使共享后台脱离Electron的taskkill /T清理树；注册准入等待短launcher退出。但跨重试交接有已复现缺口，不能称Windows真实生命周期已验收。
+
+本轮验证结果（均为当前草稿，不覆盖整个P3）：
+
+- 主Connector binary/service/provider专项82 passed、1 failed（2.01s）；失败是旧missing_service用例仍默认auto、未显式选择attach，因此预期not_running与实际custom-registration限制错误不一致。需保留显式attach回归，并另测新auto行为，不能删除旧语义保护。
+- 主Ruff check尚有1项C408（tests/test_opencode_service.py的kwargs=dict(...)），未达到提交门禁。限定已跟踪文件diff-check通过；本轮未重新跑全部OpenCode或旧Provider全组。13.64的2723 passed属于ee5b637a版本策略提交，不能当本轮启动器回归结果。
+- Node随包脚本离线测试主/独立均4/4通过；桌面主进程TypeScript noEmit主/独立均通过。缺少实际bundle时--verify明确报ENOENT；不是已成功生成、签名或安装exe的证据。
+- Connector独立审阅33项binary/service测试通过（1.42s），另有两个fake探针复现下列启动交接和水位问题；桌面独立审阅以合成附属文件删除探针复现资源漏验。两位审阅者均已停止，无正式文件改动。
+
+恢复时优先修复的明确待办（本轮按暂停要求不再修改）：
+
+1. **启动交接跨重试**：Windows短launcher poll=0但原生尚未注册时，候选不再被保留；连续两次ensure超时的fake探针得到spawn_count=2。须独立记录尚未完成的交接，不以短launcher退出视为可再次启动，覆盖超时、取消和重新配置后的重试。
+2. **版本水位按来源保留**：现仅一个KV槽；先记路径A=2.3.0，再记路径B=2.2.6，会覆盖A水位。fake探针确认回A选择器得到minimum=None。须按注册路径保留并设置容量边界，不让换配置绕过防降级。
+3. **CLI探测严格有界**：cli_version阻塞read(stdout)，5秒timer只kill直接进程；.cmd/.ps1包装器的后代可能继续持有管道，不能保证EOF或线程结束。此项为静态确认，未做真实CLI复现；需补合成后代持管道测试及有界清理，同时核对启动器整体超时覆盖探测/HTTP等待，而非只限制轮询。
+4. **候选优先级/兜底隔离**：当前把尚未使用的随包版本也纳入最高已知版本，可能迫使兼容的本地CLI升级；遍历时坏bundle还可能阻断健康本地CLI。应先依据本地安装/已观察服务水位选择本地候选，只有需要兜底时才校验/执行bundle，补相应回归。
+5. **macOS签名与哈希**：打包前记录的主程序SHA256可能被后续codesign --force改写而失效，导致安装后Connector拒绝bundle。须协调最终签名产物与运行时完整性校验，验签名后的资源，不能只测预签名目录。
+6. **完整资源清单**：--verify现只检查主程序/许可证。独立合成探针删除support/native.dll后仍通过，缺失附属资源可能被复用/打入安装包；须为完整解压资源记录并验证文件清单/哈希。
+7. 修正上述旧attach用例及C408后，再跑新增故障注入、全部OpenCode和相关旧Provider/桌面主进程回归，重新独立审阅；未全部通过不提交该草稿。
+
+暂停边界：本轮实现及文档留在工作区，**未提交、未推送、未部署**；保留原有.gitignore、Markdown文件链接/文件面板等无关改动，没有将其混入。未安装依赖、下载CLI资产、操作主力注册/配置/服务或调用模型。隔离无模型原生启动/空会话测试此前已询问但本轮未执行；暂停后不因先前询问自动恢复。P3创建/发送/steer/停止、接管和投递语义验收仍未完成，业务写能力继续关闭，P3前置及P3清单不勾选完成。恢复需用户明确指示；届时先修本节待办，再处理P0b原生测试授权与后续P3操作。
+
+### 13.66 P3恢复：官方服务管理与原生控制（2026-11-25，代码与离线验证完成）
+
+本节覆盖以ee5b637a为基线的本轮修改，替代13.65暂停时的草稿状态。保留Python Connector、既有Server RPC/ACK和同机REST/SSE结构，不新增SSH、Node桥接或第二套远控服务器。生命周期、打包及控制/Server模块分别实现、测试、独立审阅；因共享runtime接线，本轮收为一个P3代码里程碑提交，不伪称此前已有分段commit。P3整体仍待原生验收。
+
+#### 参考与实现
+
+- 官方基线：2.2.5提交`9bbb8ce18c80f099e0e448775f59d965ead40a21`与本机桌面版2.2.6提交`dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06`。核对`packages/gui-plugins/src/ssh/{bootstrap,controller,command,main-machine}.ts`、`packages/client/src/promise/service.ts`及`packages/protocol/src/groups/session.ts`；借鉴发现/注册认证、就绪探测、候选交接、共享服务生命周期和原生会话API，不照搬严格同版本替换、联网升级或杀共享服务的策略。运行时仍接受稳定`>=2.2.5 <3.0.0`，不保证所有未来2.x都兼容。
+- 服务链：新增`binary.py`、`service.py`；CLI优先级为显式路径→PATH→桌面内置→AA bundle。静态发现/校验不执行，runtime start才按需启动；活服务不替换、不停止。总deadline覆盖选择、版本探针及HTTP就绪；Windows短launcher已退出但尚未注册的交接状态跨超时/取消/重试保留，不能重复spawn。按注册路径保存版本水位，最多64路径，满时显式拒绝，不通过淘汰旧水位绕过防降级。
+- CLI版本探针：有界时间/输出，Windows使用自有Job和挂起创建后恢复，POSIX独立process group；仅清理短命探针的后代，不把共享后台放入清理Job。未执行真实OpenCode CLI。
+- 随包链：新增`bundle.py`、`prepare-opencode.mjs`及测试；manifest v2校验全部资源的精确集合、SHA256、来源/许可、路径/链接和目录预算。只有轮到bundle候选才验证，坏bundle不阻断健康本地CLI。Electron注入资源目录，pack/dist接准备和最终资源验证；mac在子代码签名后、外层app seal前更新哈希并在seal后复验；Windows保留第三方opencode.exe上游字节，AA主程序与安装包签名不变。未下载真实归档、运行真实codesign/Authenticode或生成本轮安装包。
+- 控制链：新增`control.py`、`control_store.py`，接入runtime的create/start/steer/interrupt/takeover；新建首条传cwd、agent/model，send显式queue，steer显式steer，停止使用`interrupt?resume=false`。HTTP写入有界、禁环境代理/重定向、无自动重试；附件显式拒绝，完整目录、问答、命令及附件留P4。选择仅随创建/发送参数传递，本轮不提供独立selection写入口或动态目录UI。
+- 持久化：runtime-scoped JSON KV在POST前写journal，绑定source generation、AA/native ID、接管事实和请求指纹；不保存prompt明文或原生凭据。原生session/message ID按generation、AA ID及clientMessageId确定，timeline回传精确clientMessageId，不按文本去重。每runtime最多1024绑定/4096操作，每次选择也占操作条目；满或损坏时明确拒绝写，不淘汰未知记录。该journal是去重/权限状态，不能当普通缓存删除；长期归档与容量扩展未实现。
+- 创建与投递：原生创建前持久绑定，首prompt失败/未知仍返回`created:true`并保留绑定；重试只GET原生detail、inbox或精确message取证，不自动重复POST。接受仅表示inbox受理，不伪造running/完成；终态继续由P2原生读同步投影。已撤销或导入的绑定不能通过create重试重新授予控制。Server保留unknown平台ID/候选native ID；整个HTTP创建请求若改建新AA ID，没有自动跨ID恢复表，Connector会拒绝同clientMessageId跨AA重复create，必须在原会话核实，不能宣称HTTP重试恢复已闭环。
+- 接管与并发：导入会话默认只读，撤销只禁止后续AA写，不停止原生执行或取消已受理输入。每AA会话串行，最多32个活锁，finally释放。每次操作重新校准detail/active/inbox/pending及最新user head，检测外部活动后冻结steer/interrupt/选择，须显式再接管；已观察AA消息原子标observed，回退旧消息不作为新的控制许可。选择变更先整体核对journal，预记已匹配值，超时只回读、不覆盖外部新值；204后必须确认生效，再次核对活动才投递。原生没有CAS，检查后仍有TUI竞态，不承诺排他锁或绝不影响共享会话。
+- Server：OpenCode创建先检查runtime可写，先持久化readonly/blocked平台占位，不在请求层假造或清除active-run；严格核对ACK的AA/runtime/runtimeId/native binding。创建确认后才授接管。预分配AA ID，在插入前直到创建RPC/完成阶段持有独立`opencode-control:<AA ID>`协调锁，接管/撤销同锁等待后重读，避免迟到创建覆盖撤销；复用现有RedisCoordinator，lease120s/等待75s，续租与丢锁取消/提交前token fence。不跨创建RPC持timeline fence；有Redis可跨worker，无Redis仅支持单Server进程。Codex仍走既有分支。
+- 默认门禁：`AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES`未设为`1`时所有runtime写入口拒绝、写能力不可用；保留Server客户端特性门禁，二者互不替代。未做原生验收，不建议开启日用。
+
+#### 测试与独立审阅
+
+复用既有`.cache/opencode-tests/connector-dev-313-011b4542c47e425d8c879b686b2db17b/Scripts/python.exe`及`server/.venv/Scripts/python.exe`；没有新建依赖环境或安装包。测试使用固定`.cache/opencode-p3-*`目录、fake HTTP/进程与合成资源，不读取主配置、主会话或模型密钥。
+
+| 范围 | 最终证据 | 不代表什么 |
+| --- | --- | --- |
+| Connector全OpenCode | 在connector目录：`<isolated-python> -m pytest -q -k opencode --tb=short --basetemp=D:/Agents-Anywhere/.cache/opencode-p3-final`；2838 passed、1 skipped、1126 deselected，92.61s | skip为Windows文件symlink权限不足；目录/root junction拒绝已测。不是原生OpenCode或旧Provider全量绿色证明 |
+| Connector旧Provider回归 | `pytest tests -q -p no:cacheprovider -k 'provider and not opencode'`：72 passed、5 failed、2 skipped、3886 deselected，8.68s；同解释器对干净ee5b637a源码单独复跑5个失败全部同因复现，1.61s | 5失败为Codex配置POSIX脚本在Windows执行/可执行位假定两项、Codex/DSH symlink权限两项、路径大小写断言一项；未修改旧Provider，不将此结果称为全仓绿色 |
+| 生命周期专项/独立审 | binary/bundle/service/provider专项131 passed、1 skipped；另一审阅者交叉复跑资源/生命周期79 passed、3 skipped并APPROVE | 专项包含在全OpenCode组，不相加；较早交叉版本3 skip仍为symlink权限，不伪称所有平台实测 |
+| 原生控制独立审 | control/client/read_sync/provider综合206/206；选择超时后外部改写、takeover基线observed与旧消息回退等独立探针通过，最终APPROVE | 都是离线假服务，不是原生协议运行验收 |
+| Server最终专项 | 在server目录：`.venv/Scripts/python.exe -m pytest tests/test_opencode_session_control.py -q --tb=short --basetemp=D:/Agents-Anywhere/.cache/opencode-p3-server-final`；82/82，2.30s | pytest已有缓存nodeids权限警告，不影响测试；未连接生产Server/Redis |
+| Server相关回归/独立审 | 最终综合209 passed、2 skipped、217 deselected，16.93s；覆盖control/client_features/backend_mvp/runtime_instance_routing/session_runtime_identity中OpenCode、接管、创建、steer、interrupt、失败恢复等选定用例。独立审通过，另复跑旧Codex/创建/接管/steer/interrupt/turn_failure 23 passed、1 skipped | 不把重叠组或独立复跑加总为新的通过数 |
+| 桌面随包脚本 | `node --test scripts/prepare-opencode.test.mjs`：36/36；含本地真实WinPackager.shouldSignFile语义和合成最终资源验证 | 没有真实下载、签名或安装包 |
+| 桌面主进程 | `tsc -p tsconfig.json --noEmit`通过；已编译的connector-supervisor/main-lifecycle/local-runtime测试15/15 | 不等于renderer、安装版或三端E2E |
+| 静态/差异检查 | OpenCode生产与相关测试Ruff check/format通过。Server服务/ports/新测试4文件全规则通过，既有API/deps/仓储3文件按`--select F,E9`通过；`git diff --check`通过 | 不是Server全规则绿色：七文件全规则118条＝干净基线116条＋沿用FastAPI声明习惯的两个新增Depends B008；未借本轮重构旧风格。静态检查不替代运行验收 |
+
+13.65全部7类待办均已修正并重新审阅。控制首轮审阅另外复现了创建重授、选择变更重放/省略绕过、204未生效继续投递、外部活动漏冻结、取消异常被fence覆盖及旧AA消息回退问题；修正并加入回归/独立探针后才取得最终APPROVE。没有把第一次失败或旧版本通过数冒充最终全组结果。独立文档读者审APPROVE，按建议将P0b的“实际2.2.5结果”改为如实记录实际版本，与本机2.2.6及当前验收口径一致。
+
+#### 剩余门禁与提交边界
+
+1. **唯一P3整体验收阻塞是未执行原生闭环**：已询问是否允许用独立XDG/数据/工作目录、仅本机端口及本地模拟模型启动真实CLI，费用为零、不读主账号、不停现有服务；尚未获答复，未执行。本机只有已安装桌面CLI 2.2.6的只读路径确认，不能冒称2.2.5实测。获准后记录实际版本及启动→创建→queue/steer→interrupt→失败后继续、重复ID/超时恢复证据，再决定写能力支持矩阵；未通过的能力继续关闭。P0b其他目录/附件/form/TUI探针仍按对应阶段验证。
+2. P4及三端完整交互、Android SDK编译/真机、Windows/Web真实UI、真实归档/签名安装包、长时资源和独立TUI并发均未验收，不包含在本轮“代码与离线验证完成”中。
+3. 本轮仅提交明确P3文件与本计划；保留`.gitignore`、renderer Markdown文件链接/文件面板等无关修改，不stage或覆盖。没有push、部署、操作主力服务或模型调用。提交说明为`feat(opencode): implement gated native session controls and service lifecycle`；实际hash以git日志为准，真实验收证据后续另记。

@@ -21,10 +21,15 @@ def version_is_compatible(value: object) -> bool:
     string for diagnostics/registration identity. Prereleases are not stable
     releases and an unknown major requires a new protocol adaptation.
     """
+    release = release_version(value)
+    return release is not None and release[0] == _BASELINE[0] and release >= _BASELINE
+
+
+def release_version(value: object) -> tuple[int, int, int] | None:
+    """Parse a stable release, including unsupported majors for downgrade checks."""
     if not isinstance(value, str) or not 1 <= len(value) <= 128:
-        return False
+        return None
     match = _RELEASE.fullmatch(value)
     if match is None:
-        return False
-    release = tuple(int(part) for part in match.groups())
-    return release[0] == _BASELINE[0] and release >= _BASELINE
+        return None
+    return tuple(int(part) for part in match.groups())

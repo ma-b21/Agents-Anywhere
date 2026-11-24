@@ -304,7 +304,7 @@ def test_unsupported_version_closes_only_its_client_before_source_confirmation(
 def test_discovery_registration_is_read_only_and_missing_service_never_spawns(tmp_path):
     async def run():
         registration = tmp_path / "service.json"
-        values = {"registrationFile": str(registration)}
+        values = {"registrationFile": str(registration), "startupMode": "attach"}
         runtime, host, clients = await make_runtime(tmp_path, info_handler, values)
         with pytest.raises(OpenCodeDiscoveryError, match="not_running"):
             await runtime.start()

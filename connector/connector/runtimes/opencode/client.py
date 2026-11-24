@@ -1,7 +1,8 @@
-"""Attach-only, origin-bound GET/SSE transport for pinned OpenCode APIs."""
+"""Bounded, origin-bound REST/SSE transport for OpenCode APIs. No retries."""
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import AsyncIterator, Mapping
@@ -142,6 +143,22 @@ class OpenCodeClient:
     async def read_json(
         self, path: str, params: Mapping[str, Any] | None = None
     ) -> dict[str, Any] | list[Any]:
+        return await self._request_json("GET", path, params=params)
+
+    async def write_json(self, path: str, body: Mapping[str, Any], *, params=None):
+        invalid = False
+        try:
+            encoded = json.dumps(
+                dict(body), ensure_ascii=False, allow_nan=False
+            ).encode("utf-8")
+            invalid = len(encoded) > self.limits.max_json_bytes
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            invalid = True
+        if invalid:
+            raise RuntimeInvalidRequestError("Invalid or oversized OpenCode input")
+        return await self._request_json("POST", path, params=params, body=encoded)
+
+    async def _request_json(self, method, path, *, params=None, body=None):
         self._ensure_open()
         url = self._url(path)
         params = self._query(params, len(url))
@@ -149,13 +166,25 @@ class OpenCodeClient:
         primary = None
         try:
             async with self._http.stream(
-                "GET", url, params=params, headers={"Accept": "application/json"}
+                method,
+                url,
+                params=params,
+                content=body,
+                headers={
+                    "Accept": "application/json",
+                    **(
+                        {"Content-Type": "application/json"} if body is not None else {}
+                    ),
+                },
             ) as response:
                 self._responses.add(response)
                 try:
                     try:
-                        self._validate_response(response, "application/json")
-                        value = await self._read_json_body(response)
+                        if method == "POST" and response.status_code == 204:
+                            value = None
+                        else:
+                            self._validate_response(response, "application/json")
+                            value = await self._read_json_body(response)
                     except BaseException as exc:
                         # Preserve safe body/header errors and cancellation
                         # before the HTTP context invokes response cleanup.
@@ -225,6 +254,15 @@ class OpenCodeClient:
 
     async def inbox(self, session_id: str) -> dict[str, Any] | list[Any]:
         return await self.read_json(self._session_path(session_id, "/inbox"))
+
+    async def message(self, session_id: str, message_id: str):
+        if not isinstance(message_id, str) or not re.fullmatch(
+            r"msg_[A-Za-z0-9_-]{1,250}", message_id
+        ):
+            raise RuntimeInvalidRequestError("Invalid OpenCode message identifier")
+        return await self.read_json(
+            self._session_path(session_id, "/message/" + message_id)
+        )
 
     async def pending_permissions(self, session_id: str) -> dict[str, Any] | list[Any]:
         return await self.read_json(self._session_path(session_id, "/permission"))

@@ -465,8 +465,17 @@ def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
                 "sessionId"
             ] == aa
             caps = await s.runtime.get_runtime_capabilities()
-            assert caps.metadata["synchronizationReady"] and caps.capabilities == ()
+            assert caps.metadata["synchronizationReady"]
+            assert len(caps.capabilities) == 3 and not any(
+                cap.available for cap in caps.capabilities
+            )
             assert caps.metadata["readOnly"] is True
+            from connector.runtime_protocol import RuntimeUnavailableError
+
+            with pytest.raises(RuntimeUnavailableError, match="write gate is closed"):
+                await s.runtime.create_and_start_session(
+                    aa, "test", cwd=str(tmp_path), client_message_id="test"
+                )
             with pytest.raises(RuntimeInvalidRequestError):
                 await s.runtime.resynchronize(None, "ses_0")
             await s.runtime.resynchronize(aa, "ses_0")

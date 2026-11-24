@@ -651,6 +651,9 @@ export class ConnectorSupervisor {
       ...process.env,
       ...this.shellEnvironment,
       AA_CONNECTOR_OWNER_KIND: "desktop-workbench",
+      AGENT_CONNECTOR_OPENCODE_BUNDLE_DIR: this.options.packaged
+        ? path.join(this.options.resourcesPath, "opencode-cli")
+        : path.join(this.options.connectorDir, "..", "desktop-workbench", ".cache", "opencode-bundle"),
       PATH: [...new Set(entries)].join(path.delimiter),
       PYTHONUNBUFFERED: "1",
       PYTHONDONTWRITEBYTECODE: "1",

@@ -19,6 +19,7 @@ from agent_server.services.connector_realtime import ConnectorRealtimeService
 from agent_server.services.connector_shell import ConnectorShellService
 from agent_server.services.device_runtimes import DeviceRuntimeService
 from agent_server.services.event_recovery import EventRecoveryService
+from agent_server.services.session_control import SessionControl
 from agent_server.services.session_run import SessionRunService
 from agent_server.services.session_runtime_state_cache import SessionRuntimeStateCache
 from agent_server.services.terminal import TerminalService
@@ -89,7 +90,12 @@ def get_session_run_service(conn: HTTPConnection) -> SessionRunService:
         conn.app.state.store,
         conn.app.state.rpc,
         conn.app.state.device_runtime_service,
+        session_control=get_session_control(conn),
     )
+
+
+def get_session_control(conn: HTTPConnection) -> SessionControl:
+    return SessionControl(conn.app.state.redis)
 
 
 def get_device_runtime_service(conn: HTTPConnection) -> DeviceRuntimeService:

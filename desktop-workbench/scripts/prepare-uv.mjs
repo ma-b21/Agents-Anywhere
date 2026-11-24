@@ -80,6 +80,9 @@ async function download(url, destination) {
   });
 }
 
+// Reuse the existing proxy-aware, timeout-bounded release downloader.
+export { download };
+
 async function verifyChecksum(archivePath, checksumPath) {
   const expected = (await readFile(checksumPath, "utf8")).match(/[a-f0-9]{64}/i)?.[0]?.toLowerCase();
   if (!expected) throw new Error(`Could not read checksum for ${basename(archivePath)}`);

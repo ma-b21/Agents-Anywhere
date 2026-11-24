@@ -24,6 +24,7 @@ import {
   readWindowsReleaseCredentials,
   withoutReleaseSecrets,
 } from "./release-credentials.mjs";
+import { verifyPackagedBundles } from "./prepare-opencode.mjs";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT_DIR = join(PROJECT_ROOT, "release");
@@ -165,14 +166,17 @@ async function main() {
     log(`Signing: ${describeSigning(credentials, "no signing certificate")}`);
   }
   log(`uv targets: ${uvTargets.join(", ")}`);
+  const openCodeEnvironment = { ...cleanEnvironment, OPENCODE_BUNDLE_TARGETS: uvTargets.join(",") };
 
   if (skipBuild) {
     for (const relative of ["dist/electron/main.js", "renderer/out/index.html", ...uvTargets.map((target) => `build/uv/${target}/${target.startsWith("win") ? "uv.exe" : "uv"}`)]) {
       if (!existsSync(join(PROJECT_ROOT, relative))) fail(`--skip-build requires ${relative}; run a full dist first.`);
     }
     log("Reusing compiled app and uv bundles (--skip-build)");
+    yarn(["bundle:opencode", "--verify"], openCodeEnvironment);
   } else {
     yarn(["bundle:uv"], { ...cleanEnvironment, UV_BUNDLE_TARGETS: uvTargets.join(",") });
+    yarn(["bundle:opencode"], openCodeEnvironment);
     yarn(["build"], cleanEnvironment);
   }
   rmSync(OUTPUT_DIR, { recursive: true, force: true });
@@ -189,6 +193,8 @@ async function main() {
     `--config.directories.output=${OUTPUT_DIR}`,
     ...passthrough,
   ], Object.fromEntries(Object.entries(builderEnvironment).filter(([, entry]) => entry !== undefined)));
+
+  await verifyPackagedBundles(OUTPUT_DIR, platform, uvTargets);
 
   const artifacts = artifactPaths();
   if (artifacts.length === 0) fail("electron-builder finished without producing an installer.");

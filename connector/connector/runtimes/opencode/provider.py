@@ -21,6 +21,7 @@ from connector.runtimes.opencode.provider_config import (
     logical_source,
     normalize_config,
 )
+from connector.runtimes.opencode.service import OpenCodeServiceLauncher
 from connector.runtimes.opencode.version import (
     BASELINE_VERSION,
     SUPPORTED_VERSION_RANGE,
@@ -32,7 +33,7 @@ ClientFactory = Callable[[OpenCodeEndpoint], OpenCodeClient]
 class OpenCodeProvider(RuntimeProvider):
     runtime_type = "opencode"
     display_name = "OpenCode"
-    description = "Attach to a compatible local OpenCode 2.x service"
+    description = "Reuse a compatible local OpenCode 2.x service or start a local CLI"
     implementation_type = "local-service"
 
     def __init__(
@@ -40,9 +41,11 @@ class OpenCodeProvider(RuntimeProvider):
         *,
         client_factory: ClientFactory = OpenCodeClient,
         environment: Mapping[str, str] | None = None,
+        service_launcher: OpenCodeServiceLauncher | None = None,
     ) -> None:
         self._client_factory = client_factory
         self._environment = environment
+        self._service_launcher = service_launcher or OpenCodeServiceLauncher()
 
     async def discover(self) -> RuntimeTypeDescriptor:
         return RuntimeTypeDescriptor(
@@ -55,7 +58,7 @@ class OpenCodeProvider(RuntimeProvider):
             instance_policy="single",
             max_instances=1,
             metadata={
-                "attachOnly": True,
+                "attachOnly": False,
                 "supportedVersion": SUPPORTED_VERSION_RANGE,
                 "protocolBaseline": BASELINE_VERSION,
                 "synchronizationReady": True,
@@ -83,6 +86,7 @@ class OpenCodeProvider(RuntimeProvider):
             host=host,
             client_factory=self._client_factory,
             environment=self._environment,
+            service_launcher=self._service_launcher,
         )
 
     def resource_claims(

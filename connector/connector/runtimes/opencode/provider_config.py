@@ -34,6 +34,17 @@ def config_schema() -> RuntimeConfigSchema:
                     "enum": ["discovery", "endpoint"],
                     "title": "Connection mode",
                 },
+                "startupMode": {
+                    "type": "string",
+                    "enum": ["auto", "attach"],
+                    "title": "Start local CLI if service is absent",
+                },
+                "executablePath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "title": "Optional local OpenCode CLI path",
+                },
                 "registrationFile": {
                     "type": "string",
                     "minLength": 1,
@@ -80,6 +91,8 @@ def config_schema() -> RuntimeConfigSchema:
         ui_schema={
             "order": [
                 "connectionMode",
+                "startupMode",
+                "executablePath",
                 "registrationFile",
                 "endpoint",
                 "username",
@@ -91,7 +104,8 @@ def config_schema() -> RuntimeConfigSchema:
         },
         defaults={"connectionMode": "discovery", "sourceDecision": "none"},
         metadata={
-            "attachOnly": True,
+            "attachOnly": False,
+            "startupModes": ["auto", "attach"],
             "supportedVersion": SUPPORTED_VERSION_RANGE,
             "protocolBaseline": BASELINE_VERSION,
         },
@@ -119,6 +133,13 @@ def normalize_config(
         if invalid_utf8:
             raise RuntimeInvalidRequestError("OpenCode configuration is invalid")
     result = {**info.defaults, **dict(values)}
+    result.setdefault(
+        "startupMode", "auto" if result["connectionMode"] == "discovery" else "attach"
+    )
+    if "executablePath" in result:
+        # Reuse the lexical local-path checks. No stat, execution or discovery
+        # is performed while validating public configuration.
+        result["executablePath"] = str(registration_path(file=result["executablePath"]))
     if result["connectionMode"] == "discovery":
         if any(
             key in result for key in ("endpoint", "username", "passwordEnv", "sourceId")
@@ -134,6 +155,8 @@ def normalize_config(
         if len(result["registrationFile"]) > 4000:
             raise RuntimeInvalidRequestError("OpenCode registration path is too long")
     else:
+        if result["startupMode"] != "attach" or "executablePath" in result:
+            raise RuntimeInvalidRequestError("OpenCode endpoint mode is attach-only")
         if "registrationFile" in result or "endpoint" not in result:
             raise RuntimeInvalidRequestError(
                 "OpenCode endpoint mode requires a loopback endpoint"
@@ -166,7 +189,7 @@ def normalize_config(
         schema=info.schema,
         ui_schema=info.ui_schema,
         metadata={
-            "attachOnly": True,
+            "attachOnly": result["startupMode"] == "attach",
             "readOnly": True,
             "synchronizationReady": True,
             "supportedVersion": SUPPORTED_VERSION_RANGE,

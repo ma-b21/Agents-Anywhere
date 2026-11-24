@@ -204,6 +204,10 @@ def project_session_meta(
             "nativeStamp": native.stamp.to_mapping(),
             "nativeParentId": native.parent_id,
             "nativeArchivedAt": native.archived_at,
-            "readOnly": True,
+            "readOnly": not bool(
+                (
+                    identity.controls.binding(source.generation, native.native_id) or {}
+                ).get("takeover")
+            ),
         },
     )

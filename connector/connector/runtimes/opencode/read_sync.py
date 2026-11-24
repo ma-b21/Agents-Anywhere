@@ -255,7 +255,11 @@ class ReadOnlySync:
     def resolve(self, session_id, native_id):
         self._check()
         if native_id is None:
-            native_id = self._known.get(session_id)
+            native_id = self._identity.controls.native_for(
+                self._source.generation, session_id
+            )
+            if native_id is None:
+                native_id = self._known.get(session_id)
             if native_id is None:
                 self._dirty_inventory()
                 self._wake.set()

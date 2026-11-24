@@ -92,6 +92,7 @@ from agent_server.deps import (
     get_device_runtime_service,
     get_event_recovery_service,
     get_rpc,
+    get_session_control,
     get_session_run_service,
     get_session_runtime_state_cache,
     get_store,
@@ -124,6 +125,7 @@ from agent_server.services.effective_capabilities import (
 )
 from agent_server.services.event_recovery import EventRecoveryService
 from agent_server.services.notice_delivery import NoticeDeliveryError, NoticeDeliveryService
+from agent_server.services.session_control import SessionControl
 from agent_server.services.session_meta_projection import (
     project_session_meta_for_dashboard,
 )
@@ -1234,12 +1236,18 @@ async def enable_takeover(
     timeline_write_buffer: TimelineWriteBuffer = Depends(
         get_timeline_write_buffer
     ),
+    session_control: SessionControl = Depends(get_session_control),
 ) -> TakeoverResponse:
     try:
-        await db.get_session(session_id, user_id=user_id)
-        async with timeline_write_buffer.session_fence(session_id):
+        initial_session = await db.get_session(session_id, user_id=user_id)
+        async with AsyncExitStack() as control_stack:
+            if initial_session.runtime == "opencode":
+                await control_stack.enter_async_context(session_control.fence(session_id))
+            await control_stack.enter_async_context(timeline_write_buffer.session_fence(session_id))
             current_session = await db.get_session(session_id, user_id=user_id)
-            await _sync_codex_takeover(current_session, manager, takeover=True)
+            await _sync_runtime_takeover(current_session, manager, takeover=True)
+            if current_session.runtime == "opencode":
+                await session_control.assert_owned(session_id)
             session = await db.set_takeover(session_id, True)
         await _publish_session_protocol_update(
             db,
@@ -1271,12 +1279,18 @@ async def disable_takeover(
     timeline_write_buffer: TimelineWriteBuffer = Depends(
         get_timeline_write_buffer
     ),
+    session_control: SessionControl = Depends(get_session_control),
 ) -> TakeoverResponse:
     try:
-        await db.get_session(session_id, user_id=user_id)
-        async with timeline_write_buffer.session_fence(session_id):
+        initial_session = await db.get_session(session_id, user_id=user_id)
+        async with AsyncExitStack() as control_stack:
+            if initial_session.runtime == "opencode":
+                await control_stack.enter_async_context(session_control.fence(session_id))
+            await control_stack.enter_async_context(timeline_write_buffer.session_fence(session_id))
             current_session = await db.get_session(session_id, user_id=user_id)
-            await _sync_codex_takeover(current_session, manager, takeover=False)
+            await _sync_runtime_takeover(current_session, manager, takeover=False)
+            if current_session.runtime == "opencode":
+                await session_control.assert_owned(session_id)
             session = await db.set_takeover(session_id, False)
         await _publish_session_protocol_update(
             db,
@@ -1292,15 +1306,25 @@ async def disable_takeover(
         raise HTTPException(status_code=404, detail="session not found") from None
 
 
-async def _sync_codex_takeover(
+async def _sync_runtime_takeover(
     session: SessionView,
     manager: ConnectorRpcManager,
     *,
     takeover: bool,
 ) -> None:
-    """Apply a Codex takeover change before exposing it in platform state."""
+    """Apply enforced runtime ownership before exposing it in platform state."""
 
-    if session.runtime != "codex" or not session.externalSessionId:
+    if session.runtime not in {"codex", "opencode"}:
+        return
+    if not session.externalSessionId:
+        if session.runtime == "opencode" and takeover:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "opencode_native_binding_unavailable",
+                    "message": "Reconcile OpenCode creation before enabling takeover.",
+                },
+            )
         return
 
     try:
@@ -1333,8 +1357,22 @@ async def _sync_codex_takeover(
         ) from exc
 
     release_status = result.get("releaseStatus") if isinstance(result, dict) else None
+    invalid_binding = session.runtime == "opencode" and (
+        not isinstance(result, dict)
+        or any(
+            result.get(field) != expected
+            for field, expected in (
+                ("sessionId", session.id),
+                ("runtime", session.runtime),
+                ("runtimeId", _session_runtime_id(session)),
+                ("externalSessionId", session.externalSessionId),
+            )
+        )
+    )
     if (
         not isinstance(result, dict)
+        or invalid_binding
+        or result.get("ok") is False
         or result.get("takeover") is not takeover
         or not isinstance(release_status, str)
         or release_status not in _TAKEOVER_RELEASE_STATUSES[takeover]

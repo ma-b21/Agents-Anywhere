@@ -23,7 +23,9 @@
     "build": "yarn build:main && yarn build:web",
     "ensure:uv": "node scripts/ensure-uv.mjs",
     "bundle:uv": "node scripts/prepare-uv.mjs",
-    "pack": "yarn bundle:uv && yarn build && electron-builder --dir",
+    "bundle:opencode": "node scripts/prepare-opencode.mjs",
+    "test:opencode-bundle": "node --test scripts/prepare-opencode.test.mjs",
+    "pack": "yarn bundle:uv && yarn bundle:opencode && yarn build && electron-builder --dir",
     "dist": "node scripts/dist-desktop.mjs",
     "dist:mac": "node scripts/dist-desktop.mjs mac",
     "dist:win": "node scripts/dist-desktop.mjs win"
@@ -81,6 +83,11 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": ".cache/opencode-bundle",
+        "to": "opencode-cli",
+        "filter": ["**/*", "!downloads/**", "!.prepare-*/**"]
       }
     ],
     "directories": {
@@ -95,6 +102,7 @@
       }
     ],
     "win": {
+      "signExts": ["!opencode.exe"],
       "icon": "build/icon.ico",
       "target": "nsis"
     },
@@ -103,6 +111,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "mac": {
+      "sign": "scripts/prepare-opencode.mjs",
       "icon": "build/icon.icns",
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
@@ -117,7 +126,7 @@
           ]
         }
       ],
-      "x64ArchFiles": "{Contents/Resources/uv/darwin-*/uv,Contents/Resources/app.asar.unpacked/node_modules/{@img/sharp-darwin-*,@img/sharp-libvips-darwin-*,@next/swc-darwin-*,@swc/core-darwin-*,@parcel/watcher-darwin-*,@tailwindcss/oxide-darwin-*,lightningcss-darwin-*}/**}",
+      "x64ArchFiles": "{Contents/Resources/uv/darwin-*/uv,Contents/Resources/opencode-cli/darwin-*/**,Contents/Resources/app.asar.unpacked/node_modules/{@img/sharp-darwin-*,@img/sharp-libvips-darwin-*,@next/swc-darwin-*,@swc/core-darwin-*,@parcel/watcher-darwin-*,@tailwindcss/oxide-darwin-*,lightningcss-darwin-*}/**}",
       "signIgnore": [
         "\\.(?:pak|dat|wasm)$"
       ]

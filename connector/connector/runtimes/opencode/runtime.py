@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from connector.runtime_protocol import (
+    CAPABILITY_SESSION_INTERRUPT,
+    CAPABILITY_SESSION_SEND_MESSAGE,
+    CAPABILITY_SESSION_STEER,
     AgentRuntime,
+    RuntimeCapability,
     RuntimeCapabilitySet,
     RuntimeConfig,
     RuntimeHostClient,
@@ -19,6 +24,7 @@ from connector.runtime_protocol.errors import RuntimeInvalidRequestError
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
 from connector.runtimes.opencode.client import OpenCodeClient
+from connector.runtimes.opencode.control import OpenCodeControl
 from connector.runtimes.opencode.discovery import (
     OpenCodeDiscoveryError,
     probe_service,
@@ -36,6 +42,7 @@ from connector.runtimes.opencode.identity import (
 )
 from connector.runtimes.opencode.provider_config import logical_source
 from connector.runtimes.opencode.read_sync import ReadOnlySync
+from connector.runtimes.opencode.service import OpenCodeServiceLauncher
 
 
 class OpenCodeRuntime(AgentRuntime):
@@ -46,13 +53,21 @@ class OpenCodeRuntime(AgentRuntime):
         host: RuntimeHostClient,
         client_factory: Callable[[OpenCodeEndpoint], OpenCodeClient] = OpenCodeClient,
         environment: Mapping[str, str] | None = None,
+        service_launcher: OpenCodeServiceLauncher | None = None,
     ) -> None:
         self._config = config
         self._host = host
         self._client_factory = client_factory
         self._environment = environment
+        # Local opt-in until the native P0b acceptance and client rollout are
+        # complete. A Server feature header cannot bypass this safety gate.
+        self._writes_enabled = (os.environ if environment is None else environment).get(
+            "AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES"
+        ) == "1"
+        self._service_launcher = service_launcher or OpenCodeServiceLauncher()
         self._client: OpenCodeClient | None = None
         self._sync: ReadOnlySync | None = None
+        self._control: OpenCodeControl | None = None
         self._close_task: asyncio.Task[None] | None = None
         self._verified: VerifiedSource | None = None
         self._service_version: str | None = None
@@ -86,12 +101,37 @@ class OpenCodeRuntime(AgentRuntime):
         return self._config
 
     async def get_runtime_capabilities(self) -> RuntimeCapabilitySet:
+        ready = (
+            self._writes_enabled
+            and self._control is not None
+            and self._verified is not None
+            and self._close_task is None
+            and self._sync is not None
+            and not self._sync._terminal
+            and not self._sync._closed
+        )
         return RuntimeCapabilitySet(
             runtime="opencode",
-            revision=1,
-            capabilities=(),
+            revision=2,
+            capabilities=tuple(
+                RuntimeCapability(
+                    capability_id=capability,
+                    scope="runtime",
+                    runtime="opencode",
+                    runtime_id=self._config.runtime_id,
+                    available=ready,
+                    unavailable_reason=None if ready else "opencode_control_not_ready",
+                )
+                for capability in (
+                    CAPABILITY_SESSION_SEND_MESSAGE,
+                    CAPABILITY_SESSION_STEER,
+                    CAPABILITY_SESSION_INTERRUPT,
+                )
+            )
+            if self._sync is not None
+            else (),
             metadata={
-                "readOnly": True,
+                "readOnly": not ready,
                 "synchronizationReady": self._sync is not None
                 and not self._sync._terminal
                 and not self._sync._closed,
@@ -112,9 +152,25 @@ class OpenCodeRuntime(AgentRuntime):
             values = self._config.values
             registration = None
             if values["connectionMode"] == "discovery":
-                registration = await asyncio.to_thread(
-                    read_registration, Path(str(values["registrationFile"]))
-                )
+                path = Path(str(values["registrationFile"]))
+                if values.get("startupMode", "auto") == "auto":
+
+                    def guard() -> None:
+                        if epoch != self._lifecycle_epoch:
+                            raise RuntimeUnavailableError("OpenCode attach was stopped")
+
+                    registration = await self._service_launcher.ensure_registration(
+                        path,
+                        environment=os.environ
+                        if self._environment is None
+                        else self._environment,
+                        configured=values.get("executablePath"),
+                        kv=self._host.runtime_kv,
+                        client_factory=self._client_factory,
+                        guard=guard,
+                    )
+                else:
+                    registration = await asyncio.to_thread(read_registration, path)
                 endpoint = registration.endpoint
             else:
                 endpoint = endpoint_from_environment(
@@ -129,6 +185,10 @@ class OpenCodeRuntime(AgentRuntime):
                 probe = await probe_service(client, registration=registration)
                 if not probe.compatible:
                     raise OpenCodeDiscoveryError("opencode_unsupported_version")
+                if registration is not None:
+                    self._service_launcher.remember_version(
+                        registration.path, probe.version, self._host.runtime_kv
+                    )
                 if epoch != self._lifecycle_epoch:
                     raise RuntimeUnavailableError("OpenCode attach was stopped")
                 target = SourceTarget(
@@ -159,6 +219,14 @@ class OpenCodeRuntime(AgentRuntime):
                         runtime_id=self._config.runtime_id,
                     )
                     self._sync.start()
+                    self._control = OpenCodeControl(
+                        client=client,
+                        identity=self._identity_store,
+                        source=self._verified,
+                        runtime_id=self._config.runtime_id,
+                        guard=self._read_sync,
+                        request=self._sync.request,
+                    )
                 self._service_version = probe.version
             except BaseException:
                 self._identity_store.fence()
@@ -229,6 +297,7 @@ class OpenCodeRuntime(AgentRuntime):
         finally:
             if self._sync is sync:
                 self._sync = None
+                self._control = None
             if self._client is client:
                 self._client = None
             self._close_task = None
@@ -240,7 +309,132 @@ class OpenCodeRuntime(AgentRuntime):
                 "OpenCode read synchronization is unavailable"
             )
         self._identity_store.assert_current(self._verified)
+        self._sync._check()
         return self._sync
+
+    def _write_control(self):
+        self._read_sync()
+        if not self._writes_enabled:
+            raise RuntimeUnavailableError(
+                "OpenCode native write acceptance is required; local write gate is closed"
+            )
+        if self._control is None:
+            raise RuntimeUnavailableError("OpenCode native controls are unavailable")
+        self._control.check()
+        return self._control
+
+    async def get_session_capabilities(self, session_id, external_session_id=None):
+        runtime = await self.get_runtime_capabilities()
+        available = False
+        state = None
+        if self._control is not None:
+            native = self._control.resolve(session_id, external_session_id, owned=False)
+            binding = self._identity_store.controls.binding(
+                self._verified.generation, native
+            )
+            available = (
+                binding is not None
+                and binding["takeover"]
+                and binding["confirmed"]
+                and not binding["frozen"]
+            )
+            state = self._read_sync().state(native)
+        return RuntimeCapabilitySet(
+            runtime="opencode",
+            revision=2,
+            session_id=session_id,
+            capabilities=tuple(
+                RuntimeCapability(
+                    capability_id=cap.capability_id,
+                    scope="session",
+                    runtime="opencode",
+                    session_id=session_id,
+                    runtime_id=self._config.runtime_id,
+                    available=bool(
+                        cap.available
+                        and available
+                        and state is not None
+                        and (
+                            state.status in ("idle", "error")
+                            if cap.capability_id == CAPABILITY_SESSION_SEND_MESSAGE
+                            else state.status == "running"
+                            and state.metadata.get("processActive") is True
+                        )
+                    ),
+                    allowed=available,
+                    unavailable_reason=None if available else "takeover_required",
+                )
+                for cap in runtime.capabilities
+            ),
+            metadata={"readOnly": not available},
+        )
+
+    async def create_and_start_session(
+        self,
+        session_id,
+        content,
+        title=None,
+        cwd=None,
+        selections=None,
+        attachments=(),
+        client_message_id=None,
+        runtime_options=None,
+    ):
+        return await self._write_control().create(
+            session_id,
+            content,
+            title=title,
+            cwd=cwd,
+            selections=selections,
+            attachments=attachments,
+            client_message_id=client_message_id,
+            runtime_options=runtime_options,
+        )
+
+    async def start_turn(
+        self,
+        session_id,
+        external_session_id,
+        content,
+        selections=None,
+        attachments=(),
+        client_message_id=None,
+        cwd=None,
+    ):
+        return await self._write_control().send(
+            session_id,
+            external_session_id,
+            content,
+            selections=selections,
+            attachments=attachments,
+            client_message_id=client_message_id,
+            cwd=cwd,
+        )
+
+    async def steer_turn(
+        self,
+        session_id,
+        external_session_id,
+        content,
+        attachments=(),
+        client_message_id=None,
+    ):
+        return await self._write_control().send(
+            session_id,
+            external_session_id,
+            content,
+            attachments=attachments,
+            client_message_id=client_message_id,
+            delivery="steer",
+        )
+
+    async def interrupt_session(self, session_id, reason=None):
+        return await self._write_control().interrupt(session_id)
+
+    async def set_session_takeover(self, session_id, external_session_id, takeover):
+        return await self._write_control().takeover(
+            session_id, external_session_id, takeover
+        )
 
     async def resynchronize(
         self, session_id: str | None = None, external_session_id: str | None = None

@@ -12,7 +12,7 @@ class OpenCodeHTTPError(RuntimeUpstreamError):
     code = "opencode_http_error"
 
     def __init__(self, status_code: int) -> None:
-        super().__init__("OpenCode rejected a read-only request")
+        super().__init__("OpenCode rejected a request")
         self.status_code = status_code
 
 
@@ -20,7 +20,7 @@ class OpenCodeTransportError(RuntimeUnavailableError):
     code = "opencode_transport_unavailable"
 
     def __init__(self, reason: str = "network") -> None:
-        super().__init__("OpenCode read-only transport is unavailable")
+        super().__init__("OpenCode transport is unavailable")
         self.reason = reason
 
 

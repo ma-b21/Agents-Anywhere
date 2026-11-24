@@ -338,6 +338,9 @@ def project_native_message(
         first_order_seq,
         revision,
     )
+    client_id = identity.controls.client_id(
+        source.generation, native_session_id, message_id
+    )
     if native_type == "assistant":
         parts = value.get("content")
         if not isinstance(parts, list):
@@ -500,6 +503,11 @@ def project_native_message(
         )
     else:
         projection.gap("unsupported_message_type")
+    if client_id is not None and native_type == "user":
+        projection.items = [
+            replace(item, source={**item.source, "clientMessageId": client_id})
+            for item in projection.items
+        ]
     return MessageProjection(
         tuple(projection.items), projection.complete, projection.order_seq
     )

@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +41,7 @@ from agent_server.infra.connector_rpc import (
     ConnectorRpcError,
     ConnectorRpcManager,
 )
+from agent_server.infra.redis_coordinator import RedisCoordinator
 from agent_server.infra.repositories.projects import _clean_workspace_path
 from agent_server.services.device_runtimes import (
     DeviceRuntimeError,
@@ -50,6 +52,7 @@ from agent_server.services.effective_capabilities import (
     read_session_capability_facts,
 )
 from agent_server.services.repository_ports import SessionRunRepository
+from agent_server.services.session_control import SessionControl
 
 
 class SessionRunError(RuntimeError):
@@ -103,10 +106,13 @@ class SessionRunService:
         store: SessionRunRepository,
         manager: ConnectorRpcManager,
         device_runtimes: DeviceRuntimeService,
+        *,
+        session_control: SessionControl | None = None,
     ) -> None:
         self._store = store
         self._manager = manager
         self._device_runtimes = device_runtimes
+        self._session_control = session_control or SessionControl(RedisCoordinator())
 
     async def create_session(
         self,
@@ -183,6 +189,17 @@ class SessionRunService:
         )
         if not await self._manager.is_online(payload.connectorId):
             raise SessionRunConflictError("connector is offline")
+        if payload.runtime == "opencode":
+            # A UI feature marker is not evidence that native writes have passed
+            # their probe gate. Check the runtime's live availability before
+            # creating even a platform placeholder.
+            await self._require_runtime_capability(
+                payload.connectorId,
+                payload.runtime,
+                runtime_id,
+                SESSION_SEND_MESSAGE,
+                user_id=user_id,
+            )
         if payload.attachments:
             await self._require_runtime_capability(
                 payload.connectorId,
@@ -193,6 +210,26 @@ class SessionRunService:
                 attachment_media_types=[attachment.mediaType for attachment in payload.attachments],
             )
 
+        if payload.runtime == "opencode":
+            session_id = f"sess_{secrets.token_urlsafe(10)}"
+            async with self._session_control.fence(session_id):
+                return await self._create_and_start_bound_session(
+                    payload, user_id=user_id, project_id=project_id,
+                    runtime_id=runtime_id, session_id=session_id,
+                )
+        return await self._create_and_start_bound_session(
+            payload, user_id=user_id, project_id=project_id, runtime_id=runtime_id,
+        )
+
+    async def _create_and_start_bound_session(
+        self,
+        payload: SessionCreateAndStartRequest,
+        *,
+        user_id: str,
+        project_id: str,
+        runtime_id: str,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
         selections = _selections_from_mapping(payload.selections)
         session = await self._store.create_session(
             connector_id=payload.connectorId,
@@ -204,7 +241,9 @@ class SessionRunService:
             title=payload.title,
             cwd=payload.cwd,
             selections=selections,
-            takeover=True,
+            takeover=payload.runtime != "opencode",
+            **({"session_id": session_id, "initial_status": "blocked"}
+               if payload.runtime == "opencode" else {}),
         )
         params: dict[str, Any] = {
             "runtime": payload.runtime,
@@ -239,12 +278,13 @@ class SessionRunService:
             ]
             params["timelineAttachments"] = persisted_attachment_refs
 
-        await self._store.start_active_run(
-            session_id=session.id,
-            runtime=payload.runtime,
-            runtime_id=runtime_id,
-            params=params,
-        )
+        if payload.runtime != "opencode":
+            await self._store.start_active_run(
+                session_id=session.id,
+                runtime=payload.runtime,
+                runtime_id=runtime_id,
+                params=params,
+            )
         try:
             connector_result = await self._manager.request(
                 payload.connectorId,
@@ -253,11 +293,29 @@ class SessionRunService:
                 timeout=60,
             )
         except ConnectorOfflineError as exc:
+            if payload.runtime == "opencode":
+                return await self._opencode_create_unknown(session, persisted_attachment_refs)
             await self._store.clear_active_run(session.id)
             raise SessionRunConflictError(str(exc)) from exc
         except ConnectorRpcError as exc:
+            if payload.runtime == "opencode":
+                return await self._opencode_create_unknown(session, persisted_attachment_refs)
             await self._store.clear_active_run(session.id)
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
+        except TimeoutError:
+            if payload.runtime != "opencode":
+                raise
+            return await self._opencode_create_unknown(session, persisted_attachment_refs)
+
+        if payload.runtime == "opencode":
+            await self._session_control.assert_owned(session.id)
+            return await self._finish_opencode_create(
+                session,
+                connector_result,
+                payload=payload,
+                runtime_id=runtime_id,
+                attachments=persisted_attachment_refs,
+            )
 
         if not isinstance(connector_result, dict):
             await self._mark_create_and_start_failed(
@@ -315,6 +373,105 @@ class SessionRunService:
             "session": session,
             "connectorResult": connector_result,
             "attachments": persisted_attachment_refs,
+        }
+
+    async def _opencode_create_unknown(
+        self, session: SessionView, attachments: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        # The RPC may have reached native admission. Retain the platform identity
+        # for reconciliation instead of inviting a second create operation.
+        session = await self._store.get_session(session.id)
+        return {
+            "session": session,
+            "connectorResult": {
+                "ok": False,
+                "created": False,
+                "sessionId": session.id,
+                "runtime": session.runtime,
+                "runtimeId": _session_runtime_id(session),
+                "deliveryStatus": "unknown",
+                "code": "opencode_create_result_unknown",
+                "message": "OpenCode creation result is unknown; reconcile this session before retrying.",
+            },
+            "attachments": attachments,
+        }
+
+    async def _finish_opencode_create(
+        self,
+        session: SessionView,
+        connector_result: object,
+        *,
+        payload: SessionCreateAndStartRequest,
+        runtime_id: str,
+        attachments: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        invalid = not isinstance(connector_result, dict) or any(
+            connector_result.get(field) != expected
+            for field, expected in (
+                ("sessionId", session.id),
+                ("runtime", "opencode"),
+                ("runtimeId", runtime_id),
+            )
+        )
+        if not invalid:
+            try:
+                resolve_session_runtime_binding(
+                    connector_result,
+                    session_id=session.id,
+                    runtime_type="opencode",
+                    runtime_id=runtime_id,
+                )
+            except SessionRuntimeBindingError:
+                invalid = True
+        if not invalid:
+            native_id = connector_result.get("externalSessionId")
+            created = connector_result.get("created")
+            invalid = (
+                type(created) is not bool
+                or (
+                    native_id is not None
+                    and (
+                        not isinstance(native_id, str)
+                        or re.fullmatch(r"ses[A-Za-z0-9_-]{0,253}", native_id) is None
+                    )
+                )
+                or (created and native_id is None)
+                or (
+                    connector_result.get("ok") is not False
+                    and (
+                        not created
+                        or connector_result.get("accepted") is not True
+                        or connector_result.get("deliveryStatus") != "accepted"
+                    )
+                )
+            )
+        if invalid:
+            return await self._opencode_create_unknown(session, attachments)
+        if native_id is not None:
+            # A candidate native ID may be known even when creation timed out.
+            # Persist its binding, but do not infer that the native session
+            # exists or grant takeover until Connector confirms created=true.
+            session = await self._store.upsert_connector_session(
+                connector_id=payload.connectorId,
+                session_id=session.id,
+                runtime="opencode",
+                runtime_id=runtime_id,
+                external_session_id=native_id,
+                title=payload.title,
+                cwd=payload.cwd,
+                last_synced_at=utc_now(),
+                origin="platform",
+            )
+        if created:
+            await self._session_control.assert_owned(session.id)
+            session = await self._store.set_takeover(session.id, True)
+        # Neither inbox admission nor an interrupt ACK is an execution fact.
+        # Read-sync owns active-run creation/cleanup, including fast terminals
+        # that may arrive before this RPC returns.
+        return {
+            "session": session,
+            "connectorResult": connector_result,
+            "attachments": attachments,
         }
 
     async def _validate_project_binding(
@@ -434,13 +591,14 @@ class SessionRunService:
             params["attachments"] = attachment_payloads
             params["timelineAttachments"] = [_timeline_attachment_payload(item) for item in attachment_payloads]
 
-        await self._store.start_active_run(
-            session_id=session_id,
-            runtime=session.runtime,
-            runtime_id=_session_runtime_id(session),
-            external_session_id=session.externalSessionId,
-            params=params,
-        )
+        if session.runtime != "opencode":
+            await self._store.start_active_run(
+                session_id=session_id,
+                runtime=session.runtime,
+                runtime_id=_session_runtime_id(session),
+                external_session_id=session.externalSessionId,
+                params=params,
+            )
         try:
             result = await self._manager.request(
                 session.connectorId,
@@ -448,12 +606,16 @@ class SessionRunService:
                 params,
             )
         except ConnectorOfflineError as exc:
-            await self._store.clear_active_run(session_id)
+            if session.runtime != "opencode":
+                await self._store.clear_active_run(session_id)
             raise SessionRunConflictError(str(exc)) from exc
         except ConnectorRpcError as exc:
-            await self._store.clear_active_run(session_id)
+            if session.runtime != "opencode":
+                await self._store.clear_active_run(session_id)
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
-        if isinstance(result, dict) and result.get("ok") is False:
+        if session.runtime == "opencode":
+            await self._require_opencode_ack(session, result)
+        elif isinstance(result, dict) and result.get("ok") is False:
             await self._store.clear_active_run(session_id)
             await self._persist_operation_source_state(session, result)
             code = result.get("code")
@@ -469,6 +631,39 @@ class SessionRunService:
                 }
             )
         return RpcResponsePayload(ok=True, result=result)
+
+    async def _require_opencode_ack(
+        self,
+        session: SessionView,
+        result: object,
+        *,
+        interrupt: bool = False,
+    ) -> None:
+        if not isinstance(result, dict) or any(
+            result.get(field) != expected
+            for field, expected in (
+                ("sessionId", session.id),
+                ("runtime", session.runtime),
+                ("runtimeId", _session_runtime_id(session)),
+                ("externalSessionId", session.externalSessionId),
+            )
+        ):
+            raise SessionRunUpstreamError("OpenCode returned an invalid operation binding")
+        if result.get("ok") is False:
+            await self._persist_operation_source_state(session, result)
+            code, message = result.get("code"), result.get("message")
+            raise SessionRunConflictError(
+                {
+                    "code": code if isinstance(code, str) else "runtime_operation_failed",
+                    "message": message if isinstance(message, str) else "runtime operation failed",
+                }
+            )
+        if interrupt:
+            valid = type(result.get("interrupted")) is bool and result.get("status") == "stopping"
+        else:
+            valid = result.get("accepted") is True and result.get("deliveryStatus") == "accepted"
+        if not valid:
+            raise SessionRunUpstreamError("OpenCode returned an invalid operation acknowledgement")
 
     async def _persist_operation_source_state(
         self,
@@ -518,9 +713,13 @@ class SessionRunService:
         except ConnectorRpcError as exc:
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
         if not isinstance(result, dict):
+            if session.runtime == "opencode":
+                raise SessionRunConflictError("OpenCode session state is not calibrated")
             return "idle"
         state = result.get("state")
         if not isinstance(state, dict):
+            if session.runtime == "opencode":
+                raise SessionRunConflictError("OpenCode session state is not calibrated")
             return "idle"
         try:
             resolve_session_runtime_binding(
@@ -532,6 +731,13 @@ class SessionRunService:
         except SessionRuntimeBindingError as exc:
             raise SessionRunUpstreamError(str(exc)) from exc
         status = state.get("status")
+        if session.runtime == "opencode" and (
+            not isinstance(status, str)
+            or status == "disconnected"
+            or not isinstance(state.get("metadata"), dict)
+            or state["metadata"].get("stateCalibrated") is not True
+        ):
+            raise SessionRunConflictError("OpenCode session state is not calibrated")
         if status in {
             "idle",
             "waiting",
@@ -543,6 +749,8 @@ class SessionRunService:
             "blocked",
         }:
             return status
+        if session.runtime == "opencode":
+            raise SessionRunConflictError("OpenCode session state is not calibrated")
         return "idle"
 
     async def update_session_selections(
@@ -674,6 +882,8 @@ class SessionRunService:
             raise SessionRunConflictError(str(exc)) from exc
         except ConnectorRpcError as exc:
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
+        if session.runtime == "opencode":
+            await self._require_opencode_ack(session, result)
         return RpcResponsePayload(ok=True, result=result)
 
     async def _require_runtime_capability(
@@ -933,7 +1143,10 @@ class SessionRunService:
             raise SessionRunConflictError(str(exc)) from exc
         except ConnectorRpcError as exc:
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
-        await self._store.clear_active_run(session_id)
+        if session.runtime == "opencode":
+            await self._require_opencode_ack(session, result, interrupt=True)
+        else:
+            await self._store.clear_active_run(session_id)
         return RpcResponsePayload(ok=True, result=result)
 
 

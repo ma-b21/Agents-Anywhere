@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from agent_server.infra.repositories.store_support import *
 from agent_server.infra.repositories.projects import _clean_workspace_path
-from agent_server.core.models import ConnectorSessionResolution
+from agent_server.core.models import ConnectorSessionResolution, SessionStatus
 
 
 SESSION_CURSOR_VERSION = 1
@@ -269,9 +269,11 @@ class SessionRepositoryMixin:
         permission_selection_id: str | None = None,
         selections: dict[str, str | None] | None = None,
         takeover: bool = False,
+        session_id: str | None = None,
+        initial_status: SessionStatus = "idle",
     ) -> SessionView:
         identity = _runtime_identity(runtime, runtime_id)
-        session_id = f"sess_{secrets.token_urlsafe(10)}"
+        session_id = session_id or f"sess_{secrets.token_urlsafe(10)}"
         now = utc_now()
         async with self._engine.begin() as conn:
             connector_q = select(
@@ -326,7 +328,7 @@ class SessionRepositoryMixin:
                     external_session_id=external_session_id,
                     title=title,
                     cwd=cwd,
-                    status="idle",
+                    status=initial_status,
                     takeover=int(takeover),
                     sort_at=now,
                     seq=0,

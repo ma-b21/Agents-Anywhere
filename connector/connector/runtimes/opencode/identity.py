@@ -20,6 +20,7 @@ from connector.runtime_protocol.errors import (
     RuntimeInvalidRequestError,
     RuntimeUnavailableError,
 )
+from connector.runtimes.opencode.control_store import ControlStore
 from connector.runtimes.opencode.endpoint import normalize_endpoint
 
 SOURCE_IDENTITY_KEY = "opencode.sourceIdentity"
@@ -189,6 +190,7 @@ class SourceIdentityStore:
             if self._valid_state(loaded)
             else self._empty_state()
         )
+        self.controls = ControlStore(kv, owner)
 
     def fence(self) -> None:
         self._epoch += 1
@@ -220,6 +222,9 @@ class SourceIdentityStore:
         self.assert_current(verified)
         if not _text(native_id, 512):
             raise SourceIdentityError()
+        binding = self.controls.binding(verified.generation, native_id)
+        if binding is not None:
+            return binding["aa"]
         identity = json.dumps(
             [self._owner, verified.generation, native_id],
             ensure_ascii=False,
