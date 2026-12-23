@@ -1,2 +1,4 @@
 # Byte-exact generated Connector notice contracts, including Windows checkouts.
 /contracts/notice-delivery/1/*.json text eol=lf
+# Runtime Control manifest checksums are calculated over the original schema bytes.
+/contracts/runtime-control/2.0/schemas/*.schema.json text eol=lf

@@ -944,7 +944,9 @@ def test_existing_messages_require_stable_id_and_content(content, client_id):
     assert all(x.args[1] == "session.state" for x in manager.request.await_args_list)
 
 
-@pytest.mark.parametrize("change", ["ok", "wrong-model", "wrong-session", "empty"])
+@pytest.mark.parametrize(
+    "change", ["ok", "wrong-model", "wrong-session", "missing-native", "empty"]
+)
 def test_selection_patch_requires_verified_state(change):
     reply = state_result()
     reply["state"]["selections"] = {"agent": "plan"}
@@ -952,6 +954,8 @@ def test_selection_patch_requires_verified_state(change):
         reply["state"]["selections"] = {"agent": "build"}
     if change == "wrong-session":
         reply["state"]["externalSessionId"] = "ses_other"
+    if change == "missing-native":
+        reply["state"].pop("externalSessionId")
     if change == "empty":
         reply = {}
     service, _, _ = make_service(result=reply)

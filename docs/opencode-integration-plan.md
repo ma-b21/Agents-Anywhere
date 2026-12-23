@@ -382,7 +382,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P0b：授权的原生写入/模型探针（P3/P4能力开放前置）
 
-- [ ] 在用户允许的资源/模型/费用上限内，隔离验证prompt自定义id重复/超时、创建恢复、queue/steer/stop、首条plan、事件/历史ID和附件payload；记录实际验收版本及与2.2.5契约基线的差异，不将2.2.6结果冒称2.2.5实测。
+- [x] 在用户允许的资源/模型/费用上限内，隔离验证prompt自定义id重复/超时、创建恢复、queue/steer/stop、首条plan、事件/历史ID和附件payload；记录实际验收版本及与2.2.5契约基线的差异，不将2.2.6结果冒称2.2.5实测。
 - [ ] 验证连接所选服务的TUI与独立TUI可见性、外部切换/中断竞态、模型目录作用域、hidden omission与表单默认行为。
 - [ ] 冻结实际支持矩阵：有证据则支持；无法确认的写能力保持关闭并记录阻断，不自动扩大版本范围或调用预算。
 - 完成条件：写语义与身份链能指导实现；可在P2薄传输就绪后用专用探针进行，不要求P3产品代码先写完。没有模型授权时此阶段等待，不影响无模型开发。
@@ -432,7 +432,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - [x] P4b交互：permission与typedForm、事件+pending补偿、多端已处理、条件/hidden/global；全部typed value/超时/迟到notice用例通过。
 - [x] P4c附件：通过P0b验证的图片/普通文本文件、附件-only、大小/MIME与临时清理；无任意URL抓取。
 - [x] P4d命令：动态目录、至少compact及一个测试项目原生命令；未知/有副作用命令明确禁用，不伪prompt。
-- [ ] 跑交互/隐私/文件清理与Codex v1表单回归，冻结三端共享fixture。
+- [x] 跑交互/隐私/文件清理与Codex v1表单回归，冻结三端共享fixture。
 - 完成条件：API级别准确表达所有首版交互；不可处理类型给可行动提示而非伪成功。
 - 建议提交：目录与命令；表单/附件可按独立可测边界拆分。
 
@@ -1454,3 +1454,11 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 已知会话的变化直接触发该会话校准，未知会话、全局、断线和定时补偿仍核对目录。4 个槽最多 3 个读历史，事件优先，每 8 次状态调度保留一次普通 FIFO。处理已完成但回调尚未执行的任务、换票时序、过期扫描与失败轮转。
 - 回放脚本 `connector/tests/opencode_soak.py --scratch <独立目录>` 在 D 盘临时数据上交替模拟 10 个会话运行与失败，并核对重连后的 200 个状态。短测撞上目录补偿时 P95 曾达 5.27 秒，修正后 90 个状态样本到模拟 ingest 的 P95 为 654 毫秒，单次新握手到 200 个状态 6.59 秒。这里不代表真实局域网、UI 或两小时结果。
 - OpenCode 组阶段回归 2944 通过、1 项 Windows 符号链接权限跳过。后续联合回归和两位只读审阅指出后到状态被阻塞、回收前换票、失败优先级不轮转及测量口径问题，已修复，最新 4 模块 227 通过，Ruff 检查与格式通过，独立复审通过。全 Connector 还发现旧端协议要求公开方法不限定关键字参数及 Windows 相关失败，P8b 单独对照基线处理。
+
+### 13.79 P8b 跨端契约与原生链路（2026-12-24）
+
+- 用两个项目锁定的解释器、隔离的 XDG 与数据库启动真实 Uvicorn、Connector、HTTP/WS 和 OpenCode 2.2.6。回环模型无外部调用。三次独立登录同一用户，验证旧端缺特性 409 与零写、来源确认、项目选择、首条重试、运行中跨登录 Steer 及重复提交、三份一致的原生消息 ID 和 clientMessageId、纯附件中文名及下载、拒绝读文件、问答、命令去重、停止、撤销后原生 CLI 续聊、再接管及 Build 切 Plan。另用隔离真 TUI 向同一会话发送，再由 AA 继续，并在 TUI 仅允许一次 AA 请求的文件读取，原生待处理清空。没有验证独立服务的实时控制。
+- 复现时在空白环境指定 AA_TEST_OPENCODE_CLI 和 OPENCODE_CONNECTOR_TEST_PYTHON 两个绝对路径，使用 Server 虚拟环境执行 `python -m pytest tests/test_opencode_native_bridge.py tests/test_opencode_peer_process.py -q`。默认 SQLite 与本机进程内协调。切勿给 pytest 使用日用数据库，Server 测试会清空表。分布式模式只使用新建的一次性 PostgreSQL（AGENT_SERVER_DB_URL）和 127.0.0.1 上的专属 Redis（AA_TEST_OPENCODE_REDIS_URL），显式校验 distributed。PostgreSQL 16.16、Redis 8.12.2 的单 Server 桥接通过，Redis 统计 14585 条命令，结束后两服务关闭。独立 PostgreSQL 生命周期脚本 35 通过。未验证多 Server 故障切换。
+- 修正命令入口参数声明以保持既有协议的调用约定。选择成功样本补足原生 ID，缺失或错误 ID 必须拒绝。新增三端共用的 `contracts/opencode/aa-client-cases.json`，覆盖同名模型、variant、目录和实例错配、路径和命令、创建回执与 typedForm 的 0、false、空数组及条件省略。按 Runtime Control 清单固定 schema 文件 LF，未变更任何 schema 或摘要，校验 9 个 schema、11 个有效和 14 个无效样本。审阅后补充异常进程树回收、实际执行 Android 输入分类、真实切换 Agent 及重复 Steer，故障与超时测试通过，两位审阅者复核通过。
+- `python -m pytest tests -k opencode` 含真实 CLI，Connector 2950 通过、1 项 Windows 符号链接权限跳过，Server 406 通过。最终桥接、进程和目录控制相关 4 个模块 163 通过。全量 Connector 4051 通过、4 跳过、22 失败，22 项在 94a86b2e 对照均可复现（主要为 Windows 下的 POSIX 权限、脚本、二进制查找与路径）。全量 Server 在新增进程回收测试前 1613 通过、17 跳过、1 失败和 15 个 setup 错误，16 项在相同基线复现 Windows 符号链接权限 1314。未修改系统权限。Web 638、Windows renderer 602、Android 全源码编译及 JVM 192 通过，双端类型检查通过。上述三个账号令牌的 HTTP 测试不能替代三端实机验证。
+- 下一步继续两小时联合回放、前台和后台 UI 及成品检查。尚未授权主力服务、付费模型、真机或安装升级。

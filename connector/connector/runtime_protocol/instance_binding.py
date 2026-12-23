@@ -798,7 +798,6 @@ class RuntimeInstance(AgentRuntime):
         external_session_id: str | None = None,
         raw: str | None = None,
         args: tuple[str, ...] = (),
-        *,
         client_command_id: str | None = None,
     ) -> RuntimeCommandResult:
         return await self.native_runtime.execute_command(

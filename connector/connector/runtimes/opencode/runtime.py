@@ -441,7 +441,6 @@ class OpenCodeRuntime(AgentRuntime):
         external_session_id=None,
         raw=None,
         args=(),
-        *,
         client_command_id=None,
     ):
         return await commands.execute_command(

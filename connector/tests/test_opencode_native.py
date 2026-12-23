@@ -339,14 +339,15 @@ class NativeHarness:
 
 
 @contextlib.asynccontextmanager
-async def isolated_service(tmp_path):
+async def isolated_service(tmp_path, *, attach=True):
     model = LocalModel()
     with ThreadingHTTPServer(("127.0.0.1", 0), model.handler()) as server:
         native = NativeHarness(tmp_path, model, server.server_port)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            await native.attach(first=True)
+            if attach:
+                await native.attach(first=True)
             yield native
         finally:
             model.release.set()

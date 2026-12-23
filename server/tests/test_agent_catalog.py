@@ -515,6 +515,11 @@ def test_agent_selection_success_and_legacy_codex_without_agent_has_no_new_gate(
                     "runtime": session.runtime,
                     "runtimeId": "rti_work",
                     "status": "idle",
+                    **(
+                        {"externalSessionId": session.externalSessionId}
+                        if session.runtime == "opencode"
+                        else {}
+                    ),
                     "selections": params["selections"],
                 }
             }

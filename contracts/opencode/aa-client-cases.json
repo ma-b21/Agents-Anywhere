@@ -1,0 +1,32 @@
+{
+  "scope": {"connectorId": "conn_local", "runtimeId": "rti_local", "cwd": "D:/中文 目录/project"},
+  "catalog": {
+    "runtime": "opencode",
+    "runtimeId": "rti_local",
+    "context": {"cwd": "D:/中文 目录/project"},
+    "models": [
+      {"selectionId": "opencode-model:[\"aa-local\",\"aa-test\",\"fast\"]", "displayName": "aa-test · fast"},
+      {"selectionId": "opencode-model:[\"other\",\"aa-test\",null]", "displayName": "aa-test"}
+    ]
+  },
+  "input": [
+    {"text": "  /compact", "command": true},
+    {"text": "/aa-summary 文件 1", "command": true},
+    {"text": "  /tmp/中文 1.txt", "command": false},
+    {"text": "D:/中文 目录/project", "command": false}
+  ],
+  "delivery": [
+    {"reply": {"created": true, "accepted": true, "deliveryStatus": "accepted"}, "outcome": "accepted"},
+    {"reply": {"created": true, "accepted": true, "ok": false, "deliveryStatus": "accepted"}, "outcome": "unknown"},
+    {"reply": {"created": true, "accepted": false, "deliveryStatus": "rejected"}, "outcome": "rejected"},
+    {"reply": {"created": true, "accepted": true}, "outcome": "unknown"},
+    {"reply": null, "outcome": "unknown"}
+  ],
+  "forms": [
+    {"drafts": {}, "payload": {"answers": {"choice": "raw-id", "count": 0, "enabled": false, "tags": []}}},
+    {"drafts": {"enabled": true}, "payload": null},
+    {"drafts": {"enabled": true, "note": "中文", "tags": ["a"]}, "payload": {"answers": {"choice": "raw-id", "count": 0, "enabled": true, "tags": ["a"], "note": "中文"}}},
+    {"drafts": {"enabled": false, "note": "inactive"}, "payload": {"answers": {"choice": "raw-id", "count": 0, "enabled": false, "tags": []}}},
+    {"drafts": {"count": "1.5"}, "payload": null}
+  ]
+}
