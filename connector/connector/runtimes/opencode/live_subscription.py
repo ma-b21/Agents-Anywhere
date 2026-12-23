@@ -14,14 +14,18 @@ from connector.runtimes.opencode.events import MAX_EVENT_BYTES
 from connector.runtimes.opencode.identity import SourceIdentityStore, VerifiedSource
 from connector.runtimes.opencode.window import LiveEventWindow
 
-# Shapes evidenced in the pinned fixtures or strict ephemeral source schemas.
+# Session IDs verified in the fixtures, native 2.2.6 runs or ephemeral schemas.
 # Broader/unknown native events remain global invalidations, even with a hint.
 _SCOPED_TYPES = frozenset(
     {
         "session.execution.started",
+        "session.execution.succeeded",
         "session.execution.failed",
         "session.execution.interrupted",
+        "session.instructions.updated",
+        "session.usage.updated",
         "session.step.started",
+        "session.step.streamed",
         "session.step.ended",
         "session.text.started",
         "session.text.delta",

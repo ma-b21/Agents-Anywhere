@@ -194,6 +194,38 @@ def test_pinned_fixture_scoped_events_distinguish_durable_and_ephemeral():
 
 
 @pytest.mark.parametrize(
+    "kind",
+    [
+        "session.step.streamed",
+        "session.usage.updated",
+        "session.execution.succeeded",
+        "session.instructions.updated",
+    ],
+)
+def test_native_turn_events_only_invalidate_the_named_session(kind):
+    async def run():
+        s = await setup()
+        async with running(s):
+            await until(lambda: s.window.connected)
+            await send(s, CONNECTED)
+            one = s.window.begin_session("ses_one")
+            other = s.window.begin_session("ses_other")
+            inventory = s.window.begin_inventory()
+            epoch = s.window.epoch
+            await send(s, {"type": kind, "data": {"sessionID": "ses_one"}})
+            queued = s.window.pop()
+            assert queued.session_id == "ses_one" and not queued.ephemeral
+            assert not s.window.is_current(one)
+            assert not s.window.is_current(inventory)
+            assert s.window.is_current(other) and s.window.epoch == epoch
+            await send(s, event(kind, hint="ses_bad/path"))
+            assert not s.window.is_current(other)
+            assert s.window.pop().session_id is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     "value",
     [
         event("session.text.future"),

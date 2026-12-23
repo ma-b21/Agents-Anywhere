@@ -226,6 +226,62 @@ def test_oversized_tool_is_not_replayed_until_next_calibration(tmp_path):
     asyncio.run(run())
 
 
+def test_native_completion_reuses_unchanged_history_and_leaves_other_session_alone(
+    tmp_path,
+):
+    async def run():
+        s = await setup(tmp_path)
+        try:
+            await connect(s)
+            await idle(s)
+            for name in s.natives:
+                assert await s.sync.rpc_state(name) is not None
+            await idle(s)
+            before = s.counts.copy()
+            s.sent.clear()
+            s.messages = [message(), message("msg_two"), message("msg_three")]
+            for kind in (
+                "session.step.streamed",
+                "session.step.ended",
+                "session.usage.updated",
+                "session.execution.succeeded",
+            ):
+                s.streams[-1].queue.put_nowait(frame(event(kind, hint="ses_0")))
+            path = "/api/session/ses_0/message"
+            await until(lambda: s.counts[path] >= before[path] + 2)
+            await idle(s)
+            assert s.counts["/api/session"] == before["/api/session"]
+            assert s.counts["/api/session/ses_1"] == before["/api/session/ses_1"]
+            other = "/api/session/ses_1/message"
+            assert s.counts[other] == before[other]
+            assert s.sync.state("ses_0") is not None
+            assert s.sync.state("ses_1") is not None
+            assert (
+                sum(
+                    row["method"] == "timeline.sync"
+                    for batch in s.sent
+                    for row in batch
+                )
+                == 1
+            )
+
+            s.sent.clear()
+            s.sync.request("ses_0", resend=True)
+            await idle(s)
+            assert (
+                sum(
+                    row["method"] == "timeline.sync"
+                    for batch in s.sent
+                    for row in batch
+                )
+                == 3
+            )
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_known_session_events_only_republish_affected_state(tmp_path):
     async def run():
         s = await setup(tmp_path, count=7)
