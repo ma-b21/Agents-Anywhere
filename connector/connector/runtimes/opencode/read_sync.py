@@ -105,6 +105,8 @@ class ReadOnlySync:
         self._kv = host.runtime_kv
         self._scope = self._host_scope()
         self._wake = asyncio.Event()
+        self._state_changed = asyncio.Event()
+        self._state_waiters = 0
         self._tasks = ()
         self._cleanup_task = None
         self._scan_task = None
@@ -230,6 +232,7 @@ class ReadOnlySync:
         self._epoch = self._window.epoch
         if kind in {"connected", "closed"}:
             self._handshake = kind == "connected"
+            self._signal_readers()
         if kind in {"connected", "closed"} or epoch_changed:
             self._live.reset()
             self._reset_version += 1
@@ -304,6 +307,36 @@ class ReadOnlySync:
             self.request(native_id)
             return None
 
+    async def rpc_state(self, native_id, *, timeout=4.0):
+        """Join a bounded full read on eviction; never answer from an unsealed cache."""
+        cached = self.state(native_id)
+        if cached is not None or self._state_waiters >= 32:
+            return cached
+        self._state_waiters += 1
+        self._full_pending.move_to_end(native_id, last=False)
+        try:
+            async with asyncio.timeout(timeout):
+                while self._handshake and self._window.connected:
+                    changed = self._state_changed
+                    await changed.wait()
+                    self._check()
+                    try:
+                        return self._pool.state_snapshot(native_id)
+                    except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+                        self._check()
+                        if native_id not in self._full_pending:
+                            return None
+        except TimeoutError:
+            pass
+        finally:
+            self._state_waiters -= 1
+        return None
+
+    def _signal_readers(self):
+        if self._state_waiters:
+            self._state_changed.set()
+            self._state_changed = asyncio.Event()
+
     def snapshot(self, native_id):
         self._check()
         try:
@@ -364,6 +397,7 @@ class ReadOnlySync:
 
     def _quarantine(self):
         self._terminal = True
+        self._signal_readers()
         # An old bundle must not fence a subsequently attached source.
         identity, source, window = self._originals[2:5]
         if identity._verified is source:
@@ -470,10 +504,13 @@ class ReadOnlySync:
                 if native in pending:
                     pending.move_to_end(native)
                 failed = True
+        if completed:
+            self._signal_readers()
         if failed:
             self._backoff()
         elif completed:
             self._failures = 0
+        return completed
 
     async def _scan(self, version):
         await asyncio.sleep(0)
@@ -572,7 +609,13 @@ class ReadOnlySync:
                     await self._reset(terminal=True)
                     return
                 self._check()
-                self._reap()
+                if self._reap() and self._state_waiters:
+                    # Let notified readers consume the sealed proof before a
+                    # queued fifth session can evict it from the four-slot pool.
+                    await asyncio.sleep(0)
+                    if self._closed or self._terminal:
+                        continue
+                    self._check()
                 if self._reset_needed:
                     await self._reset()
                     # A newer reset may have arrived while old work drained.
@@ -625,6 +668,7 @@ class ReadOnlySync:
         self._check_loop()
         if self._cleanup_task is None:
             self._closed = True
+            self._signal_readers()
             self._originals[4].require_runtime_reconcile()
             self._originals[7].invalidate()
             for task in (*self._tasks, self._scan_task):

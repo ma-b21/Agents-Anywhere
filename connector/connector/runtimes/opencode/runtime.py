@@ -338,7 +338,18 @@ class OpenCodeRuntime(AgentRuntime):
                 and binding["confirmed"]
                 and not binding["frozen"]
             )
-            state = self._read_sync().state(native)
+            if available and self._writes_enabled:
+                state = await self._read_sync().rpc_state(native)
+                self._control.check()
+                binding = self._identity_store.controls.binding(
+                    self._verified.generation, native
+                )
+                available = bool(
+                    binding
+                    and binding["takeover"]
+                    and binding["confirmed"]
+                    and not binding["frozen"]
+                )
         return RuntimeCapabilitySet(
             runtime="opencode",
             revision=2,
@@ -366,7 +377,7 @@ class OpenCodeRuntime(AgentRuntime):
                 )
                 for cap in runtime.capabilities
             ),
-            metadata={"readOnly": not available},
+            metadata={"readOnly": not (available and self._writes_enabled)},
         )
 
     async def create_and_start_session(
@@ -457,7 +468,7 @@ class OpenCodeRuntime(AgentRuntime):
             native_id = sync.resolve(session_id, external_session_id)
         except NoticeSnapshotNotReady:
             return None
-        return sync.state(native_id)
+        return await sync.rpc_state(native_id)
 
     async def get_session_notice_snapshot(
         self, session_id: str, external_session_id: str | None = None

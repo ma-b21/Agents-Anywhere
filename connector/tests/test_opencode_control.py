@@ -413,6 +413,47 @@ def test_source_fence_and_changed_native_created_stamp_block_writes(tmp_path):
     asyncio.run(run())
 
 
+def test_reconcile_create_is_get_only_even_after_revocation_or_missing_journal(
+    tmp_path,
+):
+    async def run():
+        c, n, _ = await rig(tmp_path)
+        options = {"reconcileOnly": True}
+        assert not (await create(c, tmp_path, runtime_options=options)).ok
+        assert not n.writes
+        n.mode = "timeout-admitted"
+        first = await create(c, tmp_path)
+        native = first.result["externalSessionId"]
+        await c.takeover("aa", native, False)
+        result = await create(c, tmp_path, runtime_options=options)
+        assert result.ok
+        assert not c.store.binding(c.source.generation, native)["takeover"]
+        with pytest.raises(RuntimeConflictError):
+            await create(c, tmp_path, title="conflict", runtime_options=options)
+        assert len(n.writes) == 2
+        await c.client.aclose()
+
+    asyncio.run(run())
+
+
+def test_uncertain_creation_checks_location_and_reserves_first_message_id(tmp_path):
+    async def run():
+        c, n, _ = await rig(tmp_path)
+        n.mode = "create-timeout"
+        native = (await create(c, tmp_path)).result["externalSessionId"]
+        n.mode = "ok"
+        await c.takeover("aa", native, True)
+        with pytest.raises(RuntimeConflictError):
+            await c.send("aa", native, "changed", client_message_id="client1")
+        n.sessions[native]["location"]["directory"] = str(tmp_path / "different")
+        with pytest.raises(RuntimeConflictError):
+            await create(c, tmp_path, runtime_options={"reconcileOnly": True})
+        assert len(n.writes) == 1
+        await c.client.aclose()
+
+    asyncio.run(run())
+
+
 def test_control_storage_corruption_and_write_failure_are_closed(tmp_path, monkeypatch):
     kv = JsonKeyValueStore(tmp_path / "bad.json")
     kv.set(KEY, {"garbage": "private"})
@@ -617,7 +658,7 @@ def test_journal_capacity_fails_before_any_new_post(tmp_path, monkeypatch):
         c, n, _ = await rig(tmp_path)
         await create(c, tmp_path)
         n.inboxes.clear()
-        monkeypatch.setattr(module, "MAX_OPERATIONS", len(c.store._state["operations"]))
+        monkeypatch.setattr(module, "_MAX_DB_BYTES", 1)
         with pytest.raises(ControlStorageError):
             await c.send("aa", None, "full", client_message_id="full")
         assert len(n.writes) == 2

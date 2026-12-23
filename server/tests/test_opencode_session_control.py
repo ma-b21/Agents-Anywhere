@@ -28,6 +28,7 @@ from agent_server.services.session_run import (
 def session_view(*, runtime="opencode", external_id="ses_native", takeover=True):
     return SessionView(
         id="platform_session",
+        projectId="project_owned",
         connectorId="connector_owned",
         runtime=runtime,
         runtimeId="rti_owned",
@@ -70,9 +71,15 @@ def make_service(
     *, result=None, native_state=None, runtime="opencode", honor_allocated_id=False
 ):
     current = session_view(runtime=runtime)
+
+    async def lookup(session_id, **_kwargs):
+        if session_id.startswith("opencode-") and session_id != current.id:
+            raise KeyError(session_id)
+        return current
+
     store = SimpleNamespace(
         get_connector=AsyncMock(return_value=SimpleNamespace(userId="owner")),
-        get_session=AsyncMock(side_effect=lambda *_a, **_k: current),
+        get_session=AsyncMock(side_effect=lookup),
         start_active_run=AsyncMock(),
         clear_active_run=AsyncMock(),
         get_protocol_capabilities=AsyncMock(
@@ -274,15 +281,104 @@ def test_unknown_create_result_preserves_newer_native_terminal_observation():
     store.clear_active_run.assert_not_awaited()
 
 
-def test_create_requires_native_write_availability_before_platform_mutation():
+@pytest.mark.parametrize("content", ["  ", "x" * 262145, "\ud800"], ids=["blank","oversize","invalid"])
+def test_invalid_create_before_any_platform_mutation(content):
+    from agent_server.services.session_run import SessionRunInvalidConfigError
+
+    service, store, manager = make_service()
+    payload = create_payload().model_copy(update={"content":content})
+    with pytest.raises(SessionRunInvalidConfigError):
+        asyncio.run(service.create_and_start_session(payload, user_id="owner"))
+    store.create_session.assert_not_awaited()
+    manager.request.assert_not_awaited()
+
+
+def live_capabilities(**overrides):
+    scope = {"runtime": "opencode", "runtimeId": "rti_owned"}
+    return {
+        **scope,
+        "capabilitySet": {
+            **scope,
+            "revision": 2,
+            "capabilities": [
+                {
+                    **scope,
+                    "scope": "runtime",
+                    "capabilityId": "session.send_message",
+                    "available": True,
+                    "supported": True,
+                    "allowed": True,
+                    **overrides,
+                }
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"available": False},
+        {"allowed": False},
+        {"supported": False},
+        {"runtimeId": "other"},
+        {"runtime": "codex"},
+        {"scope": "session"},
+        {"sessionId": "other"},
+        {"capabilityId": "runtime.config"},
+    ],
+)
+def test_create_requires_native_write_availability_before_platform_mutation(changes):
     service, store, manager = make_service()
     service._require_runtime_capability = (
         SessionRunService._require_runtime_capability.__get__(service)
     )
+    manager.request.side_effect = None
+    manager.request.return_value = live_capabilities(**changes)
     with pytest.raises(SessionRunConflictError, match="capability is unavailable"):
         asyncio.run(service.create_and_start_session(create_payload(), user_id="owner"))
     store.create_session.assert_not_awaited()
-    manager.request.assert_not_awaited()
+    assert [call.args[1] for call in manager.request.await_args_list] == [
+        "runtime.capabilities"
+    ]
+
+
+def test_real_live_capability_admits_creation_despite_empty_discovery_and_coalesces_retry():
+    async def scenario():
+        service, store, manager = make_service(honor_allocated_id=True)
+        service._require_runtime_capability = (
+            SessionRunService._require_runtime_capability.__get__(service)
+        )
+
+        async def request(_connector, method, params, **_kwargs):
+            if method == "runtime.capabilities":
+                return live_capabilities()
+            assert method == "session.create"
+            if "runtimeOptions" not in params:
+                raise TimeoutError()
+            assert params["runtimeOptions"] == {"reconcileOnly": True}
+            return create_result(sessionId=params["sessionId"])
+
+        manager.request.side_effect = request
+        first, second = await asyncio.gather(
+            *(
+                service.create_and_start_session(create_payload(), user_id="owner")
+                for _ in range(2)
+            )
+        )
+        assert first["session"].id == second["session"].id
+        assert (
+            first["session"].id.startswith("opencode-")
+            and len(first["session"].id) == 73
+        )
+        assert first["connectorResult"]["deliveryStatus"] == "unknown"
+        assert second["connectorResult"]["deliveryStatus"] == "accepted"
+        assert second["session"].externalSessionId == "ses_native"
+        store.create_session.assert_awaited_once()
+        store.set_takeover.assert_not_awaited()
+        store.get_protocol_capabilities.assert_not_awaited()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(

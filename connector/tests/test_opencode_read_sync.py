@@ -458,7 +458,7 @@ def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
             await connect(s)
             await idle(s)
             aa = s.identity.session_id(s.source, "ses_0")
-            assert await s.runtime.get_session_state(aa) is None
+            assert await s.runtime.get_session_state(aa) is not None
             await idle(s)
             assert await s.runtime.get_session_state(aa, "ses_0") is not None
             assert (await s.runtime.get_session_notice_snapshot(aa))["scope"][
@@ -483,6 +483,52 @@ def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
         finally:
             await close(s)
         assert s.runtime._client is s.runtime._sync is None
+
+    asyncio.run(run())
+
+
+def test_concurrent_rpc_readers_get_their_sealed_state_before_eviction(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=8, runtime=True)
+        try:
+            await connect(s)
+            await idle(s)
+            states = await asyncio.gather(
+                *(
+                    s.runtime.get_session_state(
+                        s.identity.session_id(s.source, native), native
+                    )
+                    for native in s.natives
+                )
+            )
+            assert all(value and value.status == "error" for value in states)
+            assert not s.sync._state_waiters
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_six_session_eviction_rejoins_sealed_read_on_first_rpc(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=6, runtime=True)
+        try:
+            await connect(s)
+            await idle(s)
+            for native_id in s.natives:
+                s.sync.request(native_id)
+                await idle(s)
+            assert "ses_0" not in s.sync._pool._entries
+            aa = s.identity.session_id(s.source, "ses_0")
+            before = s.counts["/api/session/ses_0/message"]
+            values = await asyncio.gather(
+                *(s.runtime.get_session_state(aa) for _ in range(8))
+            )
+            assert all(value.status == "error" for value in values)
+            assert s.counts["/api/session/ses_0/message"] == before + 2
+            assert not s.sync._state_waiters
+        finally:
+            await close(s)
 
     asyncio.run(run())
 

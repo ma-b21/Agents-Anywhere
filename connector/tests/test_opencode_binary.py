@@ -179,6 +179,7 @@ def test_windows_desktop_candidate_is_cli_not_gui(monkeypatch, tmp_path):
     "output,valid",
     [
         ("2.2.6\\n", True),
+        ("opencode v2.2.6\\r\\n", True),
         ("v2.3.0+build\\r\\n", True),
         ("x" * 1024, False),
         ("Python 3.13", False),
@@ -202,7 +203,7 @@ def test_bounded_real_version_probe_of_synthetic_program(
     if valid:
         assert binary.cli_version(tmp_path / "unused.exe", {}) == output.replace(
             "\\n", "\n"
-        ).replace("\\r", "\r").rstrip("\r\n")
+        ).replace("\\r", "\r").rstrip("\r\n").removeprefix("opencode ")
     else:
         with pytest.raises(OpenCodeDiscoveryError, match="version_failed"):
             binary.cli_version(tmp_path / "unused.exe", {})

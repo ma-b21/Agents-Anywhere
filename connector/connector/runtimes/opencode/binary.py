@@ -186,7 +186,7 @@ def cli_version(
             elif block == b"" and child.poll() is not None:
                 if child.returncode != 0:
                     raise ValueError
-                value = raw.decode("ascii").rstrip("\r\n")
+                value = raw.decode("ascii").rstrip("\r\n").removeprefix("opencode ")
                 if release_version(value) is None:
                     raise ValueError
                 break

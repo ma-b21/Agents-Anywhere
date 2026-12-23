@@ -3,8 +3,8 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import re
-import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -190,6 +190,10 @@ class SessionRunService:
         if not await self._manager.is_online(payload.connectorId):
             raise SessionRunConflictError("connector is offline")
         if payload.runtime == "opencode":
+            _require_opencode_id(payload.clientMessageId)
+            _require_opencode_content(payload.content)
+            if payload.runtimeOptions:
+                raise SessionRunInvalidConfigError("Unsupported OpenCode runtime options")
             # A UI feature marker is not evidence that native writes have passed
             # their probe gate. Check the runtime's live availability before
             # creating even a platform placeholder.
@@ -211,8 +215,29 @@ class SessionRunService:
             )
 
         if payload.runtime == "opencode":
-            session_id = f"sess_{secrets.token_urlsafe(10)}"
+            # Allocate the same platform row across retries and Server workers.
+            # The full input fingerprint is checked by the native admission log.
+            key = json.dumps(
+                ["aa-create-v1", user_id, payload.connectorId, runtime_id, payload.clientMessageId],
+                ensure_ascii=True, separators=(",", ":"),
+            )
+            session_id = "opencode-" + hashlib.sha256(key.encode()).hexdigest()
             async with self._session_control.fence(session_id):
+                try:
+                    existing = await self._store.get_session(session_id, user_id=user_id)
+                except KeyError:
+                    existing = None
+                if existing is not None:
+                    if (
+                        existing.id != session_id
+                        or existing.connectorId != payload.connectorId
+                        or existing.runtime != "opencode"
+                        or _session_runtime_id(existing) != runtime_id
+                        or existing.projectId != project_id
+                        or existing.archived
+                    ):
+                        raise SessionRunConflictError("OpenCode creation identity conflict")
+                    return await self._recover_opencode_create(existing, payload)
                 return await self._create_and_start_bound_session(
                     payload, user_id=user_id, project_id=project_id,
                     runtime_id=runtime_id, session_id=session_id,
@@ -396,6 +421,38 @@ class SessionRunService:
             "attachments": attachments,
         }
 
+    async def _recover_opencode_create(
+        self, session: SessionView, payload: SessionCreateAndStartRequest
+    ) -> dict[str, Any]:
+        # No new uploads, DB row, takeover or native POST on replay. Older
+        # Connectors reject unknown runtimeOptions and cannot accidentally write.
+        params = {
+            "runtime": session.runtime,
+            "runtimeId": _session_runtime_id(session),
+            "sessionId": session.id,
+            "content": payload.content,
+            "cwd": payload.cwd,
+            "title": payload.title,
+            "selections": _selections_from_mapping(payload.selections),
+            "clientMessageId": payload.clientMessageId,
+            "runtimeOptions": {"reconcileOnly": True},
+        }
+        try:
+            result = await self._manager.request(
+                session.connectorId, "session.create", params, timeout=30
+            )
+        except (ConnectorOfflineError, TimeoutError):
+            return await self._opencode_create_unknown(session, [])
+        except ConnectorRpcError as exc:
+            if exc.code == "runtime_conflict":
+                raise SessionRunConflictError("OpenCode creation identity conflict") from exc
+            return await self._opencode_create_unknown(session, [])
+        await self._session_control.assert_owned(session.id)
+        return await self._finish_opencode_create(
+            session, result, payload=payload, runtime_id=_session_runtime_id(session),
+            attachments=[], replay=True,
+        )
+
     async def _finish_opencode_create(
         self,
         session: SessionView,
@@ -404,6 +461,7 @@ class SessionRunService:
         payload: SessionCreateAndStartRequest,
         runtime_id: str,
         attachments: list[dict[str, Any]],
+        replay: bool = False,
     ) -> dict[str, Any]:
         invalid = not isinstance(connector_result, dict) or any(
             connector_result.get(field) != expected
@@ -436,6 +494,8 @@ class SessionRunService:
                     )
                 )
                 or (created and native_id is None)
+                or (replay and session.externalSessionId is not None
+                    and native_id != session.externalSessionId)
                 or (
                     connector_result.get("ok") is not False
                     and (
@@ -447,7 +507,7 @@ class SessionRunService:
             )
         if invalid:
             return await self._opencode_create_unknown(session, attachments)
-        if native_id is not None:
+        if native_id is not None and (not replay or session.externalSessionId is None):
             # A candidate native ID may be known even when creation timed out.
             # Persist its binding, but do not infer that the native session
             # exists or grant takeover until Connector confirms created=true.
@@ -462,9 +522,11 @@ class SessionRunService:
                 last_synced_at=utc_now(),
                 origin="platform",
             )
-        if created:
+        if created and not replay:
             await self._session_control.assert_owned(session.id)
             session = await self._store.set_takeover(session.id, True)
+        if replay:
+            session = await self._store.get_session(session.id)
         # Neither inbox admission nor an interrupt ACK is an execution fact.
         # Read-sync owns active-run creation/cleanup, including fast terminals
         # that may arrive before this RPC returns.
@@ -896,12 +958,46 @@ class SessionRunService:
         user_id: str,
         attachment_media_types: list[str] | None = None,
     ) -> None:
-        capability_set = ProtocolCapabilitySet.model_validate(
-            await self._store.get_protocol_capabilities(
-                connector_id,
-                user_id=user_id,
+        if runtime == "opencode":
+            # Discovery cannot know whether a specific instance was started
+            # with local write opt-in. Use the live, instance-bound RPC.
+            try:
+                response = await self._manager.request(
+                    connector_id, "runtime.capabilities",
+                    {"runtime": runtime, "runtimeId": runtime_id}, timeout=10,
+                )
+            except ConnectorOfflineError as exc:
+                raise SessionRunConflictError(str(exc)) from exc
+            except TimeoutError as exc:
+                raise SessionRunTimeoutError("OpenCode runtime capabilities timed out") from exc
+            except ConnectorRpcError as exc:
+                raise SessionRunUpstreamError(exc.message or exc.code) from exc
+            raw = response.get("capabilitySet") if isinstance(response, dict) else None
+            if not isinstance(raw, dict) or any(
+                row.get("runtime") != runtime or row.get("runtimeId") != runtime_id
+                or row.get("sessionId") is not None for row in (response, raw)
+            ):
+                raise SessionRunUpstreamError("Invalid OpenCode runtime capability binding")
+            try:
+                capability_set = ProtocolCapabilitySet.model_validate(raw, strict=True)
+            except ValueError as exc:
+                raise SessionRunUpstreamError("Invalid OpenCode runtime capabilities") from exc
+            matches = [
+                item for item in capability_set.capabilities
+                if item.capabilityId == capability_id
+            ]
+            if (
+                len(matches) != 1 or matches[0].sessionId is not None
+                or not {"scope", "available", "supported", "allowed"}.issubset(matches[0].model_fields_set)
+            ):
+                raise SessionRunConflictError(f"runtime capability is unavailable: {capability_id}")
+        else:
+            capability_set = ProtocolCapabilitySet.model_validate(
+                await self._store.get_protocol_capabilities(
+                    connector_id,
+                    user_id=user_id,
+                )
             )
-        )
         capability = next(
             (
                 item
@@ -913,7 +1009,7 @@ class SessionRunService:
             ),
             None,
         )
-        if capability is None:
+        if capability is None and runtime != "opencode":
             capability = next(
                 (
                     item
@@ -1158,6 +1254,22 @@ def _session_source_error_detail(session: SessionView) -> dict[str, str]:
     else:
         message = f"session is {availability} in the local runtime"
     return {"code": code, "message": message}
+
+
+def _require_opencode_content(value: str) -> None:
+    if not value.strip() or len(value) > 262144:
+        raise SessionRunInvalidConfigError("OpenCode requires a non-empty prompt up to 262144 characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeError as exc:
+        raise SessionRunInvalidConfigError("Invalid OpenCode input encoding") from exc
+
+
+def _require_opencode_id(value: str | None) -> None:
+    if not value or not value.strip() or len(value) > 512 or any(
+        ord(char) < 32 or ord(char) == 127 for char in value
+    ):
+        raise SessionRunInvalidConfigError("OpenCode requires a stable clientMessageId")
 
 
 def _selections_from_mapping(value: dict[str, str | None]) -> dict[str, str]:

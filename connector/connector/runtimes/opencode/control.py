@@ -200,7 +200,8 @@ class OpenCodeControl:
     ):
         _input(content, client_message_id, attachments)
         selection = _selections(selections)
-        if runtime_options:
+        reconcile = runtime_options == {"reconcileOnly": True}
+        if runtime_options and not reconcile:
             raise RuntimeInvalidRequestError("Unsupported OpenCode runtime options")
         if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             raise RuntimeInvalidRequestError(
@@ -219,6 +220,11 @@ class OpenCodeControl:
             body = {"id": native, "location": {"directory": cwd}, **selection}
             if title is not None:
                 body["title"] = title
+            fingerprint = digest([body, content, client_message_id])
+            if reconcile:
+                return await self._reconcile_create(
+                    aa, native, client_message_id, fingerprint, body, selection, content
+                )
             binding = self.store.bind(generation, native, aa, origin="created")
             if binding["origin"] != "created" or binding["released"]:
                 raise RuntimeConflictError(
@@ -228,7 +234,7 @@ class OpenCodeControl:
                 generation,
                 native,
                 "create",
-                digest([body, content, client_message_id]),
+                fingerprint,
                 "create",
                 client_message_id,
             )
@@ -345,6 +351,86 @@ class OpenCodeControl:
                 selections=selection,
             )
 
+    async def _reconcile_create(
+        self, aa, native, client_id, fingerprint, body, selection, content
+    ):
+        """Probe an earlier request without creating, selecting, sending or taking over."""
+        generation = self.source.generation
+        binding = self.store.binding(generation, native)
+        op = self.store.operation(generation, native, "create")
+        if op is None or binding is None:
+            return self.result(
+                aa,
+                None,
+                ok=False,
+                code="opencode_create_result_unknown",
+                created=False,
+                accepted=False,
+                deliveryStatus="unknown",
+            )
+        if (
+            binding["origin"] != "created"
+            or binding["aa"] != aa
+            or op["clientId"] != client_id
+            or op["fingerprint"] != fingerprint
+        ):
+            raise RuntimeConflictError("OpenCode creation identity conflict")
+        msg = "msg_" + digest([generation, native, client_id])[:32]
+        prompt = self.store.operation(generation, native, msg)
+        if prompt and (
+            prompt["kind"] != "queue"
+            or prompt["clientId"] != client_id
+            or prompt["fingerprint"] != digest(self._prompt_body(msg, content, "queue"))
+            or prompt["choices"] != digest(selection)
+        ):
+            raise RuntimeConflictError("OpenCode first message identity conflict")
+        created = False
+        status = "unknown"
+        try:
+            if op["status"] == "rejected":
+                status = "rejected"
+            else:
+                detail = await self.detail(native)
+                if op["status"] != "accepted" and (
+                    detail.cwd != body["location"]["directory"]
+                    or ("title" in body and detail.title != body["title"])
+                    or not self._selection_matches(detail, selection)
+                ):
+                    raise RuntimeConflictError("OpenCode creation identity conflict")
+                created = True
+                if prompt is not None:
+                    if prompt["status"] in ("accepted", "observed"):
+                        status = "accepted"
+                    elif prompt["status"] == "rejected":
+                        status = "rejected"
+                    elif await self._recover_prompt(native, msg):
+                        self.check()
+                        self.store.finish(generation, native, msg, "accepted")
+                        status = "accepted"
+        except (OpenCodeHTTPError, OpenCodeTransportError, OpenCodeProtocolError):
+            pass
+        self.check()
+        if created:
+            self.request(native)
+        accepted = status == "accepted"
+        return self.result(
+            aa,
+            native,
+            ok=accepted,
+            created=created,
+            accepted=accepted,
+            code=None
+            if accepted
+            else (
+                "opencode_delivery_unknown"
+                if status == "unknown"
+                else "opencode_create_failed"
+            ),
+            deliveryStatus=status,
+            clientMessageId=client_id,
+            **({"inboxId": msg, "nativeMessageId": msg} if prompt else {}),
+        )
+
     async def _recover_prompt(self, native, msg):
         # Inbox and messages are separate facts, so a missing inbox item alone
         # must never be interpreted as rejected/not admitted.
@@ -379,6 +465,10 @@ class OpenCodeControl:
         ):
             raise OpenCodeProtocolError()
 
+    @staticmethod
+    def _prompt_body(msg, content, delivery):
+        return {"id": msg, "text": content, "delivery": delivery, "resume": True}
+
     async def _prompt(
         self,
         aa,
@@ -392,14 +482,25 @@ class OpenCodeControl:
     ):
         generation = self.source.generation
         msg = "msg_" + digest([generation, native, client_id])[:32]
-        body = {"id": msg, "text": content, "delivery": delivery, "resume": True}
-        self.store.prepare(
-            generation, native, "input-" + msg, digest([content, delivery]), "options"
-        )
-        self._options(native, msg, selections)
+        body = self._prompt_body(msg, content, delivery)
+        if self.store.operation(generation, native, msg) is None:
+            self.store.prepare(
+                generation,
+                native,
+                "input-" + msg,
+                digest([content, delivery]),
+                "options",
+            )
+            self._options(native, msg, selections)
         fingerprint = digest(body)
         op, fresh = self.store.prepare(
-            generation, native, msg, fingerprint, delivery, client_id
+            generation,
+            native,
+            msg,
+            fingerprint,
+            delivery,
+            client_id,
+            choices=digest(selections) if selections else None,
         )
         status = op["status"]
         was_observed = status == "observed"
@@ -470,13 +571,6 @@ class OpenCodeControl:
                 + digest([self.source.generation, native, client_message_id])[:32]
             )
             previous = self.store.operation(self.source.generation, native, msg)
-            self.store.prepare(
-                self.source.generation,
-                native,
-                "input-" + msg,
-                digest([content, delivery]),
-                "options",
-            )
             if previous is not None:
                 await self.detail(native)
                 return await self._prompt(
@@ -487,6 +581,18 @@ class OpenCodeControl:
                     delivery,
                     selections=selection,
                 )
+            creation = self.store.operation(self.source.generation, native, "create")
+            if creation and creation["clientId"] == client_message_id:
+                raise RuntimeConflictError(
+                    "Reconcile the original OpenCode creation first"
+                )
+            self.store.prepare(
+                self.source.generation,
+                native,
+                "input-" + msg,
+                digest([content, delivery]),
+                "options",
+            )
             options = self.store.operation(
                 self.source.generation, native, "options-" + msg
             )
