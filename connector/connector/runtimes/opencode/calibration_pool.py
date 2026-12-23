@@ -76,6 +76,7 @@ class CalibrationPool:
         publication_lock,
         limits=None,
         on_message=None,
+        interactions_enabled=False,
     ):
         if (
             not isinstance(history_lock, asyncio.Lock)
@@ -109,6 +110,7 @@ class CalibrationPool:
         self._generation = 0
         self._cleanup_task = None
         self._on_message = on_message
+        self._interactions_enabled = interactions_enabled
         self._notice_store = BudgetedNoticeStore(host.runtime_kv, identity, source)
         self._check_scope()
 
@@ -237,6 +239,7 @@ class CalibrationPool:
             publication_lock=self._publication_lock,
             snapshot_bytes=self.limits.snapshot_bytes,
             notice_store=self._notice_store,
+            interactions_enabled=self._interactions_enabled,
         )
         entry = _Entry(owner)
         owner._history._publisher.on_message = self._on_message

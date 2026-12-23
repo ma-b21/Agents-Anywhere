@@ -1691,12 +1691,15 @@ async def respond_interaction(
         SESSION_INTERACTION_APPROVAL,
         user_id=user_id,
     )
-    input_data = await interaction_input_with_runtime_notice_context(
-        manager=manager,
-        session=session,
-        notice_id=notice_id,
-        user_input=payload.input or {},
-    )
+    if session.runtime == "opencode":
+        input_data = await _opencode_interaction_input(manager, session, notice_id, payload)
+    else:
+        input_data = await interaction_input_with_runtime_notice_context(
+            manager=manager,
+            session=session,
+            notice_id=notice_id,
+            user_input=payload.input or {},
+        )
     params: dict[str, Any] = {
         "sessionId": session.id,
         "runtime": session.runtime,
@@ -1714,9 +1717,16 @@ async def respond_interaction(
             params,
             timeout=30,
         )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Response unconfirmed. Refresh before retrying.") from exc
     except ConnectorOfflineError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConnectorRpcError as exc:
+        if session.runtime == "opencode" and exc.code in {"runtime_conflict", "runtime_invalid_request"}:
+            raise HTTPException(
+                status_code=409 if exc.code == "runtime_conflict" else 422,
+                detail={"code": exc.code, "message": exc.message or exc.code},
+            ) from exc
         if exc.code in {
             "not_found",
             "notice_not_found",
@@ -1745,7 +1755,61 @@ async def respond_interaction(
         session_id,
         user_id=user_id,
     )
+    if session.runtime == "opencode" and (
+        not isinstance(result, dict) or result.get("ok") is False
+        or result.get("accepted") is not True or result.get("noticeId") != notice_id
+        or result.get("sessionId") != session.id
+        or result.get("externalSessionId") != session.externalSessionId
+        or result.get("runtimeId") != _session_runtime_id(session)
+        or result.get("runtime") != "opencode"
+    ):
+        raise HTTPException(status_code=409, detail="OpenCode response unconfirmed. Refresh the request.")
     return RpcResponsePayload(ok=True, result=result)
+
+
+async def _opencode_interaction_input(manager, session, notice_id, payload):
+    from agent_server.core.typed_forms import (
+        TypedFormValidationError,
+        parse_typed_form,
+        validate_typed_answers,
+    )
+
+    try:
+        result = await manager.request(
+            session.connectorId, "session.notices",
+            {"runtime": "opencode", "runtimeId": _session_runtime_id(session),
+             "sessionId": session.id, "externalSessionId": session.externalSessionId},
+            timeout=_session_rpc_timeout_seconds(),
+        )
+    except (ConnectorOfflineError, ConnectorRpcError, TimeoutError) as exc:
+        raise HTTPException(status_code=409, detail="Refresh pending OpenCode requests.") from exc
+    notices = result.get("notices") if isinstance(result, dict) else None
+    if isinstance(notices, list):
+        for raw in notices:
+            try:
+                notice = NoticeIn.model_validate(raw)
+            except ValueError:
+                continue
+            if (
+                notice.noticeId != notice_id or notice.sessionId != session.id
+                or notice.source.runtime != "opencode" or notice.source.runtimeId != _session_runtime_id(session)
+                or notice.status != "open" or not notice.responseRequired
+            ):
+                continue
+            action = next((item for item in notice.actions if item.actionId == payload.actionId), None)
+            if action is None:
+                break
+            if notice.interactionType == "approval" and payload.actionId in {"once", "reject"}:
+                if payload.input:
+                    raise HTTPException(status_code=422, detail="Unexpected OpenCode permission input")
+                return {}
+            if notice.interactionType == "input_request" and payload.actionId == "submit":
+                try:
+                    form = parse_typed_form(action.input.uiSchema)
+                    return {"answers": validate_typed_answers(form, payload.input)}
+                except TypedFormValidationError:
+                    raise HTTPException(status_code=422, detail="Check the answers against the current form.") from None
+    raise HTTPException(status_code=409, detail="OpenCode request changed or was handled elsewhere.")
 
 
 @router.post("/{session_id}/sync", response_model=RpcResponsePayload)

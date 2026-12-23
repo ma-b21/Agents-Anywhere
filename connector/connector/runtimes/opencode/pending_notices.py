@@ -1,4 +1,4 @@
-"""Bounded native pending -> read-only notices; no reply/schema execution or ACK."""
+"""Project bounded, session-scoped pending notices without sending replies."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
 from connector.runtimes.opencode.errors import OpenCodeProtocolError
 from connector.runtimes.opencode.identity import SourceIdentityStore, VerifiedSource
+from connector.runtimes.opencode.interactions import public_request
 from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
 from connector.runtimes.opencode.sessions import _text
 from connector.runtimes.opencode.window import LiveEventWindow, WindowTicket
@@ -61,7 +62,7 @@ class PendingReadResult:
 
 
 class PendingNoticeReader:
-    """Only P2 read-only fallbacks. P4 will separately implement typed controls.
+    """Expose typed controls only on supported, locally owned requests.
 
     The caller supplies the original read ticket, bounded task admission and
     later outbox fences. This helper performs two GETs and does not publish,
@@ -76,7 +77,9 @@ class PendingNoticeReader:
         source: VerifiedSource,
         window: LiveEventWindow,
         runtime_id: str,
+        interactions_enabled=False,
     ):
+        self._interactions_enabled = interactions_enabled
         self._client = client
         self._identity = identity
         self._source = source
@@ -125,6 +128,18 @@ class PendingNoticeReader:
         ):
             raise OpenCodeProtocolError()
         notices, seen = [], set()
+        binding = (
+            self._identity.controls.binding(self._source.generation, native_session_id)
+            if self._interactions_enabled and value["data"]
+            else None
+        )
+        writable = bool(
+            binding
+            and binding["aa"] == session_id
+            and binding["takeover"]
+            and binding["confirmed"]
+            and not binding["frozen"]
+        )
         for row in value["data"]:
             if not isinstance(row, dict) or row.get("sessionID") != native_session_id:
                 raise OpenCodeProtocolError()
@@ -160,8 +175,8 @@ class PendingNoticeReader:
                     if key in keys:
                         raise OpenCodeProtocolError()
                     keys.add(key)
-            # Only check basic shape. Never interpret/copy definitions, defaults,
-            # URLs, metadata, resource values or native messages to public wire.
+            # Keep the original non-actionable fallback for unsupported fields,
+            # unowned sessions and read-only connections.
             notices.append(
                 {
                     "noticeId": pending_notice_id(session_id, kind, native_id),
@@ -191,6 +206,9 @@ class PendingNoticeReader:
                     },
                 }
             )
+            if writable and (public := public_request(kind, row, session_id)):
+                notices[-1].update(public)
+                notices[-1]["metadata"]["readOnly"] = False
         return notices, budget
 
     async def read(

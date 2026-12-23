@@ -18,6 +18,7 @@ from connector.runtime_protocol.ingest_receipt import (
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.checkpoints import ProjectionCheckpointStore
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
+from connector.runtimes.opencode.control_store import digest
 from connector.runtimes.opencode.errors import OpenCodeProtocolError
 from connector.runtimes.opencode.identity import SourceIdentityStore, VerifiedSource
 from connector.runtimes.opencode.sessions import (
@@ -81,6 +82,45 @@ def _active(value: Any, native_id: str) -> bool:
         if not _text(session_id).startswith("ses") or state != {"type": "running"}:
             raise OpenCodeProtocolError()
     return native_id in rows
+
+
+async def _verified_decline(client, identity, source, native, active, inbox, blocking):
+    # A lack of /active alone cannot end another process's execution. Only
+    # reconcile a locally acknowledged rejection against the exact last step.
+    if active or inbox or blocking or not native.stamp.busy_outstanding:
+        return False
+    op = identity.controls.operation(
+        source.generation, native.native_id, "decline-" + digest(native.stamp.busy)
+    )
+    if not op or op["kind"] != "interaction" or op["status"] != "accepted":
+        return False
+    result = await client.read_json(
+        client._session_path(native.native_id, "/message"),
+        params={"order": "desc", "limit": 1},
+    )
+    identity.assert_current(source)
+    rows = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    item = rows[0]
+    when = item.get("time")
+    error = item.get("error")
+    return (
+        item.get("type") == "assistant"
+        and item.get("sessionID", native.native_id) == native.native_id
+        and isinstance(item.get("id"), str)
+        and digest(item["id"]) == op["fingerprint"]
+        and item.get("finish") == "error"
+        and isinstance(error, dict)
+        and error.get("type") == "aborted"
+        and isinstance(when, dict)
+        and type(when.get("created")) in (int, float)
+        and type(when.get("completed")) in (int, float)
+        and native.stamp.busy
+        <= when["created"]
+        <= when["completed"]
+        <= native.stamp.updated
+    )
 
 
 def _is_agent_reminder(row: dict[str, Any]) -> bool:
@@ -337,9 +377,21 @@ class SessionReconciler:
                 "runtime_id": self._runtime_id,
             }
             meta = project_session_meta(native, **options)
+            declined = await _verified_decline(
+                self._client,
+                self._identity,
+                self._source,
+                native,
+                active,
+                inbox,
+                permissions or forms,
+            )
+            self._check(ticket, native_id, guard)
             state = project_session_state(
                 native,
-                ActivityObservation(active, inbox, bool(permissions or forms), True),
+                ActivityObservation(
+                    active, inbox, bool(permissions or forms), True, declined
+                ),
                 **options,
             )
             frozen = strict_ingest_request(_notifications(meta, state))["notifications"]

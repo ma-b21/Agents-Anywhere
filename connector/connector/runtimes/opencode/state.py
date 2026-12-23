@@ -17,6 +17,7 @@ class ActivityObservation:
     inbox_count: int | None = None
     blocking_pending: bool | None = None
     stable_window: bool = False
+    declined_tool: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -26,6 +27,7 @@ class ActivityObservation:
                 and type(self.blocking_pending) is not bool
             )
             or type(self.stable_window) is not bool
+            or type(self.declined_tool) is not bool
             or (
                 self.inbox_count is not None
                 and (
@@ -64,6 +66,13 @@ def project_session_state(
     if activity.complete:
         if activity.blocking_pending:
             status, reason = "waiting_approval", "opencode_pending_interaction"
+        elif (
+            activity.declined_tool
+            and not activity.active
+            and not activity.inbox_count
+            and stamp.busy_outstanding
+        ):
+            status, reason = "idle", "opencode_execution_interrupted"
         elif activity.active or stamp.busy_outstanding:
             # /active describes this process only. Its absence cannot erase a
             # newer busy stamp or prove an independent TUI has finished.

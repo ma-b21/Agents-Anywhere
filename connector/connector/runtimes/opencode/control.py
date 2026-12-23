@@ -29,6 +29,7 @@ from connector.runtimes.opencode.session_sync import (
     _data,
     _is_agent_reminder,
     _pending_count,
+    _verified_decline,
 )
 from connector.runtimes.opencode.sessions import _text, parse_native_session
 from connector.runtimes.opencode.state import ActivityObservation, project_session_state
@@ -179,6 +180,16 @@ class OpenCodeControl:
         forms = _pending_count(
             await self.client.pending_forms(native), native, prefix="frm_", limit=512
         )
+        self.check()
+        declined = await _verified_decline(
+            self.client,
+            self.identity,
+            self.source,
+            before,
+            active,
+            inbox,
+            permissions or forms,
+        )
         after = await self.detail(native)
         if before.revision != after.revision:
             raise RuntimeConflictError(
@@ -186,7 +197,9 @@ class OpenCodeControl:
             )
         return after, project_session_state(
             after,
-            ActivityObservation(active, inbox, bool(permissions or forms), True),
+            ActivityObservation(
+                active, inbox, bool(permissions or forms), True, declined
+            ),
             identity=self.identity,
             source=self.source,
             runtime_id=self.runtime_id,

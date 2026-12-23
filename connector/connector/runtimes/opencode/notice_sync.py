@@ -90,6 +90,7 @@ class NoticeReconciler:
         session_lock: asyncio.Lock,
         publication_lock: asyncio.Lock,
         notice_store: BudgetedNoticeStore | None = None,
+        interactions_enabled=False,
     ):
         if (
             not isinstance(session_lock, asyncio.Lock)
@@ -104,6 +105,7 @@ class NoticeReconciler:
         self._session_lock, self._publication_lock = session_lock, publication_lock
         self._reader = PendingNoticeReader(
             client=client,
+            interactions_enabled=interactions_enabled,
             identity=identity,
             source=source,
             window=window,

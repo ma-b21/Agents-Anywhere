@@ -10,6 +10,7 @@ from typing import Any
 from connector.runtime_protocol import (
     CAPABILITY_CATALOG_AGENT,
     CAPABILITY_CATALOG_MODEL,
+    CAPABILITY_SESSION_INTERACTION_APPROVAL,
     CAPABILITY_SESSION_INTERRUPT,
     CAPABILITY_SESSION_SEND_MESSAGE,
     CAPABILITY_SESSION_STEER,
@@ -43,6 +44,7 @@ from connector.runtimes.opencode.identity import (
     SourceTarget,
     VerifiedSource,
 )
+from connector.runtimes.opencode.interactions import respond
 from connector.runtimes.opencode.provider_config import logical_source
 from connector.runtimes.opencode.read_sync import ReadOnlySync
 from connector.runtimes.opencode.service import OpenCodeServiceLauncher
@@ -131,7 +133,11 @@ class OpenCodeRuntime(AgentRuntime):
                     CAPABILITY_SESSION_STEER,
                     CAPABILITY_SESSION_INTERRUPT,
                     *(
-                        (CAPABILITY_CATALOG_MODEL, CAPABILITY_CATALOG_AGENT)
+                        (
+                            CAPABILITY_CATALOG_MODEL,
+                            CAPABILITY_CATALOG_AGENT,
+                            CAPABILITY_SESSION_INTERACTION_APPROVAL,
+                        )
                         if ready
                         else ()
                     ),
@@ -222,6 +228,7 @@ class OpenCodeRuntime(AgentRuntime):
                 if isinstance(self._host, RuntimeInstanceHost):
                     self._sync = ReadOnlySync(
                         client=client,
+                        interactions_enabled=self._writes_enabled,
                         host=self._host,
                         identity=self._identity_store,
                         source=self._verified,
@@ -379,14 +386,24 @@ class OpenCodeRuntime(AgentRuntime):
                         and available
                         and state is not None
                         and (
-                            state.status in ("idle", "error")
+                            state.status == "waiting_approval"
+                            if cap.capability_id
+                            == CAPABILITY_SESSION_INTERACTION_APPROVAL
+                            else state.status in ("idle", "error")
                             if cap.capability_id
                             in (
                                 CAPABILITY_SESSION_SEND_MESSAGE,
                                 CAPABILITY_CATALOG_MODEL,
                                 CAPABILITY_CATALOG_AGENT,
                             )
-                            else state.status == "running"
+                            else (
+                                state.status == "running"
+                                or (
+                                    state.status == "waiting_approval"
+                                    and cap.capability_id
+                                    == CAPABILITY_SESSION_INTERRUPT
+                                )
+                            )
                             and state.metadata.get("processActive") is True
                         )
                     ),
@@ -396,6 +413,13 @@ class OpenCodeRuntime(AgentRuntime):
                 for cap in runtime.capabilities
             ),
             metadata={"readOnly": not (available and self._writes_enabled)},
+        )
+
+    async def respond_interaction(
+        self, session_id, notice_id, action_id, input_data=None
+    ):
+        return await respond(
+            self._write_control(), session_id, notice_id, action_id, input_data
         )
 
     def _project_catalogs(self):

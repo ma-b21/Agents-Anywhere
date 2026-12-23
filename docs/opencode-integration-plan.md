@@ -1,6 +1,6 @@
 # OpenCode 2.x 接入 Agents Anywhere：开发与验收计划（2.2.5协议基线）
 
-当前状态（2026-12-24） P3 控制闭环已在隔离 OpenCode 2.2.6 上验证，P4a 已完成，正在处理 P4b 权限与问答。最新实施顺序及证据见第 13.67 节起。尚未开放日用写入。
+当前状态（2026-12-24） P3 控制闭环已在隔离 OpenCode 2.2.6 上验证，P4a/b 的 API 实现已通过复审，正在接入 Windows。最新实施顺序及证据见第 13.67 节起。尚未开放日用写入。
 
 历史基线（2026-11-11，P2提交时）：P0a、P1及P2只读同步的代码与离线验收已完成，最终收口记录见13.63。P2已接通REST/SSE、库存/历史/后台状态、漏事件补偿、严格Server回执、临时流式预览与三端生命周期；当时Provider不自动创建/启动/附着实例、写能力为空。当前P3已加入按需启动和受门禁控制的写实现，不应再以这段历史状态判断当前代码。Android仍未做Compose类型编译/APK/真机验收，Windows/Web也未做真实UI E2E；无真实OpenCode或模型请求，不把离线通过表述为已可日用。
 
@@ -429,7 +429,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 ### P4：目录、审批/问答、附件和受支持命令
 
 - [x] P4a目录：动态model/variant/agent、上下文/TTL/显式刷新、与permission独立；A/B项目并发/配置变更/首条plan用例通过。
-- [ ] P4b交互：permission与typedForm、事件+pending补偿、多端已处理、条件/hidden/global；全部typed value/超时/迟到notice用例通过。
+- [x] P4b交互：permission与typedForm、事件+pending补偿、多端已处理、条件/hidden/global；全部typed value/超时/迟到notice用例通过。
 - [ ] P4c附件：通过P0b验证的图片/普通文本文件、附件-only、大小/MIME与临时清理；无任意URL抓取。
 - [ ] P4d命令：动态目录、至少compact及一个测试项目原生命令；未知/有副作用命令明确禁用，不伪prompt。
 - [ ] 跑交互/隐私/文件清理与Codex v1表单回归，冻结三端共享fixture。
@@ -1370,7 +1370,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 1. [x] P3 修正。按实例读取实时写能力，缓存未命中时有界等待并校准，创建按用户、Connector、实例、clientMessageId 恢复同一平台记录，原生投递未知不重发。控制日志改为有索引的 SQLite 增量事务，保护旧 JSON 迁移、接管撤销和去重。用真实协议序列化、超时、故障注入及越过旧容量的回归验证。
 2. [x] P0b/P3 原生闭环。用独立 XDG/DB/工作目录、桌面内置 CLI、本机模型替身，验证首次发现/再附着、首条 plan、queue/steer/停止、失败后继续、重复与恢复。先验证协议，再依据实际结果修正实现。
-3. [ ] P4 核心。项目作用域模型、variant、Agent 目录及选择随消息透传，权限、问答和 typedForm，保持旧端写门禁。
+3. [x] P4 核心。项目作用域模型、variant、Agent 目录及选择随消息透传，权限、问答和 typedForm，保持旧端写门禁。
 4. [ ] P6 Windows 优先。首次来源确认、创建、接管/撤销、发送/Steer/停止、目录与交互，验证 Windows 操作闭环及可用构建。
 5. [ ] P5 Android、P7 Web 逐端按同一语义完成。再收口 P4c/d 附件、命令与跨端适配，最后 P8 联合验收、兼容性、性能、升级与回滚。
 
@@ -1396,3 +1396,10 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - P3 原生修正提交 `1e6b836b`。基于原生 2.2.6 实测，模型、Agent 和命令均用 `location[directory]` 指定项目。首访有连续 project/provider/model/agent 更新，合并后最多再查一次。每实例至多缓存 16 个项目目录结果、8 MiB 公开字段，30 秒过期，可显式刷新。会话用已绑定原生目录，校验返回作用域，客户端上下文回显原请求。只提取展示名称、稳定 ID、provider 和 variant，不透传 settings、密钥、权限和 Agent 请求模板。
 - 只列可选主 Agent。provider、id、variant 一起形成 selection ID，variant 展开为独立型号选项。首条 Plan 以及已有会话内联选择、独立 PATCH 均已接线。实际写入受本地开关、客户端标识、会话接管和运行状态约束。独立 PATCH 回读原生状态才确认。其他运行时保留既有选择入口。
 - Connector OpenCode 组含隔离原生 CLI 2856 通过、1 项符号链接权限跳过，Server OpenCode 组 352 通过。跨项目并发、缓存失效、选择确认失败、Codex 旧路径有回归覆盖。独立审阅者已通过真实 RPC 与 Server 方法配合模拟原生服务验证命名实例、切换、PATCH、普通发送和 Codex/Claude 兼容。两个子项目 Ruff 通过。
+
+### 13.71 P4b 权限与问答（2026-12-24）
+
+- 目录选择提交 `9509fbdb`。OpenCode 在本地写门禁、接管与可信绑定都有效时投影权限和 typedForm 卡，旧端写请求仍由 Server 拒绝。权限逐项展示资源，只提供一次允许和拒绝。原生永久规则由用户在 OpenCode 中配置。外部 URL、未知类型、涉及隐藏字段的条件和无安全默认值的隐藏必填项回原生处理。global 不绑定 AA 会话。当前固定协议没有独立的表单取消接口，不伪造取消。
+- Server 检查当前卡片、类型与回执，Connector 每次重新读取原生待处理请求，仅允许当前卡的操作。隐藏必填默认值只在 Connector 补入，选填隐藏值省略。卡片显示范围变更后旧卡失效。通过原生请求 ID 和类型去重，超时后换卡、重连也不会重复提交。
+- 真实 2.2.6 验证单选、多选、重复作答、拒绝读取临时文件、拒绝后继续、隐藏字段、0 和 false。拒绝工具会导致原生 busy 比 idle 新，只有本地确认拒绝、执行时间和最后助手消息吻合、原生已中止且无 active/inbox/待审批时才恢复可发。保留原生时间戳。
+- Connector OpenCode 组 2869 通过、1 项 Windows 符号链接权限跳过，Server 367 通过。独立审阅发现资源换行歧义、换卡绕过去重和跨会话拒绝证据问题，修正后真实 CLI 加交互专项 16 通过。两位审阅者分别复核通过，另有 Server 与实际 RuntimeRpcHandler 离线交叉验证。下一步按 13.67 做 Windows，附件和命令在 P4c/d 收口。

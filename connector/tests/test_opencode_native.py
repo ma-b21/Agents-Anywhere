@@ -28,6 +28,7 @@ from connector.runtime_protocol import (
     RuntimeInstanceSpec,
 )
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
+from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.discovery import read_registration, registration_path
 from connector.runtimes.opencode.errors import OpenCodeTransportError
@@ -116,6 +117,7 @@ def isolated_environment(root, port):
         },
         "model": "aa-local/aa-test",
         "small_model": "aa-local/aa-test",
+        "permission": {"read": "ask"},
     }
     env.update(
         OPENCODE_DB=str(root / "data.sqlite"),
@@ -137,6 +139,7 @@ class LocalModel:
         self.release.set()
         self.fail = False
         self.calls = 0
+        self.tool = None
 
     def pause(self):
         self.entered.clear()
@@ -170,10 +173,24 @@ class LocalModel:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                for delta, finish in [
+                chunks = [
                     ({"role": "assistant", "content": "AA local reply"}, None),
                     ({}, "stop"),
-                ]:
+                ]
+                if model.tool:
+                    name, args = model.tool
+                    model.tool = None
+                    call = {
+                        "index": 0,
+                        "id": "call_local_" + str(model.calls),
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                    chunks = [
+                        ({"role": "assistant", "tool_calls": [call]}, None),
+                        ({}, "tool_calls"),
+                    ]
+                for delta, finish in chunks:
                     event = {
                         "id": "chatcmpl-local",
                         "model": "aa-test",
@@ -450,5 +467,134 @@ def test_native_control_lifecycle(tmp_path):
             assert users[3]["id"] == steer.result["nativeMessageId"]
             assert any(i["method"] == "timeline.sync" for i in h.sent)
             assert any(i["method"] == "session.state.updated" for i in h.sent)
+
+    asyncio.run(run())
+
+
+async def open_notice(h):
+    async with asyncio.timeout(20):
+        while True:
+            try:
+                response = await h.runtime.get_session_notice_snapshot(AA, h.native)
+                if response["notices"]:
+                    return response["notices"][0]
+            except NoticeSnapshotNotReady:
+                pass
+            await asyncio.sleep(0.15)
+
+
+def test_native_questions_and_permission(tmp_path):
+    async def run():
+        async with isolated_service(tmp_path) as h:
+            options = [
+                {"label": "Red", "description": "First"},
+                {"label": "Blue", "description": "Second"},
+            ]
+            h.model.tool = (
+                "question",
+                {
+                    "questions": [
+                        {
+                            "header": "Color",
+                            "question": "Choose one",
+                            "options": options,
+                        },
+                        {
+                            "header": "Colors",
+                            "question": "Choose several",
+                            "options": options,
+                            "multiple": True,
+                        },
+                    ]
+                },
+            )
+            runtime = h.runtime
+            first = await runtime.create_and_start_session(
+                AA,
+                "question",
+                cwd=str(h.project),
+                title="Synthetic",
+                client_message_id="first",
+                selections={**SELECTION, "agent": "build"},
+            )
+            assert first.ok
+            h.native = first.result["externalSessionId"]
+            await h.wait_for("waiting_approval")
+            notice = await open_notice(h)
+            assert notice["interactionType"] == "input_request"
+            ui = notice["actions"][0]["input"]["uiSchema"]
+            assert [f["type"] for f in ui["fields"]] == ["string", "multiselect"]
+            assert (
+                await runtime.respond_interaction(
+                    AA,
+                    notice["noticeId"],
+                    "submit",
+                    {"answers": {"q0": "Red", "q1": ["Blue", "Red"]}},
+                )
+            ).ok
+            await h.wait_for("idle")
+            before = list(h.writes)
+            with pytest.raises(RuntimeConflictError):
+                await runtime.respond_interaction(
+                    AA, notice["noticeId"], "submit", {"answers": {}}
+                )
+            assert before == h.writes
+            sample = h.project / "example.txt"
+            sample.write_text("example", encoding="utf-8")
+            h.model.tool = ("read", {"path": str(sample)})
+            assert (await h.send("request permission")).ok
+            await h.wait_for("waiting_approval")
+            permission = await open_notice(h)
+            assert (
+                permission["interactionType"] == "approval"
+                and "example.txt" in permission["message"]
+            )
+            assert (
+                await runtime.respond_interaction(
+                    AA, permission["noticeId"], "reject", {}
+                )
+            ).ok
+            await h.wait_for("idle")
+            assert not (await runtime._client.pending_permissions(h.native))["data"]
+            stopped_busy = (await h.wait_for("idle")).metadata["nativeStamp"]["busy"]
+            assert (await h.send("continue after declined tool")).ok
+            await h.wait_for("idle", after=stopped_busy)
+
+            path = runtime._client._session_path(h.native, "/form")
+            form = (
+                await runtime._client.write_json(
+                    path,
+                    {
+                        "title": "Local hidden test",
+                        "fields": [
+                            {
+                                "key": "internal",
+                                "type": "string",
+                                "hidden": True,
+                                "required": True,
+                                "default": "native-only",
+                            },
+                            {"key": "ok", "type": "boolean", "required": True},
+                            {"key": "n", "type": "integer", "required": True},
+                        ],
+                    },
+                )
+            )["data"]
+            await runtime.resynchronize(AA, h.native)
+            await h.wait_for("waiting_approval")
+            card = await open_notice(h)
+            assert "native-only" not in str(card) and "internal" not in str(card)
+            assert (
+                await runtime.respond_interaction(
+                    AA, card["noticeId"], "submit", {"answers": {"ok": False, "n": 0}}
+                )
+            ).ok
+            detail = await runtime._client.read_json(path + "/" + form["id"])
+            assert detail["data"]["state"]["answer"] == {
+                "internal": "native-only",
+                "ok": False,
+                "n": 0,
+            }
+            await h.wait_for("idle")
 
     asyncio.run(run())

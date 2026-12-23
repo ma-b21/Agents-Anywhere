@@ -83,6 +83,7 @@ class SessionCalibrationOwner:
         publication_lock: asyncio.Lock,
         snapshot_bytes: int = MAX_CACHED_SNAPSHOT_BYTES,
         notice_store=None,
+        interactions_enabled=False,
     ):
         locks = (session_lock, history_lock, publication_lock)
         if (
@@ -140,6 +141,7 @@ class SessionCalibrationOwner:
             session_lock=asyncio.Lock(),
             publication_lock=publication_lock,
             notice_store=notice_store,
+            interactions_enabled=interactions_enabled,
         )
         self._check_scope()
 

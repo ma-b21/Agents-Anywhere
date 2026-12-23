@@ -279,7 +279,14 @@ class ControlStore:
                 or not _text(op["fingerprint"])
                 or len(op["fingerprint"]) != 64
                 or op["kind"]
-                not in ("create", "queue", "steer", "selection", "options")
+                not in (
+                    "create",
+                    "queue",
+                    "steer",
+                    "selection",
+                    "options",
+                    "interaction",
+                )
                 or op["status"] not in ("prepared", "accepted", "observed", "rejected")
                 or (op["clientId"] is not None and not _text(op["clientId"]))
                 or key != digest([op["binding"], op["id"]])

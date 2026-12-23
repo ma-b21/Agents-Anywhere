@@ -42,7 +42,9 @@ class ReadOnlySync:
     The runtime owns and eventually closes the borrowed native client.
     """
 
-    def __init__(self, *, client, host, identity, source, runtime_id):
+    def __init__(
+        self, *, client, host, identity, source, runtime_id, interactions_enabled=False
+    ):
         self.on_catalog_change = None
         self._loop = asyncio.get_running_loop()
         if not isinstance(host, RuntimeInstanceHost):
@@ -72,6 +74,7 @@ class ReadOnlySync:
             history_lock=asyncio.Lock(),
             publication_lock=self._publication_lock,
             on_message=self._live.observed,
+            interactions_enabled=interactions_enabled,
         )
         self._inventory = InventoryReconciler(
             client=client,
