@@ -50,6 +50,8 @@ import type {
   ProtocolPermissionCatalog,
   SessionView as RealSessionView,
 } from "@/features/dashboard/types"
+import { OpenCodePicker } from "@/components/session/opencode-picker"
+import { createOutcome, openCodeCommand, projectKey, type OpenCodeChoices } from "@/components/session/opencode-selections"
 import { useTranslations } from "next-intl"
 import {
   catalogItemDisabledReason,
@@ -169,6 +171,7 @@ export function TaskComposer() {
     updateProject,
   } = useWorkspace()
   const t = useTranslations("dashboard.new")
+  const oc = useTranslations("opencode")
   const typewriterTitles = React.useMemo(
     () => {
       const keys = isMobile ? MOBILE_NEW_SESSION_TITLE_KEYS : NEW_SESSION_TITLE_KEYS
@@ -270,6 +273,13 @@ export function TaskComposer() {
   const [selectedReasoning, setSelectedReasoning] = React.useState("")
   const [selectedPermissionMode, setSelectedPermissionMode] = React.useState("")
   const [workspace, setWorkspace] = React.useState<WorkspaceSelection | null>(null)
+  const isOpenCode = selectedRuntime?.runtimeType === "opencode"
+  const openCodeScope = isOpenCode && workspace?.connectorId === selectedConnectorId && workspace.path
+    ? { connectorId: selectedConnectorId, runtimeId: selectedAgent, cwd: workspace.path } : null
+  const [choices, setChoices] = React.useState<{ key: string; value: OpenCodeChoices } | null>(null)
+  const openCodeKey = openCodeScope ? projectKey(openCodeScope) : null
+  const openCodeChoices = choices?.key === openCodeKey ? choices.value : {}
+  const [capabilityRetry, setCapabilityRetry] = React.useState(0)
   const [projectEditor, setProjectEditor] = React.useState<ProjectEditorState>(null)
   const [prompt, setPrompt] = React.useState("")
   const [modelCatalog, setModelCatalog] = React.useState<ProtocolModelCatalog | null>(null)
@@ -278,6 +288,12 @@ export function TaskComposer() {
   const [catalogsLoading, setCatalogsLoading] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
   const creatingRef = React.useRef(false)
+  const nativeRetry = React.useRef<{ key: string; id: string } | null>(null)
+  const mounted = React.useRef(false)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [createTick, setCreateTick] = React.useState(0)
   const [preferenceLoaded, setPreferenceLoaded] = React.useState(false)
   const [preference, setPreference] = React.useState<NewSessionPreference | null>(null)
@@ -416,7 +432,7 @@ export function TaskComposer() {
     )
       .then(async (capabilitiesResponse) => {
         const capabilitySet = capabilitiesResponse.capabilitySet
-        const canUseModelCatalog = capabilityIsUsable(
+        const canUseModelCatalog = !isOpenCode && capabilityIsUsable(
           capabilitySet,
           CAPABILITY.modelCatalog,
           selectedRuntimeScope,
@@ -462,9 +478,13 @@ export function TaskComposer() {
     return () => {
       cancelled = true
     }
-  }, [authSession?.accessToken, selectedAgent, selectedConnectorId, selectedRuntime?.runtimeType])
+  }, [authSession?.accessToken, selectedAgent, selectedConnectorId, selectedRuntime?.runtimeType, capabilityRetry])
 
-  const canUseModelCatalog = capabilityIsUsable(
+  const openCodeReady = !isOpenCode || Boolean(runtimeCapabilities?.capabilities.some((cap) =>
+    cap.capabilityId === CAPABILITY.sendMessage && cap.runtime === "opencode" &&
+    cap.scope === "runtime" && cap.runtimeId === selectedAgent && !cap.sessionId &&
+    cap.available && cap.allowed && cap.supported))
+  const canUseModelCatalog = !isOpenCode && capabilityIsUsable(
     runtimeCapabilities,
     CAPABILITY.modelCatalog,
     selectedRuntimeScope,
@@ -652,8 +672,10 @@ export function TaskComposer() {
 
   const requiresModelSelection = canUseModelCatalog && models.length > 0
   const requiresPermissionSelection = canUsePermissionCatalog && permissionOptions.length > 0
-  const hasSelectionSettings = models.length > 0 || permissionOptions.length > 0
+  const hasSelectionSettings = !isOpenCode && (models.length > 0 || permissionOptions.length > 0)
+  const unsupportedCommand = isOpenCode && openCodeCommand(prompt)
   const canCreate =
+    openCodeReady && !unsupportedCommand &&
     Boolean(authSession?.accessToken && selectedConnector && selectedRuntime && workspace?.path) &&
     workspace?.connectorId === selectedConnectorId &&
     !creating &&
@@ -673,7 +695,7 @@ export function TaskComposer() {
     if (!authSession?.accessToken || !selectedConnector || !selectedRuntime || !workspace?.path || creatingRef.current) return
     if (workspace.connectorId !== selectedConnector.id) return
     if (!prompt.trim() && attachments.length === 0) return
-    if (catalogsLoading) return
+    if (catalogsLoading || !openCodeReady || unsupportedCommand) return
     if (requiresModelSelection && !selectedModelSelection) return
     if (requiresPermissionSelection && !selectedPermissionSelection) return
     if (attachments.length > 0 && (!canUseAttachments || !attachmentsAllowed)) return
@@ -689,10 +711,20 @@ export function TaskComposer() {
       return
     }
     const localSessionId = createClientId("session")
-    const clientMessageId = createClientId("msg")
+    // Keep the initiating draft in place until OpenCode confirms a session.
+    // Explicitly retrying an unchanged draft lets the server reconcile the same id.
+    const retryKey = isOpenCode ? JSON.stringify([authSession.userId, openCodeKey, project.id,
+      prompt.trim(), openCodeChoices.agent, openCodeChoices.model, attachments.map((file) => file.id)]) : null
+    const clientMessageId = retryKey && nativeRetry.current?.key === retryKey
+      ? nativeRetry.current.id : createClientId("msg")
     const messageText = prompt.trim() || t("attachmentOnlyPrompt")
     const selectedAttachments = attachments
     const now = new Date().toISOString()
+    const selections = isOpenCode ? openCodeChoices : {
+      ...(selectedModelSelection ? { model: selectedModelSelection } : {}),
+      ...(selectedPermissionSelection ? { permission: selectedPermissionSelection } : {}),
+    }
+    const title = isOpenCode ? Array.from(prompt.trim()).slice(0, 120).join("") : prompt.trim()
     const optimisticSession: RealSessionView = {
       id: localSessionId,
       connectorId: selectedConnector.id,
@@ -704,7 +736,7 @@ export function TaskComposer() {
       runtimeName: selectedRuntime ? runtimeInstanceName(selectedRuntime) : null,
       runtimeTypeDisplayName: selectedRuntime ? runtimeTypeName(selectedRuntime) : null,
       externalSessionId: null,
-      title: prompt.trim() || null,
+      title: title || null,
       cwd: project.workspacePath,
       status: "waiting",
       takeover: true,
@@ -731,10 +763,7 @@ export function TaskComposer() {
       runtimeType: selectedRuntime?.runtimeType ?? selectedAgent,
       externalSessionId: null,
       status: "waiting" as const,
-      selections: {
-        ...(selectedModelSelection ? { model: selectedModelSelection } : {}),
-        ...(selectedPermissionSelection ? { permission: selectedPermissionSelection } : {}),
-      },
+      selections,
       statusReason: null,
       error: null,
       metadata: {},
@@ -742,29 +771,28 @@ export function TaskComposer() {
       createdAt: now,
       updatedAt: now,
     }
-    addOptimisticMessage({
-      clientMessageId,
-      sessionId: localSessionId,
-      localSessionId,
-      session: optimisticSession,
-      state: optimisticState,
-      item: buildOptimisticUserMessage({
-        sessionId: localSessionId,
+    const openOptimistic = () => {
+      addOptimisticMessage({
         clientMessageId,
-        text: messageText,
-        attachments: selectedAttachments,
-        items: [],
-        nextSeq: 0,
-      }),
-    })
-    clear()
-    setPrompt("")
-    openSession(localSessionId)
+        sessionId: localSessionId,
+        localSessionId,
+        session: optimisticSession,
+        state: optimisticState,
+        item: buildOptimisticUserMessage({
+          sessionId: localSessionId,
+          clientMessageId,
+          text: messageText,
+          attachments: selectedAttachments,
+          items: [],
+          nextSeq: 0,
+        }),
+      })
+      clear()
+      setPrompt("")
+      openSession(localSessionId)
+    }
+    if (!isOpenCode) openOptimistic()
     try {
-      const selections = {
-        ...(selectedModelSelection ? { model: selectedModelSelection } : {}),
-        ...(selectedPermissionSelection ? { permission: selectedPermissionSelection } : {}),
-      }
       const createBody = {
         connectorId: selectedConnector.id,
         projectId: project.id,
@@ -772,7 +800,7 @@ export function TaskComposer() {
           selectedRuntime?.runtimeType ?? selectedAgent,
           selectedRuntime?.runtimeId ?? selectedAgent,
         ),
-        title: prompt.trim() || undefined,
+        title: title || undefined,
         cwd: project.workspacePath,
         ...(selectedRuntime?.runtimeType === "dsh" ? {
           runtimeOptions: {
@@ -799,12 +827,30 @@ export function TaskComposer() {
           : undefined,
         clientMessageId,
       })
+      if (isOpenCode) {
+        nativeRetry.current = null
+        if (mounted.current) openOptimistic()
+      }
       toolSidebarStore.migrateSession(localSessionId, created.session.id)
       bindOptimisticSession(localSessionId, created.session, created.attachments)
+      if (isOpenCode) {
+        const outcome = createOutcome(created.connectorResult)
+        if (outcome !== "accepted") {
+          const reason = oc(outcome === "rejected" ? "rejected" : "deliveryUnknown")
+          markOptimisticMessageFailed(clientMessageId, reason)
+          toast.error(reason)
+        }
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : t("createFailed")
-      markOptimisticMessageFailed(clientMessageId, message)
-      toast.error(message)
+      if (retryKey) {
+        nativeRetry.current = { key: retryKey, id: clientMessageId }
+        const status = err && typeof err === "object" && "status" in err ? Number(err.status) : 0
+        toast.error(status >= 400 && status < 500 ? message : oc("retryCreate"))
+      } else {
+        markOptimisticMessageFailed(clientMessageId, message)
+        toast.error(message)
+      }
     } finally {
       creatingRef.current = false
       setCreating(false)
@@ -845,6 +891,13 @@ export function TaskComposer() {
           <div className="flex flex-col gap-3 px-5 pt-4">
             <AttachmentPreviewList attachments={attachments} onRemove={remove} />
             {attachmentError ? <p role="alert" className="text-xs text-destructive">{attachmentError}</p> : null}
+            {unsupportedCommand ? <p role="alert" className="text-xs text-destructive">{oc("commandUnavailable")}</p> : null}
+            {!openCodeReady && !catalogsLoading ? (
+              <div className="text-xs text-muted-foreground" role="status">
+                {oc("readOnly")}{" "}
+                <button type="button" className="underline" onClick={() => setCapabilityRetry((n) => n + 1)}>{oc("refresh")}</button>
+              </div>
+            ) : null}
             <Textarea
               value={prompt}
               onChange={(event) => setPrompt(event.currentTarget.value)}
@@ -910,6 +963,12 @@ export function TaskComposer() {
                   />
                 ) : null}
 
+                {openCodeScope && authSession?.accessToken ? (
+                  <OpenCodePicker token={authSession.accessToken} scope={openCodeScope}
+                    value={openCodeChoices} disabled={!openCodeReady || selectorsLoading || creating}
+                    onChange={(patch) => setChoices({key: projectKey(openCodeScope), value: {...openCodeChoices, ...patch}})}
+                  />
+                ) : null}
                 {compactSelectors && hasSelectionSettings ? (
                   <SelectionSettingsDrawer
                     disabled={selectorsLoading}

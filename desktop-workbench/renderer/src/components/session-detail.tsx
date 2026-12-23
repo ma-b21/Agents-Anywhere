@@ -56,7 +56,8 @@ import {
   type OpenCodePreviewObservation,
   type OpenCodePreviewView,
 } from "@/components/session/opencode-preview-owner"
-import { useOpenCodeCapabilities } from "@/components/session/use-opencode-capabilities"
+import { nativeSelectionState } from "@/components/session/opencode-selections"
+import { confirmedOpenCodeActions, useOpenCodeCapabilities } from "@/components/session/use-opencode-capabilities"
 import { CAPABILITY, capabilityIsUsable } from "@/components/session/capabilities"
 import { SessionComposer, type AttachedFile } from "@/components/session/session-composer"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
@@ -466,6 +467,10 @@ export function SessionDetail({
     runtimeState?.metadata.processActive === true,
   )
   const effectiveCapabilities = openCode ? live.caps : state?.effectiveCapabilities ?? null
+  const approvalBlocked = openCode && (session?.connectorStatus !== "online" || session.archived ||
+    (session.takeover && !capabilityIsUsable(effectiveCapabilities, CAPABILITY.approveInteraction, sessionRuntimeScope)))
+  // Notice cards disable actions on a non-null owner. An empty id matches no card or spinner.
+  const noticeActionOwner = resolvingNoticeId ?? (approvalBlocked ? "" : null)
   const canUseModelCatalog = Boolean(
     sessionRuntime &&
       effectiveCapabilities &&
@@ -575,6 +580,14 @@ export function SessionDetail({
         if (selectionWritesRef.current.get(session.id) === write) selectionWritesRef.current.delete(session.id)
       })
       if (selectionUpdateSeqRef.current !== selectionUpdateSeq) return true
+      if (openCode) {
+        if (!result.ok || !result.state || !Object.entries(selectionPatch).every(([key, value]) =>
+          result.state?.selections[key] === value)) throw new Error(tSession("updateSelectionsFailed"))
+        setState((current) => current?.session.id === session.id
+          ? { ...current, state: nativeSelectionState(current.state, result.state, session.id, sessionRuntimeId(session)) ?? null }
+          : current)
+        return true
+      }
       setState((current) =>
         current && current.session.id === session.id
           ? {
@@ -599,7 +612,9 @@ export function SessionDetail({
           current && current.session.id === session.id
             ? {
                 ...current,
-                state: actual?.state ?? runtimeStateWithSelectionRollback(
+                state: openCode
+                  ? nativeSelectionState(current.state, actual?.state, session.id, sessionRuntimeId(session)) ?? null
+                  : actual?.state ?? runtimeStateWithSelectionRollback(
                   current.state,
                   current.session,
                   previousRuntimeState?.selections ?? {},
@@ -614,7 +629,10 @@ export function SessionDetail({
       }
       return selectionUpdateSeqRef.current !== selectionUpdateSeq
     } finally {
-      if (openCode) setSelectionOwner((id) => id === session.id ? null : id)
+      if (openCode) {
+        setSelectionOwner((id) => id === session.id ? null : id)
+        if (activeSessionIdRef.current === session.id) recoverOpenCodeRef.current?.(session.id)
+      }
     }
   }
 
@@ -1659,7 +1677,7 @@ export function SessionDetail({
     actionId: string,
     input?: Record<string, unknown>,
   ) => {
-    if (!session || resolvingNoticeId || interactionTakeoverRef.current) return
+    if (!session || resolvingNoticeId || interactionTakeoverRef.current || approvalBlocked) return
     setResolvingNoticeId(noticeId)
     setResolvingActionId(actionId)
     try {
@@ -1669,6 +1687,14 @@ export function SessionDetail({
           setPendingTakeover(true)
         })
         if (!confirmed) return
+      }
+      if (openCode) {
+        const { capabilitySet } = await dashboardApi.getSessionRuntimeCapabilities(token, session.id)
+        if (activeSessionIdRef.current !== session.id) return
+        if (!confirmedOpenCodeActions(capabilitySet, session.id, sessionRuntimeId(session), "waiting_approval")) {
+          toast.error(tSession("resolveInteractionFailed"))
+          return
+        }
       }
       const response = await dashboardApi.respondInteraction(token, session.id, noticeId, actionId, input)
       if (response.ok) {
@@ -1997,7 +2023,7 @@ export function SessionDetail({
                     token={token}
                     session={session}
                     interactionByTarget={interactionByTarget}
-                    resolvingNoticeId={resolvingNoticeId}
+                    resolvingNoticeId={noticeActionOwner}
                     resolvingActionId={resolvingActionId}
                     groupOpen={group.kind === "single" ? false : timelineGroupOpenByKey[group.key] ?? false}
                     itemOpenById={timelineItemOpenById}
@@ -2032,7 +2058,7 @@ export function SessionDetail({
               <InteractionCard
                 key={notice.noticeId}
                 notice={notice}
-                resolvingNoticeId={resolvingNoticeId}
+                resolvingNoticeId={noticeActionOwner}
                 resolvingActionId={resolvingActionId}
                 onRespondInteraction={handleRespondInteraction}
               />
@@ -2070,7 +2096,7 @@ export function SessionDetail({
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10">
         <BlockingInteractionStack
           notices={blockingInteractionList}
-          resolvingNoticeId={resolvingNoticeId}
+          resolvingNoticeId={noticeActionOwner}
           resolvingActionId={resolvingActionId}
           onHeightChange={setBlockingInteractionStackHeight}
           onRespondInteraction={handleRespondInteraction}
@@ -2093,7 +2119,10 @@ export function SessionDetail({
             retryAction={composerDraftState.sessionId === session.id ? composerDraftState.submission?.action : undefined}
             selectionBusy={selectionOwner === session.id}
             readingCapabilities={live.loading}
-            retryCapabilities={live.retry}
+            retryCapabilities={() => {
+              recoverOpenCodeRef.current?.(session.id)
+              live.retry()
+            }}
             effectiveCapabilities={effectiveCapabilities}
             modelCatalog={openCode ? null : state?.catalogs.model ?? null}
             permissionCatalog={state?.catalogs.permission ?? null}

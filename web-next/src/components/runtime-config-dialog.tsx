@@ -135,7 +135,8 @@ export function RuntimeConfigDialog({
   const fieldNames = [
     ...uiOrder.filter((key) => key in properties),
     ...Object.keys(properties).filter((key) => !uiOrder.includes(key)),
-  ]
+  ].filter((key) => !(properties.sourceDecision && properties.sourceConfirmation &&
+    (key === "sourceDecision" || key === "sourceConfirmation")))
 
   const patch = (key: string, value: unknown) => {
     setDraft((current) => {

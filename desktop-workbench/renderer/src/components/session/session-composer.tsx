@@ -43,6 +43,7 @@ import {
   selectionIdForModelCatalog,
   selectionIdForPermissionCatalog,
 } from "@/components/session/catalog-selection"
+import { openCodeCommand } from "@/components/session/opencode-selections"
 import { OpenCodePicker } from "@/components/session/opencode-picker"
 import { SelectionSettingsDrawer } from "@/components/session/selection-settings-drawer"
 import { CAPABILITY, capabilityIsUsable, findCapability, attachmentMimeTypes } from "@/components/session/capabilities"
@@ -353,7 +354,9 @@ export function SessionComposer({
               : isError
                 ? tSession("errorPlaceholder")
                 : tSession("replyPlaceholder")
-  const commandQuery = openCode && /^\/[^\s/]*\//.test(value.trimStart()) ? null : commandQueryFromValue(value)
+  const nativeCommand = openCode && openCodeCommand(value)
+  const unsupportedCommand = nativeCommand && (attachments.length > 0 || /[\r\n]/.test(value.trim()))
+  const commandQuery = openCode && !nativeCommand ? null : commandQueryFromValue(value)
   const showCommandMenu = commandQuery !== null && attachments.length === 0
   const commandSuggestions = React.useMemo(
     () => runtimeCommands.filter((command) => commandMatchesQuery(command, commandQuery)),
@@ -362,9 +365,9 @@ export function SessionComposer({
   React.useEffect(() => {
     onCommandQueryChange(showCommandMenu ? commandQuery : null)
   }, [commandQuery, onCommandQueryChange, showCommandMenu])
-  const canSubmitCommand = commandQuery !== null && attachments.length === 0 && canRunCommand
+  const canSubmitCommand = !unsupportedCommand && commandQuery !== null && attachments.length === 0 && canRunCommand
   const canSubmitMessage =
-    canSend &&
+    canSend && !unsupportedCommand &&
     (commandQuery === null || attachments.length > 0) &&
     session.takeover &&
     hasInput &&
@@ -378,7 +381,7 @@ export function SessionComposer({
   }, [onValueChange])
 
   const submit = async () => {
-    if (!hasInput || submittingRef.current) return
+    if (!hasInput || submittingRef.current || unsupportedCommand) return
     const command = commandFromValue(value, commandSuggestions)
     if (commandQuery !== null && attachments.length === 0) {
       if (command && canRunCommand) {
@@ -421,9 +424,14 @@ export function SessionComposer({
     >
       <DragOverlay isDragging={isDragging} />
       <div className="mx-auto w-full max-w-3xl space-y-2">
-        {openCode && runtimeState?.metadata.inboxCount && Number(runtimeState.metadata.inboxCount) > 0 ? (
+        {unsupportedCommand ? <p role="alert" className="text-xs text-muted-foreground">{oc("commandUnavailable")}</p> : null}
+        {openCode && Number(runtimeState?.metadata.inboxCount) > 0 ? (
           <p role="status" className="text-xs text-muted-foreground">{oc(isRunning ? "queued" : "pending")}</p>
-        ) : openCode && acceptsUserInput && !messageAction && !retryAction && !readingCapabilities && !creatingSession ? (
+        ) : null}
+        {openCode && session.takeover && connectorOnline && !sourceUnavailable && !readingCapabilities && !creatingSession &&
+          ((isWaitingApproval && (!capabilityIsUsable(effectiveCapabilities, CAPABILITY.approveInteraction, runtimeScope) ||
+            pendingInteractionCount === 0)) ||
+            (acceptsUserInput && (isRunning ? !canUseSteer || !canUseInterrupt : !canUseSendMessage))) ? (
           <div role="status" className="text-xs text-muted-foreground">
             {oc(isRunning ? "nativeOnly" : "readOnly")}{" "}
             <button type="button" className="underline" onClick={retryCapabilities}>{oc("refresh")}</button>

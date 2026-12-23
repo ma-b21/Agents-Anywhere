@@ -3,6 +3,8 @@
 import * as React from "react"
 import { Check, CircleAlert, CircleCheck, Info, Loader2, ShieldCheck, TriangleAlert, X } from "lucide-react"
 
+import { readTypedForm } from "./opencode-typed-form"
+import { TypedFormView } from "./opencode-typed-form-view"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -36,6 +38,7 @@ export function InteractionCard({
   onRespondInteraction,
   compact,
 }: InteractionCardProps) {
+  const oc = useTranslations("opencode")
   const tSession = useTranslations("dashboard.session")
   const tCommon = useTranslations("common")
   const resolving = resolvingNoticeId === notice.noticeId
@@ -50,6 +53,18 @@ export function InteractionCard({
     setInputDrafts(inputRequest ? createInputRequestDrafts(inputRequest) : {})
   }, [inputRequest])
 
+  const typedFields = React.useMemo(() => readTypedForm(notice), [notice])
+  if (typedFields) {
+    return <TypedFormView key={notice.noticeId} title={notice.title} fields={typedFields}
+      disabled={disabled} onSubmit={(payload) => onRespondInteraction(notice.noticeId, "submit", payload)} />
+  }
+  if (!inputRequest && (notice.interactionType === "input_request" ||
+    notice.actions.some((action) => action.input?.required || action.input?.uiSchema?.component === "typedForm"))) {
+    return <div role="status" className="rounded-xl border p-3 text-sm">
+      <p className="font-medium">{notice.title}</p><p>{oc("nativeOnly")}</p>
+    </div>
+  }
+
   const respond = (action: NoticeAction) => {
     const input = inputRequest?.action.actionId === action.actionId
       ? buildInputRequestPayload(inputRequest, inputDrafts)
@@ -58,6 +73,7 @@ export function InteractionCard({
   }
 
   const actionLabel = (action: NoticeAction) => {
+    if (action.actionId === "once") return oc("once")
     if (action.actionId === "approve") return tSession("approve")
     if (action.actionId === "approve_for_session") return tSession("approveSession")
     if (action.actionId === "reject") return tSession("reject")
@@ -115,7 +131,7 @@ export function InteractionCard({
         {notice.message || notice.status === "failed" ? (
           <div className={cn("min-w-0", !inputRequest && "pl-6")}>
             {notice.message ? (
-              <p className="wrap-break-word text-sm text-muted-foreground">{notice.message}</p>
+              <p className="wrap-break-word whitespace-pre-wrap text-sm text-muted-foreground">{notice.message}</p>
             ) : null}
             {notice.status === "failed" ? (
               <p className="mt-1 text-xs text-destructive">{interactionErrorMessage(notice)}</p>

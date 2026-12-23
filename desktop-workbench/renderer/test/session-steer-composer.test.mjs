@@ -34,6 +34,7 @@ function loadSource(path, stubs = {}) {
 }
 
 const dependencies = {
+  "@/components/session/opencode-selections": loadSource("components/session/opencode-selections.ts"),
   "@/components/session/capabilities": loadSource("components/session/capabilities.ts"),
   "@/components/session/session-message-action": loadSource("components/session/session-message-action.ts"),
   "@/components/session/catalog-selection": loadSource("components/session/catalog-selection.ts"),
@@ -273,6 +274,24 @@ test("an original steer retry cannot silently become an idle send", async t => {
   assert.equal(ui.sendButton().disabled, true)
   await act(() => ui.key())
   assert.equal(ui.calls.send.length, 0)
+})
+
+test("OpenCode does not send a command with attachments or newlines and allows refreshing during queued retries",async t=>{
+  const session = {id:"s1",runtime:"opencode",runtimeId:"r",connectorId:"c",connectorStatus:"online",takeover:true,status:"idle"}
+  for(const [value,files] of [["/unknown\nmore",[]],["/unknown",[attachment]]]) {
+    const ui=await mount(t,{session,value,files,runtimeState:{status:"idle",metadata:{},selections:{}},
+      effectiveCapabilities:capabilities(["session.send_message","runtime.attachment"])})
+    await act(()=>ui.key())
+    assert.equal(ui.calls.send.length,0)
+    assert.equal(ui.sendButton().disabled,true)
+  }
+  let attempts=0
+  const ui=await mount(t,{session,retryAction:"steer",runtimeState:{status:"running",metadata:{inboxCount:1},selections:{}},
+    effectiveCapabilities:null,retryCapabilities:()=>{attempts++}})
+  const retry=Array.from(ui.container.querySelectorAll("button")).find(b=>b.textContent==="refresh")
+  assert.ok(retry)
+  await act(()=>retry.click())
+  assert.equal(attempts,1)
 })
 
 test("OpenCode treats a Unix file path as message content while reserving slash commands", async t => {

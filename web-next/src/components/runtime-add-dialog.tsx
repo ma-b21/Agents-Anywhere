@@ -7,6 +7,8 @@ import { toast } from "sonner"
 import { RuntimeConfigDialog } from "@/components/runtime-config-dialog"
 import { RuntimeInstanceNameDialog } from "@/components/runtime-instance-name-dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { dashboardApi } from "@/features/dashboard/api"
+import { sourceChallenge } from "@/components/session/opencode-selections"
 import { quickAddRuntime } from "@/features/dashboard/quick-add-runtime"
 import {
   namedInstanceRequiredConfigFields,
@@ -34,6 +36,7 @@ export function RuntimeAddDialog({
   onRuntimeUpdated: (runtime: DeviceRuntimeView) => void
 }) {
   const t = useTranslations("dashboard.device")
+  const oc = useTranslations("opencode")
   const tCommon = useTranslations("common")
   const [initial] = React.useState(() => {
     const existing = reconfigurableRuntimeInstance(runtimeType, runtimes)
@@ -80,9 +83,21 @@ export function RuntimeAddDialog({
           onRuntimeUpdated(runtime)
         },
       })
-      toast.success(t("runtimeConfiguredAndStarted", { name: runtimeInstanceName(added) }))
+      if (sourceChallenge(added)) toast.info(oc("confirmFirst"))
+      else if (added.status === "error") toast.error(t("createRuntimeFailed"))
+      else toast.success(t("runtimeConfiguredAndStarted", { name: runtimeInstanceName(added) }))
       onOpenChange(false)
     } catch (cause) {
+      if (runtimeType.runtimeType === "opencode" && runtimeId.current) {
+        const inventory = await dashboardApi.getConnectorRuntimes(token, connectorId).catch(() => null)
+        const persisted = inventory?.runtimes.find((item) => item.runtimeId === runtimeId.current)
+        if (persisted && sourceChallenge(persisted)) {
+          onRuntimeUpdated(persisted)
+          toast.info(oc("confirmFirst"))
+          onOpenChange(false)
+          return
+        }
+      }
       const message = cause instanceof Error ? cause.message : t("createRuntimeFailed")
       setError(message)
       toast.error(message)

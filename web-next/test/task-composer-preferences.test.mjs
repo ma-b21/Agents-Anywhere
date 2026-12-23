@@ -16,7 +16,7 @@ import {
 const source = readFileSync(
   new URL("../src/components/task-composer.tsx", import.meta.url),
   "utf8",
-)
+).replaceAll("\r\n", "\n")
 
 function sourceBetween(start, end) {
   const startIndex = source.indexOf(start)

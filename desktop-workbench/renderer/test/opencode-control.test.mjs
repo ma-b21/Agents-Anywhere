@@ -6,7 +6,7 @@ import vm from "node:vm"
 import React, { act } from "react"
 import { JSDOM } from "jsdom"
 import ts from "typescript"
-import { createOutcome, projectKey, matchesCatalog, modelName, sourceChallenge } from "../src/components/session/opencode-selections.ts"
+import { createOutcome, openCodeCommand, nativeSelectionState, projectKey, matchesCatalog, modelName, sourceChallenge } from "../src/components/session/opencode-selections.ts"
 import { evaluateFields, readTypedForm } from "../src/components/session/opencode-typed-form.ts"
 
 const { window } = new JSDOM("<!doctype html><body></body>")
@@ -156,8 +156,8 @@ test("capability refresh cannot attach an old session's send button to the new s
   const waiting = []
   const api = {getSessionRuntimeCapabilities: (_,sessionId) => new Promise((resolve) => waiting.push(() => resolve({
     capabilitySet:{capabilities:[{capabilityId:sessionId === "a" ? "session.send_message" : "session.steer",
-      runtime:"opencode",runtimeId:"r",sessionId,supported:true,available:true,allowed:true},
-      {capabilityId:"session.interrupt",runtime:"opencode",runtimeId:"r",sessionId,supported:true,available:true,allowed:true}]},
+      scope:"session",runtime:"opencode",runtimeId:"r",sessionId,supported:true,available:true,allowed:true},
+      {capabilityId:"session.interrupt",scope:"session",runtime:"opencode",runtimeId:"r",sessionId,supported:true,available:true,allowed:true}]},
   })))}
   const { useOpenCodeCapabilities } = load("use-opencode-capabilities.ts",{"@/features/dashboard/api":{dashboardApi:api}})
   const Harness = ({id}) => {
@@ -197,4 +197,53 @@ test("a custom answer keeps its prefix while typing through an existing option",
   assert.deepEqual(sent,[["card","submit",{answers:{color:"Reddish"}}]])
   await act(() => container.querySelector('input[type="radio"]').click())
   assert.equal(input.value,"")
+})
+
+test("native actions need the current scope, complete capabilities and a fresh check on focus", async t => {
+  const { show, container } = mount(t)
+  const waiters = []
+  const api = {getSessionRuntimeCapabilities: () => new Promise((resolve) => waiters.push(resolve))}
+  const {confirmedOpenCodeActions, useOpenCodeCapabilities} = load("use-opencode-capabilities.ts", {
+    "@/features/dashboard/api": {dashboardApi:api},
+  })
+  const make = (capabilityId) => ({
+    capabilityId, scope:"session", runtime:"opencode", runtimeId:"r", sessionId:"s",
+    available:true, allowed:true, supported:true,
+  })
+  const send = make("session.send_message")
+  for (const invalid of [{...send,scope:"runtime"},{...send,sessionId:"old"},{...send,allowed:false}]) {
+    assert.equal(confirmedOpenCodeActions({capabilities:[invalid]},"s","r","idle"),false)
+  }
+  assert.equal(confirmedOpenCodeActions({capabilities:[make("session.steer")]},"s","r","running"),false)
+  assert.equal(confirmedOpenCodeActions({capabilities:[send]},"s","r","waiting_approval"),false)
+  const Harness = () => {
+    const live = useOpenCodeCapabilities("fixture","s","r","idle",true,false)
+    return render("span",null,live.caps ? "active" : "waiting")
+  }
+  await show(Harness,{})
+  await act(async () => waiters.shift()({ capabilitySet:{capabilities:[send]} }))
+  assert.equal(container.textContent,"active")
+  await act(() => window.dispatchEvent(new window.Event("focus")))
+  assert.equal(container.textContent,"waiting")
+  await act(async () => waiters.shift()({ capabilitySet:{capabilities:[send]} }))
+  assert.equal(container.textContent,"active")
+})
+
+test("unknown commands stay separate from file paths and stale selection results do not overwrite newer state", () => {
+  assert.equal(openCodeCommand("  /home/me/a.md explain"),false)
+  for(const v of ["/unknown"," /unknown\ntext","/compact","/unknown /a/b"]) assert.equal(openCodeCommand(v),true)
+  const current = {runtime:"opencode", runtimeId:"r", sessionId:"s", updatedSeq:12, selections:{agent:"build"}}
+  for(const delayed of [null,{...current,updatedSeq:11},{...current,runtimeId:"other"},{...current,sessionId:"other"}]) {
+    assert.equal(nativeSelectionState(current,delayed,"s","r"),current)
+  }
+  const next = {...current, updatedSeq:13, selections:{agent:"plan"}}
+  assert.equal(nativeSelectionState(current,next,"s","r"),next)
+})
+
+test("integer answers keep decimal precision and required empty multi-select can submit",()=>{
+  const schema = readTypedForm(form([{type:"integer",key:"i",required:true},
+    {type:"multiselect",key:"empty",options:[],required:true},{type:"multiselect",key:"optional",options:[]}]))
+  const answer = value => evaluateFields(schema,new Map([["i",{value}]])).payload
+  for(const value of ["1e-999","1.0000000000000001","1e309","0.1"]) assert.equal(answer(value),null)
+  assert.deepEqual(plain(answer("10e-1")),{answers:{i:1,empty:[]}})
 })

@@ -1,4 +1,4 @@
-import type { DeviceRuntimeView } from "@/features/dashboard/types"
+import type { DeviceRuntimeView, SessionRuntimeState } from "@/features/dashboard/types"
 
 export type AgentDecision = "new" | "continue"
 
@@ -16,6 +16,24 @@ export type OpenCodeScope = {
   runtimeId: string
   sessionId?: string
   cwd?: string
+}
+
+// Multi-segment absolute paths are messages even when they start a line.
+export function openCodeCommand(value: string) {
+  const text = value.trimStart()
+  return text.startsWith("/") && !/^\/[^\s/]*\//.test(text)
+}
+
+export function nativeSelectionState(
+  current: SessionRuntimeState | null | undefined,
+  observed: SessionRuntimeState | null | undefined,
+  sessionId: string,
+  runtimeId: string,
+) {
+  if (!observed || observed.sessionId !== sessionId || observed.runtime !== "opencode" ||
+    (observed.runtimeId ?? observed.runtime) !== runtimeId || !Number.isSafeInteger(observed.updatedSeq) ||
+    (current && observed.updatedSeq < current.updatedSeq)) return current
+  return observed
 }
 
 export type OpenCodeChoices = { agent?: string; model?: string }

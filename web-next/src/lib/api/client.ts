@@ -99,7 +99,12 @@ export class ApiClient {
 
     const token = options.token ?? (options.auth === false ? null : this.getToken?.());
     const trusted = target.trusted || (this.customFetcher && (!/^https?:/.test(rawUrl) || Boolean(this.baseUrl && rawUrl.startsWith(this.baseUrl + "/"))));
-    if (token && trusted) headers.set("authorization", `Bearer ${token}`);
+    if (token && trusted) {
+      headers.set("authorization", `Bearer ${token}`);
+      headers.set("X-AA-Client-Features", "opencode-ui-v1");
+    } else {
+      headers.delete("X-AA-Client-Features");
+    }
     if (!trusted) headers.delete("authorization");
 
     let response: Response;

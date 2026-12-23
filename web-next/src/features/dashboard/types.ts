@@ -727,6 +727,7 @@ export type InlineAttachmentRef = AttachmentRef & {
 };
 
 export type MessageSendOptions = {
+  selections?: Record<string, string>;
   attachments?: AttachmentRef[];
   clientMessageId?: string;
 };

@@ -168,7 +168,7 @@ function setup(t, { sessionId = SESSION, runtime = "opencode", parseDelay = 0, v
       return parsed
     },
     window, document,
-    streamConnectedRef: stream, tSessionRef: { current: key => key },
+    recoverOpenCodeRef: { current: null }, streamConnectedRef: stream, tSessionRef: { current: key => key },
     setError: value => calls.errors.push(value), setLoading: value => calls.loading.push(value),
   }
   const cleanup = evaluate(`const effect = ${effects[0].getText(ast)};`, bindings, "effect()")
@@ -799,4 +799,17 @@ test("socket-close notification failure still drops the owner and schedules exac
   ws.close()
   assert.equal(h.calls.tickets.length, 2)
   assert.equal(h.stream.current, true)
+})
+
+test("running OpenCode events still update process ownership and queue depth", () => {
+  const initial = snapshot()
+  const state = { sessionId:SESSION, runtime:"opencode", status:"running", updatedSeq:10,
+    selections:{},metadata:{processActive:false,inboxCount:1,blockingPending:false} }
+  for (const patch of [{processActive:true},{inboxCount:0},{blockingPending:true}]) {
+    const next = {...state,updatedSeq:11,metadata:{...state.metadata,...patch}}
+    const merged = helpers.mergeSessionEvent({...initial,state},event(11,"runtime.state.updated",{state:next}))
+    assert.equal(merged.state.updatedSeq,11)
+    assert.deepEqual(merged.state.metadata,next.metadata)
+  }
+  assert.equal(helpers.runtimeStatesSemanticallyEqual(state,{...state,metadata:{...state.metadata,observed:23}}),true)
 })

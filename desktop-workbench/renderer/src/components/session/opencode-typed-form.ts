@@ -142,6 +142,21 @@ export function readTypedForm(notice: Pick<Notice, "actions" | "interactionType"
 export type TypedDraft = { value?: Value; custom?: string }
 export type DraftMap = Map<string, TypedDraft>
 
+// Number() silently rounds long fractions and underflows small exponents.
+// For integer fields require all discarded base-10 digits to be zero.
+function numericAnswer(raw: string, integer: boolean): number | undefined {
+  if (raw.length > 512 || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) return
+  const [base, exponent = "0"] = raw.split(/[eE]/)
+  const fraction = (base!.split(".")[1] ?? "").length
+  const shift = Number(exponent) - fraction
+  if (shift < -1024 || shift > 512) return
+  const digits = base!.replace(/[-+.]/g, "")
+  const value = Number(raw)
+  if (value === 0 && /[1-9]/.test(digits)) return
+  if (integer && shift < 0 && /[1-9]/.test(digits.slice(shift))) return
+  return value
+}
+
 export function evaluateFields(fields: FormField[], previous: DraftMap) {
   const drafts: DraftMap = new Map()
   const accepted = new Map<string, Value>()
@@ -149,14 +164,16 @@ export function evaluateFields(fields: FormField[], previous: DraftMap) {
   for (const field of fields) {
     if (field.when && !field.when.every((rule) => accepted.has(rule.key) &&
       ((accepted.get(rule.key) === rule.value) === (rule.op === "eq")))) continue
-    const draft = previous.get(field.key) ?? { value: field.default }
+    const draft = previous.get(field.key) ?? {
+      value: field.default ?? (field.type === "multiselect" && field.required && !field.minItems ? [] : undefined),
+    }
     drafts.set(field.key, draft)
     let value = draft.value
     if (field.type === "multiselect" && field.custom && draft.custom) {
       value = [...(Array.isArray(value) ? value : []), ...draft.custom.split(/\r?\n/).filter(Boolean)]
     } else if ((field.type === "integer" || field.type === "number") && typeof value === "string") {
       if (!value.trim()) value = undefined
-      else if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) value = Number(value)
+      else value = numericAnswer(value, field.type === "integer") ?? value
     }
     if (value === undefined && !field.required) continue
     if (!validValue(field, value)) invalid.add(field.key)

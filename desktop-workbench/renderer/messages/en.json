@@ -1,5 +1,7 @@
 {
   "opencode": {
+    "commandUnavailable": "Use a single-line command without attachments in an existing OpenCode session.",
+    "retryCreate": "Delivery is uncertain. Check OpenCode. Retrying this unchanged draft uses the same message ID.",
     "choose": "Agent and model",
     "search": "Search agents, models or variants",
     "refresh": "Refresh",
