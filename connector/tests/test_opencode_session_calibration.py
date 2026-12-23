@@ -361,25 +361,86 @@ def test_partial_meta_receipts_never_clean_or_read_history(tmp_path, rejected):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("kind", ["receipt", "partial", "changed_ids"])
+@pytest.mark.parametrize("kind", ["receipt", "changed_ids"])
 def test_history_not_complete_never_reaches_notices_or_seal(tmp_path, kind):
     async def run():
         s = await setup(tmp_path)
         if kind == "receipt":
             s.state.timeline_reject = True
-        elif kind == "partial":
-            unknown = message()
-            unknown["content"] = [{"type": "future-native-part"}]
-            s.state.history = [page(unknown, message("msg_two"))] * 2
         else:
             s.state.history = [page(message(), message("msg_two")), page(message())]
         try:
             result = await s.owner.reconcile()
-            expected = "history_partial" if kind == "partial" else "history_incomplete"
-            assert not result.ready and result.reason == expected
+            assert not result.ready and result.reason == "history_incomplete"
+            assert not result.has_snapshots
             assert result.meta_acknowledged
             assert s.notice_sent == []
             assert_unready(s)
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("gap", ["history_partial", "history_oversized"])
+@pytest.mark.parametrize(
+    "end", ["new_event", "evict", "new_ticket", "light_read", "bad_notice"]
+)
+def test_history_gap_keeps_verified_controls_only_until_the_next_change(
+    tmp_path, monkeypatch, gap, end
+):
+    async def run():
+        s = await setup(tmp_path)
+        if gap == "history_partial":
+            unknown = message()
+            unknown["content"] = [{"type": "future-native-part"}]
+            s.state.history = [page(unknown, message("msg_two"))] * 2
+        else:
+
+            async def oversized(*args, **kwargs):
+                raise module.OpenCodeIncompleteError(
+                    upstream_code="opencode_response_too_large"
+                )
+
+            monkeypatch.setattr(s.owner._history, "reconcile", oversized)
+        if end == "bad_notice":
+            s.state.notice_outcomes = ["published", "rejected"]
+        try:
+            result = await s.owner.reconcile()
+            assert not result.ready
+            assert s.window.clean_proof_count == 0
+            assert s.native in s.window.dirty_sessions
+            if end == "bad_notice":
+                assert not result.has_snapshots
+                assert_unready(s)
+                return
+            assert (
+                result.has_snapshots and result.controls_only and result.reason == gap
+            )
+            assert result.history_read_complete == (gap == "history_partial")
+            assert not result.history_representation_complete
+            assert result.meta_acknowledged and result.notice_snapshot_ready
+            assert len(validate_notice_snapshot(s.owner.snapshot())["notices"]) == 2
+            assert s.owner.state_snapshot().metadata["historyGap"] == gap
+            assert s.owner._proof is None
+            if end == "evict":
+                s.owner.release_cache()
+                assert s.window.ticket_count == 0
+            elif end == "new_event":
+                s.window.append(
+                    {"type": "session.step.ended", "data": {"sessionID": s.native}},
+                    session_id=s.native,
+                )
+            elif end == "new_ticket":
+                successor = s.window.begin_session(s.native)
+                s.owner.release_cache()
+                assert s.window.is_current(successor)
+            else:
+                await s.owner.publish_state()
+                assert s.window.ticket_count == 0
+            assert_unready(s)
+            with pytest.raises(NOT_READY):
+                s.owner.state_snapshot()
         finally:
             await close(s)
 

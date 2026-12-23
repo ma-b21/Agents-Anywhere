@@ -49,6 +49,11 @@ class SessionCalibrationResult:
     history_representation_complete: bool | None
     notice_snapshot_ready: bool
     state_calibrated: bool | None
+    controls_only: bool = False
+
+    @property
+    def has_snapshots(self) -> bool:
+        return self.ready or self.controls_only
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +116,7 @@ class SessionCalibrationOwner:
         self._generation = 0
         self._attempt = self._proof = self._layout = self._snapshot = None
         self._state_snapshot = None
+        self._controls_ticket = None
         self._meta = SessionReconciler(
             client=client,
             host=host,
@@ -210,11 +216,34 @@ class SessionCalibrationOwner:
         if self._layout is not None:
             self._check_layout()
 
+    def check_snapshot_attempt(self, attempt):
+        # A known representation gap does not make an acknowledged state and
+        # pending snapshot unusable. Retain the exact active ticket in this
+        # case. It is revoked by the next durable change, never marked clean
+        # and cannot authorize live preview writes.
+        if self._controls_ticket is not None:
+            if attempt is None or self._controls_ticket is not attempt.ticket:
+                raise OpenCodeCalibrationChanged()
+            self._check_attempt(attempt)
+        else:
+            self._check_attempt(attempt, sealed=True)
+
+    def _release_snapshots(self):
+        if self._controls_ticket is not None:
+            self._originals[-1].release_session_ticket(self._controls_ticket)
+        elif self._proof is not None:
+            self._originals[-1].release_session_proof(self._proof)
+        elif self._attempt is not None:
+            raise OpenCodeCalibrationChanged()
+        self._attempt = self._proof = self._layout = self._snapshot = None
+        self._state_snapshot = self._controls_ticket = None
+        self._notices.invalidate()
+
     def _discard(self, attempt):
         if attempt is not None and self._attempt is attempt:
             token = self._proof if self._proof is not None else attempt.ticket
             self._attempt = self._proof = self._layout = self._snapshot = None
-            self._state_snapshot = None
+            self._state_snapshot = self._controls_ticket = None
             self._originals[-1].invalidate_session(token)
             self._notices.invalidate()
 
@@ -233,17 +262,10 @@ class SessionCalibrationOwner:
         Never use this to abandon in-flight work. Runtime cancellation/recovery
         still needs invalidate(), which marks its original session dirty.
         """
-        if self._session_lock.locked() or (
-            self._attempt is not None and self._proof is None
-        ):
+        if self._session_lock.locked():
             raise OpenCodeCalibrationChanged()
-        proof = self._proof
+        self._release_snapshots()
         self._generation += 1
-        self._attempt = self._proof = self._layout = self._snapshot = None
-        self._state_snapshot = None
-        if proof is not None:
-            self._originals[-1].release_session_proof(proof)
-        self._notices.invalidate()
 
     def _freeze(self, value):
         frozen = self._freeze_json(value, self._snapshot_bytes)
@@ -283,12 +305,7 @@ class SessionCalibrationOwner:
             # Starting a light read may forget a former full cache, but it is
             # not itself a native change. Do not invalidate unrelated inventory.
             if self._attempt is not None:
-                if self._proof is None:
-                    raise OpenCodeCalibrationChanged()
-                self._originals[-1].release_session_proof(self._proof)
-                self._attempt = self._proof = self._layout = self._snapshot = None
-                self._state_snapshot = None
-                self._notices.invalidate()
+                self._release_snapshots()
             attempt = _Attempt(self._window.begin_session(self._native_session_id))
             self._attempt = attempt
             failed = False
@@ -333,7 +350,7 @@ class SessionCalibrationOwner:
             completed = False
             try:
                 result = await self._reconcile(attempt)
-                completed = result.ready
+                completed = result.has_snapshots
                 return result
             except _KNOWN_ERRORS:
                 raise
@@ -350,7 +367,7 @@ class SessionCalibrationOwner:
         meta_ack = history_complete = notice_ready = False
         representation = state_calibrated = None
 
-        def result(reason):
+        def result(reason, *, controls_only=False):
             return SessionCalibrationResult(
                 self._session_id,
                 reason is None,
@@ -360,6 +377,7 @@ class SessionCalibrationOwner:
                 representation,
                 notice_ready,
                 state_calibrated,
+                controls_only,
             )
 
         self._check_attempt(attempt)
@@ -384,26 +402,29 @@ class SessionCalibrationOwner:
                 self._native_session_id,
                 ticket=attempt.ticket,
             )
-        except OpenCodeIncompleteError:
+        except OpenCodeIncompleteError as exc:
             self._check_attempt(attempt)
-            return result("history_incomplete")
-        # Capture THIS read's original capability before any subsequent await.
-        layout = self._index._layouts.get(self._session_id)
-        if (
-            not isinstance(layout, LayoutCommit)
-            or history.session_id != self._session_id
-            or history.layout_revision != layout.revision
-            or history.layout_messages != layout.observed_messages
-        ):
-            raise OpenCodeCalibrationChanged()
-        self._layout = layout
-        self._check_attempt(attempt)
-        history_complete = history.read_complete
-        representation = history.representation_complete
-        if not history_complete:
-            return result("history_incomplete")
-        if not representation:
-            return result("history_partial")
+            if exc.upstream_code != "opencode_response_too_large":
+                return result("history_incomplete")
+            # The server cannot split a single native message. Never treat the
+            # unread page as empty, and do not spin on this same response.
+            gap = "history_oversized"
+        else:
+            layout = self._index._layouts.get(self._session_id)
+            if (
+                not isinstance(layout, LayoutCommit)
+                or history.session_id != self._session_id
+                or history.layout_revision != layout.revision
+                or history.layout_messages != layout.observed_messages
+            ):
+                raise OpenCodeCalibrationChanged()
+            self._layout = layout
+            self._check_attempt(attempt)
+            history_complete = history.read_complete
+            representation = history.representation_complete
+            if not history_complete:
+                return result("history_incomplete")
+            gap = None if representation else "history_partial"
         notices = await self._notices.reconcile(ticket=attempt.ticket)
         self._check_attempt(attempt)
         if notices.session_id != self._session_id:
@@ -451,32 +472,35 @@ class SessionCalibrationOwner:
                 "status_reason": state.status_reason,
                 "error": state.error,
                 "selections": dict(state.selections),
-                "metadata": dict(state.metadata),
+                "metadata": {**state.metadata, **({"historyGap": gap} if gap else {})},
             },
             MAX_CACHED_STATE_BYTES,
         )
         if frozen_state is None:
             return result("state_snapshot_capacity")
         self._check_attempt(attempt)
-        proof = self._window.seal_session(attempt.ticket)
-        if proof is None:
-            raise OpenCodeCalibrationChanged()
-        self._proof = proof
-        self._check_attempt(attempt, sealed=True)
+        if gap:
+            self._controls_ticket = attempt.ticket
+        else:
+            proof = self._window.seal_session(attempt.ticket)
+            if proof is None:
+                raise OpenCodeCalibrationChanged()
+            self._proof = proof
+        self.check_snapshot_attempt(attempt)
         self._snapshot = frozen
         self._state_snapshot = frozen_state
-        return result(None)
+        return result(gap, controls_only=gap is not None)
 
     def state_snapshot(self) -> SessionState:
-        """Detached full-read state, authorized only by its original sealed proof."""
+        """Detached state, authorized by the current original read only."""
         attempt = self._attempt
         if self._state_snapshot is None:
             raise NoticeSnapshotNotReady("Session state snapshot is not ready")
         failed = False
         try:
-            self._check_attempt(attempt, sealed=True)
+            self.check_snapshot_attempt(attempt)
             value = SessionState(**json.loads(self._state_snapshot))
-            self._check_attempt(attempt, sealed=True)
+            self.check_snapshot_attempt(attempt)
             return value
         except _KNOWN_ERRORS:
             self._discard(attempt)
@@ -488,15 +512,15 @@ class SessionCalibrationOwner:
             raise OpenCodeCalibrationChanged()
 
     def snapshot(self) -> dict:
-        """Detached cache authorized by the original proof, never a fresh ticket."""
+        """Detached notice snapshot, bound to the same read as the state."""
         attempt = self._attempt
         if self._snapshot is None:
             raise NoticeSnapshotNotReady("Notice snapshot is not ready")
         failed = False
         try:
-            self._check_attempt(attempt, sealed=True)
+            self.check_snapshot_attempt(attempt)
             value = json.loads(self._snapshot)
-            self._check_attempt(attempt, sealed=True)
+            self.check_snapshot_attempt(attempt)
             return value
         except _KNOWN_ERRORS:
             self._discard(attempt)

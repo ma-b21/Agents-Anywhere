@@ -569,7 +569,7 @@ class OpenCodeRuntime(AgentRuntime):
                 )
             sync.request()
         else:
-            sync.request(sync.resolve(session_id, external_session_id))
+            sync.request(sync.resolve(session_id, external_session_id), resend=True)
 
     async def get_session_state(
         self, session_id: str, external_session_id: str | None = None

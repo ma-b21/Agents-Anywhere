@@ -76,6 +76,7 @@ class CalibrationPool:
         publication_lock,
         limits=None,
         on_message=None,
+        recent_history=None,
         interactions_enabled=False,
     ):
         if (
@@ -110,6 +111,7 @@ class CalibrationPool:
         self._generation = 0
         self._cleanup_task = None
         self._on_message = on_message
+        self._recent_history = recent_history
         self._interactions_enabled = interactions_enabled
         self._notice_store = BudgetedNoticeStore(host.runtime_kv, identity, source)
         self._check_scope()
@@ -218,6 +220,12 @@ class CalibrationPool:
                 self._entries.move_to_end(native_id)
                 return entry
         if len(self._entries) >= self.limits.max_owners:
+            # The scheduler may already have reaped a completed task, one
+            # event-loop turn before its done callback clears this slot.
+            for key, item in tuple(self._entries.items()):
+                if item.task is not None and item.task.done():
+                    self._done(key, item, item.task)
+        if len(self._entries) >= self.limits.max_owners:
             victim = next(
                 (key for key, item in self._entries.items() if item.task is None), None
             )
@@ -243,6 +251,7 @@ class CalibrationPool:
         )
         entry = _Entry(owner)
         owner._history._publisher.on_message = self._on_message
+        owner._history.recent = self._recent_history
         self._entries[native_id] = entry
         return entry
 
@@ -267,7 +276,7 @@ class CalibrationPool:
                 or entry.revoked
             ):
                 raise OpenCodeCalibrationChanged()
-            completed = result.ready
+            completed = result.has_snapshots
             return result, entry.owner._attempt
         except _KNOWN_ERRORS:
             raise
@@ -366,14 +375,14 @@ class CalibrationPool:
                 or entry.revoked
             ):
                 raise OpenCodeCalibrationChanged()
-            if result.ready:
+            if result.has_snapshots:
                 # A worker can finish before a waiting caller resumes. A revoke,
                 # newer attempt or lifecycle change in that gap revokes ready.
                 # A registered successor may still be at its eager-start barrier
                 # and have not replaced the owner's proof yet.
                 if entry.task is not None and entry.task is not task:
                     raise OpenCodeCalibrationChanged()
-                entry.owner._check_attempt(attempt, sealed=True)
+                entry.owner.check_snapshot_attempt(attempt)
             return result
         finally:
             # Old-generation waiters are still counted until their own finally;
@@ -445,6 +454,8 @@ class CalibrationPool:
         await asyncio.sleep(0)
         await asyncio.gather(*tasks, return_exceptions=True)
         self._entries.clear()
+        if self._recent_history is not None:
+            self._recent_history.clear()
         self._cleanup_task = None
         self._accepting = not self._closed
 

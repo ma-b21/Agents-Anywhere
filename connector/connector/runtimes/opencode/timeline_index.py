@@ -836,6 +836,54 @@ class TimelineIndex:
 
         return self._execute(source, read)
 
+    def acknowledged_slots(self, source, native_id, layout, hashes):
+        """Check at most one page against current part and receipt revisions.
+
+        This is never sufficient by itself to skip publication. The caller must
+        also own the history lock and the matching on-connection ACKs.
+        """
+        if not hashes:
+            return {}
+        if len(hashes) > 100 or any(not _HEX.fullmatch(value) for value in hashes):
+            raise OpenCodeIndexError("layout")
+        session_id = self._session(source, native_id)
+
+        def read(conn, head):
+            self._layout_commit(conn, head, source, session_id, layout)
+            slots = {}
+            for key in hashes:
+                # An outstanding intent, live preview, hide, or changed layout
+                # invalidates reuse, even if the last native text was identical.
+                row = conn.execute(
+                    "SELECT m.slot, min(p.revision), max(p.revision), count(*), "
+                    "count(CASE WHEN r.attempt IS NULL AND r.batch IS NULL "
+                    "AND r.pending_revision IS NULL AND r.pending_digest IS NULL "
+                    "AND r.accepted_digest=p.digest AND r.accepted_revision=p.revision THEN 1 END) "
+                    "FROM messages m JOIN parts p ON p.session=m.session AND p.native=m.native "
+                    "LEFT JOIN receipts r ON r.item=p.item "
+                    "WHERE m.session=? AND m.native=? GROUP BY m.slot",
+                    (session_id, key),
+                ).fetchone()
+                if row is None:
+                    continue
+                if (
+                    type(row[0]) is not int
+                    or not 0
+                    <= row[0] * MESSAGE_SLOT_WIDTH
+                    <= MAX_ORDER_SEQ - MESSAGE_SLOT_WIDTH + 1
+                    or any(
+                        type(v) is not int or not 1 <= v <= head["revision"]
+                        for v in row[1:3]
+                    )
+                    or row[3] > MESSAGE_SLOT_WIDTH
+                ):
+                    raise OpenCodeIndexError()
+                if row[1] == row[2] and row[3] == row[4]:
+                    slots[key] = (row[0] * MESSAGE_SLOT_WIDTH, row[1], row[3])
+            return slots
+
+        return self._execute(source, read)
+
     def message_slot(self, source, native_id, message_id):
         session_id = self._session(source, native_id)
         native_hash = _native_hash(message_id)

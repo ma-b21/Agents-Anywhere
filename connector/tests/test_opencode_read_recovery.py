@@ -33,7 +33,7 @@ def test_native_disconnect_checks_anchors_before_reopening_stream(tmp_path):
 
 def test_four_busy_workers_watch_budget_and_cancelled_close_remain_owned(tmp_path):
     async def run():
-        s = await setup(tmp_path, count=0)
+        s = await setup(tmp_path, count=1)
         cancelling = asyncio.Event()
 
         async def hook(value):
@@ -49,6 +49,7 @@ def test_four_busy_workers_watch_budget_and_cancelled_close_remain_owned(tmp_pat
             await connect(s)
             await idle(s)
             s.hook = hook
+            s.sync._state_pending["ses_0"] = s.sync._version
             for i in range(40):
                 s.sync.request(f"ses_request_{i}")
             await until(lambda: s.sync._pool.worker_count == 4)

@@ -114,6 +114,81 @@ def assert_released(s):
     assert s.window.dirty_sessions == ("ses_one",) and s.window.runtime_dirty
 
 
+@pytest.mark.parametrize(
+    "change", ["same", "body", "reconnect", "receipt", "live", "removed", "pending"]
+)
+def test_only_identical_current_connection_receipts_are_reused(tmp_path, change):
+    from types import SimpleNamespace
+
+    async def run():
+        body = page(message())
+        s = await setup(tmp_path, [body] * 2)
+        live = SimpleNamespace(entries={})
+        recent = s.history.recent = module.RecentHistory(live)
+        async with s.client:
+            initial = await reconcile(s)
+            assert initial.published_messages == 1 and len(recent.entries) == 1
+            if change == "body":
+                body = page(message(text="replacement"))
+            elif change == "live":
+                live.entries["ses_one"] = SimpleNamespace(
+                    handle=SimpleNamespace(message_id="msg_one")
+                )
+            elif change == "reconnect":
+                s.window.close()
+                s.window.open()
+                s.ticket = s.window.begin_session("ses_one")
+            elif change == "receipt":
+                with closing(sqlite3.connect(s.index.path)) as conn, conn:
+                    conn.execute("DELETE FROM receipts")
+            elif change == "removed":
+                s.script = [page()] * 2
+                assert (await reconcile(s)).published_missing_messages == 1
+                assert not recent.entries
+            elif change == "pending":
+                s.state.response = {
+                    "accepted": 0,
+                    "rejected": [
+                        {"method": "timeline.sync", "index": 0, "code": "unavailable"}
+                    ],
+                }
+                s.script = [page(message(text="rejected"))] * 2
+                assert not (await reconcile(s)).read_complete
+                assert not recent.entries
+                s.state.response = None
+            before = len(s.sent)
+            s.script = [body] * 2
+            result = await reconcile(s)
+            assert not s.script and result.observed_messages == 1
+            assert result.reused_messages == int(change == "same")
+            assert (
+                result.published_messages
+                == len(s.sent) - before
+                == int(change != "same")
+            )
+            assert result.read_complete
+            assert_released(s)
+
+    asyncio.run(run())
+
+
+def test_partial_history_cannot_hide_missing_rows(tmp_path):
+    async def run():
+        s = await setup(tmp_path, [page(message(), message("msg_two"))] * 2)
+        async with s.client:
+            assert (await reconcile(s)).published_messages == 2
+            partial = message()
+            partial["content"] = [{"type": "future-native-part"}]
+            s.script = [page(partial)] * 2
+            gap = await reconcile(s)
+            assert gap.read_complete and not gap.representation_complete
+            assert gap.attempted_missing_messages == 0
+            s.script = [page(message())] * 2
+            assert (await reconcile(s)).published_missing_messages == 1
+
+    asyncio.run(run())
+
+
 def test_two_pass_pagination_real_client_host_journal_and_retry(tmp_path):
     async def run():
         first = [

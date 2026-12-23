@@ -42,7 +42,7 @@ def native(native_id):
     return row
 
 
-async def setup(tmp_path, *, count=2, runtime=False):
+async def setup(tmp_path, *, count=2, runtime=False, replay=None):
     s = SimpleNamespace(
         natives=[f"ses_{i}" for i in range(count)],
         streams=[],
@@ -78,6 +78,10 @@ async def setup(tmp_path, *, count=2, runtime=False):
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, stream=stream
             )
+        if replay is not None:
+            response = replay(request)
+            if response is not None:
+                return response
         if path == "/api/session":
             return httpx.Response(
                 200,
@@ -190,6 +194,67 @@ async def close(s):
     assert s.sync._pool.owner_count == 0
 
 
+def test_oversized_tool_is_not_replayed_until_next_calibration(tmp_path):
+    async def run():
+        s = await setup(tmp_path)
+        item = message(text="x" * (160 * 1024))
+        s.messages = [item]
+        try:
+            await connect(s)
+            await idle(s)
+            state = await s.sync.rpc_state("ses_0")
+            assert (
+                state is not None and state.metadata["historyGap"] == "history_partial"
+            )
+            await idle(s)
+            assert s.sync.snapshot("ses_0")["notices"] == []
+            assert s.sync._window.clean_proof_count == 0
+            assert "ses_0" in s.sync._window.dirty_sessions
+            await asyncio.sleep(0.12)
+            assert s.counts["/api/session/ses_0/message"] == 2
+            s.messages = [message()]
+            s.streams[-1].queue.put_nowait(
+                frame(event("session.step.ended", hint="ses_0"))
+            )
+            await until(lambda: s.counts["/api/session/ses_0/message"] >= 4)
+            await idle(s)
+            assert s.sync._window.clean_proof_count == 1
+            assert "historyGap" not in s.sync.state("ses_0").metadata
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_known_session_events_only_republish_affected_state(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=7)
+        try:
+            await connect(s)
+            await idle(s)
+            before = s.counts.copy()
+            s.streams[-1].queue.put_nowait(
+                frame(event("session.step.ended", hint="ses_5"))
+            )
+            await until(
+                lambda: s.counts["/api/session/ses_5"] > before["/api/session/ses_5"]
+            )
+            await idle(s)
+            assert s.counts["/api/session"] == before["/api/session"]
+            assert s.counts["/api/session/ses_0"] == before["/api/session/ses_0"]
+            s.natives.append("ses_new")
+            s.streams[-1].queue.put_nowait(
+                frame(event("session.execution.started", hint="ses_new"))
+            )
+            await until(lambda: len(s.sync._known) == 8)
+            await idle(s)
+            assert s.counts["/api/session"] > before["/api/session"]
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_handshake_gates_inventory_and_background_state_never_reads_history(tmp_path):
     async def run():
         s = await setup(tmp_path, count=12)
@@ -248,6 +313,126 @@ def test_periodic_compensation_recovers_without_events_or_user_navigation(tmp_pa
                 assert s.counts[f"/api/session/{n}"] > before[f"/api/session/{n}"]
                 if n != "ses_0":
                     assert s.counts[f"/api/session/{n}/message"] == 0
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_scoped_events_pass_a_periodic_backlog_but_allow_fifo_progress(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=24)
+        try:
+            await connect(s)
+            await idle(s)
+            s.reads.clear()
+            s.sync._compensate()
+            for native_id in s.natives[12:]:
+                s.sync._notify("event", native_id)
+            await idle(s)
+            details = [
+                path.removeprefix("/api/session/")
+                for path in s.reads
+                if path.startswith("/api/session/ses_") and path.count("/") == 3
+            ]
+            assert details[:7] == s.natives[12:19]
+            assert details[7] == "ses_0"
+            assert set(details) == set(s.natives)
+            assert not s.sync._changed_states
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_interrupted_inventory_cools_only_the_scan_and_keeps_scoped_updates(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=3)
+        entered = asyncio.Event()
+
+        async def hook(value):
+            if value == ("read", "/api/session"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync._retry_min = 0.25
+            s.hook = hook
+            s.sync._dirty_inventory()
+            s.sync._wake.set()
+            await until(entered.is_set)
+            before = s.sync._version
+            s.streams[-1].queue.put_nowait(frame(event(hint="ses_2")))
+            await until(lambda: s.sync._version > before)
+            s.release.set()
+            await until(lambda: s.sync._scan_retry_at > 0)
+            assert s.sync._retry_at == 0
+            await idle(s)
+            assert s.counts["/api/session/ses_2"] == 2
+            assert s.counts["/api/session"] == 3
+            assert not s.sync._changed_states
+        finally:
+            s.release.set()
+            await close(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_event_after_worker_returns_before_reap_does_not_block_states(tmp_path, scan):
+    async def run():
+        s = await setup(tmp_path, count=1)
+        sync = s.sync
+        try:
+            sync._window.open()
+            sync._epoch = sync._window.epoch
+            sync._revisions = {"ses_0": 1}
+            if not scan:
+                sync._inventory_needed = False
+                sync.request("ses_0")
+            sync._schedule()
+            task = sync._scan_task if scan else sync._inflight["ses_0"][0]
+            await task
+            sync._window.append(event(hint="ses_0"), session_id="ses_0")
+            sync._notify("event", "ses_0")
+            assert sync._reap()
+            assert sync._retry_at == 0 and sync._failures == 0
+            assert (sync._scan_retry_at > 0) == scan
+            assert list(sync._changed_states) == ["ses_0"]
+            assert sync._state_pending["ses_0"] == sync._version
+            if not scan:
+                assert sync._full_pending["ses_0"] == sync._version
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_scoped_event_admission_failure_rotates_both_queues(tmp_path, monkeypatch):
+    async def run():
+        s = await setup(tmp_path, count=2)
+        sync = s.sync
+        attempts = []
+
+        def fail(native_id, *, force):
+            attempts.append(native_id)
+            raise OpenCodeCalibrationCapacity()
+
+        monkeypatch.setattr(sync._pool, "submit_state", fail)
+        try:
+            sync._window.open()
+            sync._epoch = sync._window.epoch
+            sync._inventory_needed = False
+            sync._revisions = dict.fromkeys(s.natives, 1)
+            for n in s.natives:
+                sync._notify("event", n)
+            for _ in range(2):
+                sync._schedule()
+            assert attempts == s.natives
+            assert list(sync._changed_states) == list(sync._state_pending) == s.natives
+            assert sync._failures == 2
         finally:
             await close(s)
 
@@ -445,6 +630,91 @@ def test_event_fence_automatically_rebuilds_watched_full_cache(tmp_path):
             assert s.sync.state("ses_0") is not None
             assert s.sync._window.buffered_events == 0
         finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("during_read", [False, True])
+def test_explicit_session_resync_replays_acks_without_touching_others(
+    tmp_path, during_read
+):
+    async def run():
+        s = await setup(tmp_path, count=2, runtime=True)
+        entered = asyncio.Event()
+
+        async def hold(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        def published():
+            return [
+                b[0]["params"]["sessionId"]
+                for b in s.sent
+                if b[0]["method"] == "timeline.sync"
+            ]
+
+        try:
+            await connect(s)
+            await idle(s)
+            for native_id in s.natives:
+                s.sync.request(native_id)
+            await idle(s)
+            before = published()
+            assert len(before) == 4
+            aa = s.identity.session_id(s.source, "ses_0")
+            if during_read:
+                s.hook = hold
+                s.sync.request("ses_0")
+                await until(entered.is_set)
+            await s.runtime.resynchronize(aa, "ses_0")
+            await s.runtime.resynchronize(aa, "ses_0")
+            s.sync.request("ses_1")
+            s.release.set()
+            await idle(s)
+            assert published() == [*before, aa, aa]
+            assert not s.sync._resend
+        finally:
+            s.release.set()
+            await close(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_slow_watched_history_leaves_capacity_for_sidebar_states(tmp_path, late):
+    async def run():
+        s = await setup(tmp_path, count=10)
+        entered = asyncio.Event()
+
+        async def hold(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hold
+            for native_id in s.natives:
+                s.sync.request(native_id)
+                if not late:
+                    s.sync._state_pending[native_id] = s.sync._version
+            s.sync._next_kind = "full"
+            await until(entered.is_set)
+            if late:
+                for native_id in s.natives[3:]:
+                    s.streams[-1].queue.put_nowait(frame(event(hint=native_id)))
+            await until(
+                lambda: all(s.counts[f"/api/session/{n}"] >= 2 for n in s.natives)
+            )
+            assert s.counts["/api/session"] == 1
+            s.release.set()
+            await idle(s)
+            assert all(s.counts[f"/api/session/{n}/message"] == 2 for n in s.natives)
+        finally:
+            s.release.set()
             await close(s)
 
     asyncio.run(run())

@@ -31,6 +31,8 @@ _SESSION = re.compile(r"ses[A-Za-z0-9_-]{0,253}\Z", re.ASCII)
 class _ResponseTooLarge(OpenCodeProtocolError):
     """Only GET message pages can be split without replaying a mutation."""
 
+    code = "opencode_response_too_large"
+
 
 @dataclass(frozen=True, slots=True)
 class OpenCodeClientLimits:

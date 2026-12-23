@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+from collections import OrderedDict
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
@@ -51,6 +53,54 @@ class HistoryReadResult:
     published_missing_messages: int = 0
     skipped_missing_messages: int = 0
     accepted_missing_items: int = 0
+    reused_messages: int = 0
+
+
+class RecentHistory:
+    """Only ACKs seen by this runtime, with no native text or replay payloads."""
+
+    def __init__(self, live):
+        self.live = live
+        self.entries = OrderedDict()
+
+    def clear(self):
+        self.entries.clear()
+
+    def forget_session(self, session_id):
+        for key in tuple(self.entries):
+            if key[0] == session_id:
+                self.entries.pop(key)
+
+    def remember(self, key, epoch, digest, slot, receipt):
+        self.entries[key] = (
+            epoch,
+            digest,
+            (slot, receipt.revision, receipt.item_count),
+        )
+        self.entries.move_to_end(key)
+        if len(self.entries) > 4096:
+            self.entries.popitem(last=False)
+
+    def can_reuse(self, key, epoch, digest, slots, native, message):
+        active = self.live.entries.get(native)
+        if active is not None and active.handle.message_id == message:
+            return False
+        if self.entries.get(key) != (epoch, digest, slots.get(key[1])):
+            return False
+        self.entries.move_to_end(key)
+        return True
+
+
+def _projection_digest(projection):
+    return hashlib.sha256(
+        json.dumps(
+            asdict(projection),
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).digest()
 
 
 class HistoryReconciler:
@@ -104,6 +154,7 @@ class HistoryReconciler:
             publication_lock=publication_lock,
         )
         self._check_client()
+        self.recent: RecentHistory | None = None
         self._original_client = client
         self._original_endpoint = client.endpoint
         self._original_limits = client.limits
@@ -191,7 +242,7 @@ class HistoryReconciler:
             # Do not retain the first pass's last page during the second pass.
             messages = ids = None
 
-            observed = attempted = published = accepted = 0
+            observed = attempted = published = accepted = reused = 0
             missing_candidates = missing_attempted = missing_published = (
                 missing_skipped
             ) = missing_accepted = 0
@@ -226,15 +277,35 @@ class HistoryReconciler:
                     missing_published,
                     missing_skipped,
                     missing_accepted,
+                    reused,
                 )
 
             async with aclosing(self._pages(native_session_id, ticket)) as pages:
                 async for messages in pages:
+                    recent = self.recent
+                    slots = {}
+                    if recent is not None and recent.entries:
+                        hashes = [_native_hash(self._message_id(m)) for m in messages]
+                        slots = self._index.acknowledged_slots(
+                            self._source,
+                            native_session_id,
+                            layout,
+                            [
+                                h
+                                for h in hashes
+                                if (layout.session_id, h) in recent.entries
+                            ],
+                        )
                     for message in messages:
                         self._check(ticket, native_session_id)
                         native_id = self._message_id(message)
-                        slot = self._index.message_slot(
-                            self._source, native_session_id, native_id
+                        key = (layout.session_id, _native_hash(native_id))
+                        slot = (
+                            slots[key[1]][0]
+                            if key[1] in slots
+                            else self._index.message_slot(
+                                self._source, native_session_id, native_id
+                            )
                         )
                         if slot <= previous_slot:
                             raise OpenCodeIndexError("layout")
@@ -253,6 +324,23 @@ class HistoryReconciler:
                             revision=1,
                         )
                         representation_complete &= projection.complete
+                        if recent is not None:
+                            digest = _projection_digest(projection)
+                            read_guard()
+                            if recent.can_reuse(
+                                key,
+                                ticket.epoch,
+                                digest,
+                                slots,
+                                native_session_id,
+                                native_id,
+                            ):
+                                reused += 1
+                                del projection
+                                await asyncio.sleep(0)
+                                read_guard()
+                                continue
+                            recent.entries.pop(key, None)
                         attempted += 1
                         receipt = await self._publisher.publish_message(
                             native_session_id,
@@ -265,6 +353,8 @@ class HistoryReconciler:
                         accepted += receipt.accepted_items
                         if not receipt.fully_accepted:
                             return result(False)
+                        if recent is not None:
+                            recent.remember(key, ticket.epoch, digest, slot, receipt)
                         published += 1
                         # Release this message's projection before reading more.
                         del projection, receipt
@@ -276,6 +366,10 @@ class HistoryReconciler:
                 or history_digest.digest() != layout_digest.digest()
             ):
                 raise OpenCodeIncompleteError()
+            if not representation_complete:
+                # Known parts have been ACKed. An incomplete projection cannot
+                # authorize hiding previously observed native messages.
+                return result(True)
             second_pass_complete = True
             # Release the last native page/projection before missing enumeration.
             messages = message = None
@@ -294,6 +388,10 @@ class HistoryReconciler:
                     missing_candidates += 1
                     if missing_candidates > MAX_HISTORY_MESSAGES:
                         raise OpenCodeIncompleteError()
+                    if self.recent is not None:
+                        self.recent.entries.pop(
+                            (layout.session_id, candidate.native_hash), None
+                        )
                     receipt = await self._missing_publisher.publish_missing(
                         native_session_id,
                         layout,

@@ -1214,6 +1214,36 @@ def test_reset_does_not_zero_old_waiter_allowance_before_their_finally(
     asyncio.run(run())
 
 
+def test_handoff_reaps_other_sessions_completed_worker_before_capacity(
+    tmp_path, monkeypatch
+):
+    async def run():
+        s = await setup(tmp_path, limits=CalibrationPoolLimits(max_owners=1))
+        actual_done = s.pool._done
+        delayed = []
+
+        def delay_first_done(native, entry, task):
+            if not delayed:
+                delayed.append((native, entry, task))
+            else:
+                actual_done(native, entry, task)
+
+        monkeypatch.setattr(s.pool, "_done", delay_first_done)
+        try:
+            await s.pool.submit_state(NATIVES[0], force=True)
+            assert delayed and s.pool._entries[NATIVES[0]].task.done()
+            second = s.pool.submit_state(NATIVES[1], force=True)
+            actual_done(*delayed[0])
+            assert s.pool._entries[NATIVES[1]].task is second
+            assert s.pool.worker_count == 1
+            await second
+            assert list(s.pool._entries) == [NATIVES[1]]
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_admission_reaps_done_task_and_stale_callback_cannot_clear_new_worker(
     tmp_path, monkeypatch
 ):

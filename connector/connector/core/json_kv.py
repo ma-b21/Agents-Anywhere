@@ -86,7 +86,11 @@ class JsonKeyValueStore:
                 delete=False,
             ) as temporary:
                 temporary_path = Path(temporary.name)
-                json.dump(document, temporary, ensure_ascii=False, indent=2, sort_keys=True)
+                # Preserve the exact wire format, but avoid forwarding every
+                # individual JSON token through the temporary-file wrapper.
+                temporary.write(
+                    json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True)
+                )
                 temporary.write("\n")
                 temporary.flush()
                 os.fsync(temporary.fileno())

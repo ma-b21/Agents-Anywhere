@@ -95,7 +95,9 @@ class ProjectionCheckpointStore:
             self._fail()
         if value["generation"] != source.generation:
             return {"version": 1, "generation": source.generation, "entries": []}
-        return copy.deepcopy(value)
+        # read_document deserializes a new document on each call. Structural
+        # stores may instead expose live entries, which still need detaching.
+        return value if type(self._kv) is JsonKeyValueStore else copy.deepcopy(value)
 
     @staticmethod
     def _valid_document(value: Any) -> bool:

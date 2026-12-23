@@ -344,7 +344,7 @@ def test_sealed_cache_survives_long_stream_but_durable_end_forces_recovery(tmp_p
         entered = asyncio.Event()
 
         async def hook(value):
-            if value == ("read", "/api/session"):
+            if value == ("read", "/api/session/ses_0"):
                 entered.set()
                 await s.release.wait()
 
@@ -392,7 +392,7 @@ def test_sealed_cache_survives_long_stream_but_durable_end_forces_recovery(tmp_p
             await idle(s)
             assert s.sync._pool._entries["ses_0"].owner._attempt is not original
             assert s.sync.state("ses_0") is not None
-            assert s.counts["/api/session"] >= 2
+            assert s.counts["/api/session"] == 1
         finally:
             await close(s)
 

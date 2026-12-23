@@ -12,6 +12,7 @@ from connector.runtimes.opencode.calibration_pool import CalibrationPool
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.discovery import probe_service
 from connector.runtimes.opencode.errors import OpenCodeHTTPError
+from connector.runtimes.opencode.history_sync import RecentHistory
 from connector.runtimes.opencode.identity import SourceIdentityError
 from connector.runtimes.opencode.inventory_sync import InventoryReconciler
 from connector.runtimes.opencode.live_stream import LiveStream
@@ -74,6 +75,7 @@ class ReadOnlySync:
             history_lock=asyncio.Lock(),
             publication_lock=self._publication_lock,
             on_message=self._live.observed,
+            recent_history=RecentHistory(self._live),
             interactions_enabled=interactions_enabled,
         )
         self._inventory = InventoryReconciler(
@@ -114,12 +116,17 @@ class ReadOnlySync:
         self._tasks = ()
         self._cleanup_task = None
         self._scan_task = None
+        self._scan_version = 0
+        self._scan_retry_at = 0.0
         self._inflight = {}
         self._known = {}
         self._revisions = {}
         self._watched = OrderedDict()
+        self._resend = set()
         self._full_pending = OrderedDict()
         self._state_pending = OrderedDict()
+        self._changed_states = OrderedDict()
+        self._priority_burst = 0
         self._version = 0
         self._inventory_version = 0
         self._inventory_needed = True
@@ -204,6 +211,7 @@ class ReadOnlySync:
         self._inventory_version += 1
 
     def _queue_all(self):
+        self._changed_states.clear()
         # ONLY accepted inventory IDs enter the state queue (at most 1024).
         self._state_pending = OrderedDict(
             (native, self._version) for native in self._revisions
@@ -233,8 +241,17 @@ class ReadOnlySync:
         self._version += 1
         if kind == "closed" and self.on_catalog_change is not None:
             self.on_catalog_change()
-        self._dirty_inventory()
         epoch_changed = self._epoch != self._window.epoch
+        # A scoped event for an inventoried session already schedules a
+        # fresh meta/source/state publication. Only a new/global hint, epoch
+        # change or interrupted scan requires another directory walk.
+        if (
+            epoch_changed
+            or kind in {"connected", "closed"}
+            or native_id not in self._revisions
+            or self._scan_task is not None
+        ):
+            self._dirty_inventory()
         self._epoch = self._window.epoch
         if kind in {"connected", "closed"}:
             self._handshake = kind == "connected"
@@ -250,6 +267,9 @@ class ReadOnlySync:
             # Unknown hints request inventory, never arbitrary detail/history.
             if native_id in self._revisions:
                 self._state_pending[native_id] = self._version
+                # A fresh event must not wait behind a periodic walk of every
+                # sidebar session. Keys are a subset of the current inventory.
+                self._changed_states[native_id] = None
             if native_id in self._watched:
                 self._full_pending[native_id] = self._version
         # append() already fenced durable changes. Witnessed starts/ends also
@@ -291,7 +311,7 @@ class ReadOnlySync:
             )
         return native_id
 
-    def request(self, native_id=None):
+    def request(self, native_id=None, *, resend=False):
         self._check()
         if native_id is None:
             self._version += 1
@@ -310,7 +330,14 @@ class ReadOnlySync:
             if len(self._watched) > 32:
                 old, _ = self._watched.popitem(last=False)
                 self._live.reset(old)
+                self._resend.discard(old)
                 self._full_pending.pop(old, None)
+            if resend and native_id not in self._resend:
+                # Explicit Server resync may mean lost remote data. Replay the
+                # session even when another read is already using cached ACKs.
+                self._version += 1
+                self._resend.add(native_id)
+                self._full_pending[native_id] = self._version
             # Polling misses coalesce the same demand, not a new dirty version.
             self._full_pending.setdefault(native_id, self._version)
         self._wake.set()
@@ -325,7 +352,7 @@ class ReadOnlySync:
             return None
 
     async def rpc_state(self, native_id, *, timeout=4.0):
-        """Join a bounded full read on eviction; never answer from an unsealed cache."""
+        """Join a bounded read on eviction and verify the original snapshot authority."""
         cached = self.state(native_id)
         if cached is not None or self._state_waiters >= 32:
             return cached
@@ -458,12 +485,25 @@ class ReadOnlySync:
         if task is not None and task.done():
             completed = True
             self._scan_task = None
+            newer_scan = self._scan_version != self._inventory_version
             if task.cancelled() or task.exception() is not None:
-                failed = True
+                if (
+                    not task.cancelled()
+                    and isinstance(task.exception(), OpenCodeCalibrationChanged)
+                    and newer_scan
+                ):
+                    # An SSE event interrupted the directory walk. Cool down
+                    # that walk only; known sessions still need fresh states.
+                    self._scan_retry_at = self._loop.time() + self._retry_min
+                else:
+                    failed = True
             else:
                 result, version = task.result()
                 if not self._window.is_current(result.ticket):
-                    failed = True
+                    if newer_scan:
+                        self._scan_retry_at = self._loop.time() + self._retry_min
+                    else:
+                        failed = True
                 else:
                     self._known = {aa: native for native, aa, _ in result.references}
                     revisions = {
@@ -477,6 +517,11 @@ class ReadOnlySync:
                     for native, revision in revisions.items():
                         if self._revisions.get(native) != revision:
                             self._state_pending[native] = self._version
+                    self._changed_states = OrderedDict(
+                        (native, None)
+                        for native in self._changed_states
+                        if native in self._state_pending
+                    )
                     self._revisions = revisions
                     if self._inventory_version == version:
                         self._inventory_needed = False
@@ -490,7 +535,7 @@ class ReadOnlySync:
             ready = not task.cancelled() and error is None
             if ready and kind == "full":
                 result, attempt = task.result()
-                ready = result.ready
+                ready = result.has_snapshots
                 if ready:
                     entry = self._pool._entries.get(native)
                     if entry is None or (
@@ -499,8 +544,9 @@ class ReadOnlySync:
                         ready = False
                     else:
                         try:
-                            entry.owner._check_attempt(attempt, sealed=True)
-                        except OpenCodeCalibrationChanged:
+                            entry.owner.check_snapshot_attempt(attempt)
+                        except OpenCodeCalibrationChanged as exc:
+                            error = exc
                             ready = False
             if ready:
                 if pending.get(native) == version:
@@ -510,6 +556,14 @@ class ReadOnlySync:
                     and self._state_pending.get(native, version + 1) <= version
                 ):
                     self._state_pending.pop(native)
+            elif (
+                isinstance(error, OpenCodeCalibrationChanged)
+                and pending.get(native, version) > version
+                and native in self._changed_states
+            ):
+                # A newer event revoked this original ticket while reading.
+                # The current request is already queued and needs fresh state.
+                continue
             elif isinstance(error, OpenCodeHTTPError) and error.status_code == 404:
                 # Missing sessions retry only after a new event/read, never
                 # monopolize every admission cycle forever.
@@ -564,20 +618,35 @@ class ReadOnlySync:
             self._reset_needed = False
 
     def _schedule(self):
-        if self._inventory_needed and self._scan_task is None:
-            self._scan_task = asyncio.create_task(self._scan(self._inventory_version))
+        if (
+            self._inventory_needed
+            and self._scan_task is None
+            and self._loop.time() >= self._scan_retry_at
+        ):
+            self._scan_version = self._inventory_version
+            self._scan_task = asyncio.create_task(self._scan(self._scan_version))
             self._watch_task(self._scan_task)
         attempts = 0
         while len(self._inflight) < 4 and attempts < 8:
             # Alternate full/state classes. Rotate failures so no four broken
             # sessions can starve the remaining sessions or sidebar updates.
             kind = self._next_kind
+            # Only one full worker can hold the history lock. Leave the
+            # other slots available for sidebar states while it is busy.
+            full_count = sum(work[2] == "full" for work in self._inflight.values())
+            if full_count:
+                kind = "state"
             # A failed full owner revokes inventory as part of its conservative
             # cleanup. Finish a needed scan BEFORE admitting new full work, so
             # a permanently bad full cannot keep locally revoking every scan.
             # Existing full workers may overlap one scan; they are bounded and
             # requeued only after a stable scan. State-only never revokes it.
-            full_allowed = not self._inventory_needed and self._scan_task is None
+            # Reserve one slot even if the first state event arrives later.
+            full_allowed = (
+                full_count < 3
+                and not self._inventory_needed
+                and self._scan_task is None
+            )
             queues = {
                 "full": self._full_pending if full_allowed else {},
                 "state": self._state_pending,
@@ -594,10 +663,24 @@ class ReadOnlySync:
                 )
             if candidate is None:
                 return
+            if kind == "state":
+                # One FIFO admission in eight guarantees background progress
+                # under a sustained stream of events on a few hot sessions.
+                changed = next(
+                    (n for n in self._changed_states if n not in self._inflight),
+                    None,
+                )
+                if changed is not None and self._priority_burst < 7:
+                    candidate = changed
+                    self._priority_burst += 1
+                else:
+                    self._priority_burst = 0
             self._next_kind = "state" if kind == "full" else "full"
             pending = queues[kind]
             version = pending[candidate]
             pending.move_to_end(candidate)
+            if candidate in self._changed_states:
+                self._changed_states.move_to_end(candidate)
             attempts += 1
             try:
                 task = (
@@ -605,6 +688,14 @@ class ReadOnlySync:
                     if kind == "full"
                     else self._pool.submit_state(candidate, force=True)
                 )
+                if self._state_pending.get(candidate, version) <= version:
+                    self._changed_states.pop(candidate, None)
+                if kind == "full" and candidate in self._resend:
+                    # submit() registers the task before its first read.
+                    self._pool._recent_history.forget_session(
+                        self._identity.session_id(self._source, candidate)
+                    )
+                    self._resend.remove(candidate)
                 if task is None:
                     self._pool.state_snapshot(candidate)
                     pending.pop(candidate)
@@ -704,5 +795,7 @@ class ReadOnlySync:
         self._revisions.clear()
         self._full_pending.clear()
         self._state_pending.clear()
+        self._changed_states.clear()
         self._watched.clear()
+        self._resend.clear()
         self._live.reset()
