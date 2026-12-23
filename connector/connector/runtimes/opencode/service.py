@@ -66,10 +66,11 @@ def spawn_service(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=sys.platform != "win32",
+        # DETACHED_PROCESS makes Windows ignore CREATE_NO_WINDOW. In that
+        # combination powershell.exe can exit 0 without running Start-Process.
+        # The short-lived launcher itself provides the process-tree handoff.
         creationflags=(
-            subprocess.DETACHED_PROCESS
-            | subprocess.CREATE_NEW_PROCESS_GROUP
-            | subprocess.CREATE_NO_WINDOW
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         )
         if sys.platform == "win32"
         else 0,

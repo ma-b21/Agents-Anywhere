@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock
@@ -423,7 +426,6 @@ def test_detached_spawn_uses_no_pipes_no_secrets_in_argv_and_windows_handoff(
     monkeypatch,
 ):
     import base64
-    import sys
 
     from connector.runtimes.opencode import service
 
@@ -442,6 +444,10 @@ def test_detached_spawn_uses_no_pipes_no_secrets_in_argv_and_windows_handoff(
     )
     assert "synthetic-private" not in repr(args)
     if sys.platform == "win32":
+        flags = options["creationflags"]
+        assert flags & service.subprocess.CREATE_NO_WINDOW
+        assert flags & service.subprocess.CREATE_NEW_PROCESS_GROUP
+        assert not flags & service.subprocess.DETACHED_PROCESS
         script = base64.b64decode(args[0][-1]).decode("utf-16-le")
         assert "-WindowStyle Hidden" in script and "-EncodedCommand" in args[0]
         assert "odd''$&" in script and "serve --service --hostname 127.0.0.1" in script
@@ -450,3 +456,42 @@ def test_detached_spawn_uses_no_pipes_no_secrets_in_argv_and_windows_handoff(
             "serve", "--service", "--hostname", "127.0.0.1"
         )
         assert options["start_new_session"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell handoff")
+def test_windows_hidden_launcher_actually_runs_the_requested_program(tmp_path):
+    # A successful powershell.exe exit alone does not prove that Start-Process
+    # ran. Use a one-shot stand-in, never an installed service or a live profile.
+    script = tmp_path / "中文 path '$&.py"
+    script.write_text(
+        "from pathlib import Path\n"
+        "import os, sys\n"
+        "assert os.environ['AA_TEST_CHILD'] == 'isolated'\n"
+        "assert sys.argv[1:] == ['serve', '--service', '--hostname', '127.0.0.1']\n"
+        "Path(__file__).with_suffix('.done').touch()\n",
+        encoding="utf-8",
+    )
+    env = {
+        key: os.environ[key]
+        for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SystemDrive")
+        if key in os.environ
+    }
+    system = Path(env["SYSTEMROOT"]) / "System32"
+    env["PATH"] = os.pathsep.join([str(system), str(system / "WindowsPowerShell/v1.0")])
+    env["AA_TEST_CHILD"] = "isolated"
+    for key in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        env[key] = str(tmp_path)
+    binary = SimpleNamespace(
+        command=lambda *args: [sys.executable, "-I", "-S", "-B", str(script), *args]
+    )
+    with spawn_service(binary, env) as launcher:
+        try:
+            assert launcher.wait(timeout=10) == 0
+        finally:
+            if launcher.poll() is None:
+                launcher.kill()
+    deadline = time.monotonic() + 5
+    done = script.with_suffix(".done")
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert done.exists(), "launcher exited without running the CLI"
