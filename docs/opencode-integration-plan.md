@@ -1,6 +1,6 @@
 # OpenCode 2.x 接入 Agents Anywhere：开发与验收计划（2.2.5协议基线）
 
-当前状态（2026-12-24） P3 控制闭环已在隔离 OpenCode 2.2.6 上验证，P4a 开发中。最新实施顺序及证据见第 13.67 节起。尚未开放日用写入。
+当前状态（2026-12-24） P3 控制闭环已在隔离 OpenCode 2.2.6 上验证，P4a 已完成，正在处理 P4b 权限与问答。最新实施顺序及证据见第 13.67 节起。尚未开放日用写入。
 
 历史基线（2026-11-11，P2提交时）：P0a、P1及P2只读同步的代码与离线验收已完成，最终收口记录见13.63。P2已接通REST/SSE、库存/历史/后台状态、漏事件补偿、严格Server回执、临时流式预览与三端生命周期；当时Provider不自动创建/启动/附着实例、写能力为空。当前P3已加入按需启动和受门禁控制的写实现，不应再以这段历史状态判断当前代码。Android仍未做Compose类型编译/APK/真机验收，Windows/Web也未做真实UI E2E；无真实OpenCode或模型请求，不把离线通过表述为已可日用。
 
@@ -428,7 +428,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P4：目录、审批/问答、附件和受支持命令
 
-- [ ] P4a目录：动态model/variant/agent、上下文/TTL/显式刷新、与permission独立；A/B项目并发/配置变更/首条plan用例通过。
+- [x] P4a目录：动态model/variant/agent、上下文/TTL/显式刷新、与permission独立；A/B项目并发/配置变更/首条plan用例通过。
 - [ ] P4b交互：permission与typedForm、事件+pending补偿、多端已处理、条件/hidden/global；全部typed value/超时/迟到notice用例通过。
 - [ ] P4c附件：通过P0b验证的图片/普通文本文件、附件-only、大小/MIME与临时清理；无任意URL抓取。
 - [ ] P4d命令：动态目录、至少compact及一个测试项目原生命令；未知/有副作用命令明确禁用，不伪prompt。
@@ -1390,3 +1390,9 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 真实 CLI 只使用独立数据库、配置、工作目录、临时注册和回环端口，由本地模型替身返回流式响应和指定失败。服务选择、版本、注册、认证、Provider/Runtime、原生 REST 与事件都走真实链路。Windows 隐藏启动器的交接由测试持有的直接子进程替代以便安全清理。Server 的摄入回执也由用例模拟。
 - 通过首次来源确认、首条 Plan 和模型 variant、重复创建只查、切换 Build、queue、运行中 Steer、interrupt、失败后继续、模拟丢失 prompt 回执后再次附着并查证无重复、原生用户消息 ID 与时间线同步。2.2.6 的 Agent 切换会生成 synthetic steer，已排除其对用户队列的阻塞。用户消息等待入历史或两次读取间完成投递时，不会提前放行控制或永久冻结。独立审阅指出的两种竞态已补确定性用例并复审通过。
 - 若刚提交 Steer 就停止，原生可能保留尚未执行的用户消息。沿用 pending 事实，不自动恢复执行。P4 与客户端需提示并处理。未验证付费服务、独立 TUI、真实安装器或生产部署。P0b 其余目录、表单、附件与命令随对应阶段验收。
+
+### 13.70 P4a 项目目录与选择（2026-12-24）
+
+- P3 原生修正提交 `1e6b836b`。基于原生 2.2.6 实测，模型、Agent 和命令均用 `location[directory]` 指定项目。首访有连续 project/provider/model/agent 更新，合并后最多再查一次。每实例至多缓存 16 个项目目录结果、8 MiB 公开字段，30 秒过期，可显式刷新。会话用已绑定原生目录，校验返回作用域，客户端上下文回显原请求。只提取展示名称、稳定 ID、provider 和 variant，不透传 settings、密钥、权限和 Agent 请求模板。
+- 只列可选主 Agent。provider、id、variant 一起形成 selection ID，variant 展开为独立型号选项。首条 Plan 以及已有会话内联选择、独立 PATCH 均已接线。实际写入受本地开关、客户端标识、会话接管和运行状态约束。独立 PATCH 回读原生状态才确认。其他运行时保留既有选择入口。
+- Connector OpenCode 组含隔离原生 CLI 2856 通过、1 项符号链接权限跳过，Server OpenCode 组 352 通过。跨项目并发、缓存失效、选择确认失败、Codex 旧路径有回归覆盖。独立审阅者已通过真实 RPC 与 Server 方法配合模拟原生服务验证命名实例、切换、PATCH、普通发送和 Codex/Claude 兼容。两个子项目 Ruff 通过。

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -841,6 +842,52 @@ class OpenCodeControl:
                 return False
             self.store.finish(self.source.generation, native, op_id, "accepted")
         return True
+
+    async def update_selections(self, aa, native, selections):
+        selection = _selections(selections)
+        if not selection or len(selection) != len(selections):
+            raise RuntimeInvalidRequestError("Choose an OpenCode agent or model")
+        async with self.serial(aa):
+            native = self.resolve(aa, native)
+            detail, state = await self.observe(native)
+            await self._assert_activity(native, detail)
+            if state.status not in ("idle", "error"):
+                raise RuntimeConflictError(
+                    "OpenCode selections may change only while idle"
+                )
+            try:
+                # This explicit PATCH is independent of a future prompt. Each
+                # subsequent PATCH reads current native choices before writing.
+                if not self._selection_matches(
+                    detail, selection
+                ) and not await self._select(
+                    native, "patch-" + uuid.uuid4().hex, detail, selection
+                ):
+                    raise RuntimeConflictError(
+                        "OpenCode selection unconfirmed; refresh before retrying"
+                    )
+                detail, state = await self.observe(native)
+                await self._assert_activity(native, detail)
+                if not self._selection_matches(detail, selection):
+                    raise RuntimeConflictError(
+                        "OpenCode selections changed during verification"
+                    )
+                return self.result(
+                    aa,
+                    native,
+                    state={
+                        "sessionId": aa,
+                        "runtime": "opencode",
+                        "runtimeId": self.runtime_id,
+                        "externalSessionId": native,
+                        "status": state.status,
+                        "statusReason": state.status_reason,
+                        "selections": dict(state.selections),
+                        "metadata": dict(state.metadata),
+                    },
+                )
+            finally:
+                self.request(native)
 
     async def takeover(self, aa, native, takeover):
         if type(takeover) is not bool:

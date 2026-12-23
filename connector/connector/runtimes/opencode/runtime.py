@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from connector.runtime_protocol import (
+    CAPABILITY_CATALOG_AGENT,
+    CAPABILITY_CATALOG_MODEL,
     CAPABILITY_SESSION_INTERRUPT,
     CAPABILITY_SESSION_SEND_MESSAGE,
     CAPABILITY_SESSION_STEER,
@@ -23,6 +25,7 @@ from connector.runtime_protocol import (
 from connector.runtime_protocol.errors import RuntimeInvalidRequestError
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
+from connector.runtimes.opencode.catalog import ProjectCatalogs
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.control import OpenCodeControl
 from connector.runtimes.opencode.discovery import (
@@ -68,6 +71,7 @@ class OpenCodeRuntime(AgentRuntime):
         self._client: OpenCodeClient | None = None
         self._sync: ReadOnlySync | None = None
         self._control: OpenCodeControl | None = None
+        self._catalogs: ProjectCatalogs | None = None
         self._close_task: asyncio.Task[None] | None = None
         self._verified: VerifiedSource | None = None
         self._service_version: str | None = None
@@ -112,7 +116,7 @@ class OpenCodeRuntime(AgentRuntime):
         )
         return RuntimeCapabilitySet(
             runtime="opencode",
-            revision=2,
+            revision=3,
             capabilities=tuple(
                 RuntimeCapability(
                     capability_id=capability,
@@ -126,6 +130,11 @@ class OpenCodeRuntime(AgentRuntime):
                     CAPABILITY_SESSION_SEND_MESSAGE,
                     CAPABILITY_SESSION_STEER,
                     CAPABILITY_SESSION_INTERRUPT,
+                    *(
+                        (CAPABILITY_CATALOG_MODEL, CAPABILITY_CATALOG_AGENT)
+                        if ready
+                        else ()
+                    ),
                 )
             )
             if self._sync is not None
@@ -227,6 +236,8 @@ class OpenCodeRuntime(AgentRuntime):
                         guard=self._read_sync,
                         request=self._sync.request,
                     )
+                    self._catalogs = ProjectCatalogs(self._control)
+                    self._sync.on_catalog_change = self._catalogs.clear
                 self._service_version = probe.version
             except BaseException:
                 self._identity_store.fence()
@@ -298,6 +309,7 @@ class OpenCodeRuntime(AgentRuntime):
             if self._sync is sync:
                 self._sync = None
                 self._control = None
+                self._catalogs = None
             if self._client is client:
                 self._client = None
             self._close_task = None
@@ -353,7 +365,7 @@ class OpenCodeRuntime(AgentRuntime):
                 )
         return RuntimeCapabilitySet(
             runtime="opencode",
-            revision=2,
+            revision=3,
             session_id=session_id,
             capabilities=tuple(
                 RuntimeCapability(
@@ -368,7 +380,12 @@ class OpenCodeRuntime(AgentRuntime):
                         and state is not None
                         and (
                             state.status in ("idle", "error")
-                            if cap.capability_id == CAPABILITY_SESSION_SEND_MESSAGE
+                            if cap.capability_id
+                            in (
+                                CAPABILITY_SESSION_SEND_MESSAGE,
+                                CAPABILITY_CATALOG_MODEL,
+                                CAPABILITY_CATALOG_AGENT,
+                            )
                             else state.status == "running"
                             and state.metadata.get("processActive") is True
                         )
@@ -379,6 +396,36 @@ class OpenCodeRuntime(AgentRuntime):
                 for cap in runtime.capabilities
             ),
             metadata={"readOnly": not (available and self._writes_enabled)},
+        )
+
+    def _project_catalogs(self):
+        self._read_sync()
+        if self._catalogs is None:
+            raise RuntimeUnavailableError("OpenCode catalog is unavailable")
+        return self._catalogs
+
+    async def list_model_catalog(self, query=None, limit=100):
+        return await self._project_catalogs().list("model", query=query, limit=limit)
+
+    async def list_model_catalog_for_context(
+        self, context, query=None, limit=100, refresh=False
+    ):
+        return await self._project_catalogs().list(
+            "model", context, query, limit, refresh
+        )
+
+    async def list_agent_catalog(
+        self, context=None, query=None, limit=100, refresh=False
+    ):
+        return await self._project_catalogs().list(
+            "agent", context, query, limit, refresh
+        )
+
+    async def update_session_selections(
+        self, session_id, external_session_id, selections
+    ):
+        return await self._write_control().update_selections(
+            session_id, external_session_id, selections
         )
 
     async def create_and_start_session(

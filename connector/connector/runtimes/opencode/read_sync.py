@@ -43,6 +43,7 @@ class ReadOnlySync:
     """
 
     def __init__(self, *, client, host, identity, source, runtime_id):
+        self.on_catalog_change = None
         self._loop = asyncio.get_running_loop()
         if not isinstance(host, RuntimeInstanceHost):
             raise TypeError("OpenCode read wiring requires its scoped Host")
@@ -227,6 +228,8 @@ class ReadOnlySync:
             self._wake.set()
             return
         self._version += 1
+        if kind == "closed" and self.on_catalog_change is not None:
+            self.on_catalog_change()
         self._dirty_inventory()
         epoch_changed = self._epoch != self._window.epoch
         self._epoch = self._window.epoch
@@ -252,6 +255,17 @@ class ReadOnlySync:
             if admitted.session_id in self._watched:
                 self._live.consume(admitted.decode())
             elif admitted.session_id is None:
+                if self.on_catalog_change and admitted.decode()["type"].startswith(
+                    (
+                        "config.",
+                        "project.",
+                        "provider.",
+                        "agent.",
+                        "model.",
+                        "server.instance.",
+                    )
+                ):
+                    self.on_catalog_change()
                 self._live.reset()
         self._wake.set()
 

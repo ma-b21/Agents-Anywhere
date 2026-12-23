@@ -192,6 +192,7 @@ class SessionRunService:
         if payload.runtime == "opencode":
             _require_opencode_id(payload.clientMessageId)
             _require_opencode_content(payload.content)
+            _require_opencode_selections(payload.selections)
             if payload.runtimeOptions:
                 raise SessionRunInvalidConfigError("Unsupported OpenCode runtime options")
             # A UI feature marker is not evidence that native writes have passed
@@ -615,6 +616,12 @@ class SessionRunService:
             raise SessionRunConflictError(_session_source_error_detail(session))
         if not session.takeover:
             raise SessionRunConflictError("session is read-only until takeover is enabled")
+        if session.runtime == "opencode":
+            _require_opencode_id(payload.clientMessageId)
+            _require_opencode_content(payload.content)
+            _require_opencode_selections(payload.selections)
+        elif payload.selections:
+            raise SessionRunInvalidConfigError("Inline selections require OpenCode")
         if not await self._manager.is_online(session.connectorId):
             raise SessionRunConflictError("connector is offline")
         await self._ensure_session_runtime_running(session, user_id=user_id)
@@ -632,6 +639,8 @@ class SessionRunService:
             "runtimeId": _session_runtime_id(session),
             "content": payload.content,
         }
+        if payload.selections:
+            params["selections"] = dict(payload.selections)
         if session.cwd:
             params["cwd"] = session.cwd
         if session.externalSessionId:
@@ -830,6 +839,8 @@ class SessionRunService:
             raise SessionRunConflictError("session is read-only until takeover is enabled")
         if not await self._manager.is_online(session.connectorId):
             raise SessionRunConflictError("connector is offline")
+        if session.runtime == "opencode":
+            _require_opencode_selections(payload.selections)
         for selection_type, capability_id in (
             ("model", CATALOG_MODEL),
             ("permission", CATALOG_PERMISSION),
@@ -867,6 +878,18 @@ class SessionRunService:
             raise SessionRunUpstreamError(
                 str(message or code or "runtime rejected selection update")
             )
+        if session.runtime == "opencode":
+            raw = result.get("state") if isinstance(result, dict) else None
+            if (
+                not isinstance(raw, dict)
+                or raw.get("sessionId") != session.id
+                or raw.get("runtimeId") != _session_runtime_id(session)
+                or raw.get("runtime") != session.runtime
+                or raw.get("externalSessionId") != session.externalSessionId
+                or not isinstance(raw.get("selections"), dict)
+                or any(raw["selections"].get(key) != value for key, value in payload.selections.items())
+            ):
+                raise SessionRunUpstreamError("Unconfirmed OpenCode selections")
         try:
             state = _runtime_state_from_selection_result(
                 session,
@@ -898,6 +921,9 @@ class SessionRunService:
         runtime_status = await self._read_runtime_status(session)
         if runtime_status != "running":
             raise SessionRunConflictError("session is not running")
+        if session.runtime == "opencode":
+            _require_opencode_id(payload.clientMessageId)
+            _require_opencode_content(payload.content)
         await self._require_session_capability(
             session,
             SESSION_STEER,
@@ -1254,6 +1280,31 @@ def _session_source_error_detail(session: SessionView) -> dict[str, str]:
     else:
         message = f"session is {availability} in the local runtime"
     return {"code": code, "message": message}
+
+
+def _require_opencode_selections(values: dict[str, str | None]) -> None:
+    def valid(value: object) -> bool:
+        return (
+            isinstance(value, str) and 0 < len(value) <= 512
+            and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value)
+        )
+
+    for key, selection in values.items():
+        if key == "agent" and valid(selection):
+            continue
+        if key == "model" and isinstance(selection, str) and selection.startswith("opencode-model:") and len(selection) <= 4096:
+            try:
+                parts = json.loads(selection.removeprefix("opencode-model:"))
+            except (ValueError, RecursionError):
+                parts = None
+            if (
+                isinstance(parts, list) and len(parts) == 3
+                and valid(parts[0]) and valid(parts[1])
+                and (parts[2] is None or valid(parts[2]))
+                and selection == "opencode-model:" + json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+            ):
+                continue
+        raise SessionRunInvalidConfigError("Invalid OpenCode agent or model selection")
 
 
 def _require_opencode_content(value: str) -> None:

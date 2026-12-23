@@ -1153,6 +1153,7 @@ class MessageCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: str
+    selections: dict[str, str] = Field(default_factory=dict, max_length=2)
     attachments: list[AttachmentRef] = Field(default_factory=list, max_length=10)
     # Client-generated id (e.g. optimistic temp id). Forwarded to the connector;
     # the connector tags the resulting timeline item so the frontend can

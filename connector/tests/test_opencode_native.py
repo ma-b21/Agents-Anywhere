@@ -22,7 +22,11 @@ import pytest
 from test_notice_delivery import receipt
 
 from connector.core.json_kv import JsonKeyValueStore
-from connector.runtime_protocol import RuntimeConflictError, RuntimeInstanceSpec
+from connector.runtime_protocol import (
+    RuntimeCatalogContext,
+    RuntimeConflictError,
+    RuntimeInstanceSpec,
+)
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.discovery import read_registration, registration_path
@@ -331,6 +335,16 @@ def test_native_control_lifecycle(tmp_path):
     async def run():
         async with isolated_service(tmp_path) as h:
             runtime = h.runtime
+            scope = RuntimeCatalogContext(cwd=str(h.project))
+            agents = await runtime.list_agent_catalog(context=scope)
+            assert {a.id for a in agents.agents} >= {"plan", "build"}
+            assert not {"title", "general", "explore"}.intersection(
+                a.id for a in agents.agents
+            )
+            models = await runtime.list_model_catalog_for_context(scope)
+            assert SELECTION["model"] in [m.selection_id for m in models.models]
+            assert "apiKey" not in repr(models)
+            assert h.model.calls == 0 and not h.writes
             params = {
                 "cwd": str(h.project),
                 "title": "Synthetic",
@@ -414,6 +428,14 @@ def test_native_control_lifecycle(tmp_path):
                 and recovered.result["nativeMessageId"] == uncertain.result["inboxId"]
             )
             assert h.writes == writes
+            context = RuntimeCatalogContext(session_id=AA, external_session_id=h.native)
+            assert (
+                await runtime.list_agent_catalog(context=context, refresh=True)
+            ).context == context
+            chosen = await runtime.update_session_selections(
+                AA, h.native, {"agent": "plan"}
+            )
+            assert chosen.result["state"]["selections"]["agent"] == "plan"
             history = (await runtime._client.message_page(h.native, limit=100))["data"]
             users = [m for m in history if m["type"] == "user"]
             assert [m["text"] for m in users] == [

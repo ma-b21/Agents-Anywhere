@@ -12,6 +12,7 @@ from agent_server.api import sessions
 from agent_server.core.models import (
     MessageCreateRequest,
     SessionCreateAndStartRequest,
+    SessionSelectionPatchRequest,
     SessionSteerRequest,
     SessionView,
 )
@@ -20,6 +21,7 @@ from agent_server.infra.redis_coordinator import RedisCoordinator
 from agent_server.services.session_control import SessionControl
 from agent_server.services.session_run import (
     SessionRunConflictError,
+    SessionRunInvalidConfigError,
     SessionRunService,
     SessionRunUpstreamError,
 )
@@ -281,12 +283,13 @@ def test_unknown_create_result_preserves_newer_native_terminal_observation():
     store.clear_active_run.assert_not_awaited()
 
 
-@pytest.mark.parametrize("content", ["  ", "x" * 262145, "\ud800"], ids=["blank","oversize","invalid"])
+@pytest.mark.parametrize(
+    "content", ["  ", "x" * 262145, "\ud800"], ids=["blank", "oversize", "invalid"]
+)
 def test_invalid_create_before_any_platform_mutation(content):
-    from agent_server.services.session_run import SessionRunInvalidConfigError
 
     service, store, manager = make_service()
-    payload = create_payload().model_copy(update={"content":content})
+    payload = create_payload().model_copy(update={"content": content})
     with pytest.raises(SessionRunInvalidConfigError):
         asyncio.run(service.create_and_start_session(payload, user_id="owner"))
     store.create_session.assert_not_awaited()
@@ -401,7 +404,7 @@ def test_unknown_opencode_state_is_not_treated_as_idle(native_state):
         asyncio.run(
             service.send_message(
                 "platform_session",
-                MessageCreateRequest(content="retry"),
+                MessageCreateRequest(content="retry", clientMessageId="test-id"),
                 user_id="owner",
             )
         )
@@ -420,7 +423,7 @@ def test_pending_or_waiting_opencode_input_is_not_allowed_as_idle(status):
         asyncio.run(
             service.send_message(
                 "platform_session",
-                MessageCreateRequest(content="next"),
+                MessageCreateRequest(content="next", clientMessageId="test-id"),
                 user_id="owner",
             )
         )
@@ -434,7 +437,9 @@ def test_native_terminal_allows_retry_without_fabricating_an_active_run(status):
     service, store, manager = make_service(native_state=state_result(status))
     response = asyncio.run(
         service.send_message(
-            "platform_session", MessageCreateRequest(content="retry"), user_id="owner"
+            "platform_session",
+            MessageCreateRequest(content="retry", clientMessageId="test-id"),
+            user_id="owner",
         )
     )
     assert response.ok is True
@@ -454,7 +459,7 @@ def test_failed_admission_does_not_clear_an_execution_observed_through_ingest():
         asyncio.run(
             service.send_message(
                 "platform_session",
-                MessageCreateRequest(content="retry"),
+                MessageCreateRequest(content="retry", clientMessageId="test-id"),
                 user_id="owner",
             )
         )
@@ -500,11 +505,15 @@ def test_opencode_operation_failure_or_wrong_binding_is_not_reported_as_success(
         request = service.interrupt_session("platform_session", user_id="owner")
     elif operation == "steer":
         request = service.steer_session(
-            "platform_session", SessionSteerRequest(content="steer"), user_id="owner"
+            "platform_session",
+            SessionSteerRequest(content="steer", clientMessageId="test-id"),
+            user_id="owner",
         )
     else:
         request = service.send_message(
-            "platform_session", MessageCreateRequest(content="next"), user_id="owner"
+            "platform_session",
+            MessageCreateRequest(content="next", clientMessageId="test-id"),
+            user_id="owner",
         )
     with pytest.raises(expected_error):
         asyncio.run(request)
@@ -522,11 +531,15 @@ def test_opencode_success_requires_native_admission_or_interrupt_ack(operation):
         request = service.interrupt_session("platform_session", user_id="owner")
     elif operation == "steer":
         request = service.steer_session(
-            "platform_session", SessionSteerRequest(content="steer"), user_id="owner"
+            "platform_session",
+            SessionSteerRequest(content="steer", clientMessageId="test-id"),
+            user_id="owner",
         )
     else:
         request = service.send_message(
-            "platform_session", MessageCreateRequest(content="next"), user_id="owner"
+            "platform_session",
+            MessageCreateRequest(content="next", clientMessageId="test-id"),
+            user_id="owner",
         )
     with pytest.raises(SessionRunUpstreamError, match="acknowledgement"):
         asyncio.run(request)
@@ -537,7 +550,9 @@ def test_steer_native_admission_does_not_fabricate_an_execution():
     service, store, _ = make_service(native_state=state_result("running"))
     response = asyncio.run(
         service.steer_session(
-            "platform_session", SessionSteerRequest(content="steer"), user_id="owner"
+            "platform_session",
+            SessionSteerRequest(content="steer", clientMessageId="test-id"),
+            user_id="owner",
         )
     )
     assert response.ok is True
@@ -553,7 +568,7 @@ def test_steer_requires_running_native_state(status):
         asyncio.run(
             service.steer_session(
                 "platform_session",
-                SessionSteerRequest(content="steer"),
+                SessionSteerRequest(content="steer", clientMessageId="test-id"),
                 user_id="owner",
             )
         )
@@ -843,3 +858,93 @@ def test_other_runtime_interrupt_cleanup_remains_unchanged(runtime):
     service, store, _ = make_service(runtime=runtime, result={"interrupted": True})
     asyncio.run(service.interrupt_session("platform_session", user_id="owner"))
     store.clear_active_run.assert_awaited_once_with("platform_session")
+
+
+def test_existing_opencode_send_forwards_native_selection_tuple():
+    service, store, manager = make_service()
+    choices = {"agent": "plan", "model": 'opencode-model:["local","model/x","fast"]'}
+    payload = MessageCreateRequest(
+        content="next", clientMessageId="id", selections=choices
+    )
+    asyncio.run(service.send_message("platform_session", payload, user_id="owner"))
+    assert manager.request.await_args.args[2]["selections"] == choices
+    store.start_active_run.assert_not_awaited()
+    other, _, other_manager = make_service(runtime="codex")
+    with pytest.raises(SessionRunInvalidConfigError):
+        asyncio.run(other.send_message("platform_session", payload, user_id="owner"))
+    other_manager.request.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "choices",
+    [
+        {"permission": "full"},
+        {"model": "x"},
+        {"model": 'opencode-model:["a","x",true]'},
+        {"agent": "bad\nname"},
+    ],
+)
+def test_invalid_choices_do_not_leave_placeholder_or_call_runtime(choices):
+    service, store, manager = make_service()
+    new = create_payload()
+    new.selections = choices
+    with pytest.raises(SessionRunInvalidConfigError):
+        asyncio.run(service.create_and_start_session(new, user_id="owner"))
+    with pytest.raises(SessionRunInvalidConfigError):
+        asyncio.run(
+            service.send_message(
+                "platform_session",
+                MessageCreateRequest(
+                    content="x", clientMessageId="id", selections=choices
+                ),
+                user_id="owner",
+            )
+        )
+    store.create_session.assert_not_awaited()
+    manager.request.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "content,client_id",
+    [("x", None), (" ", "c"), ("x" * 262145, "c"), ("x", "a\n")],
+    ids=["missing", "blank", "large", "control"],
+)
+def test_existing_messages_require_stable_id_and_content(content, client_id):
+    service, _, manager = make_service(native_state=state_result("running"))
+    for method, kind in (
+        (service.send_message, MessageCreateRequest),
+        (service.steer_session, SessionSteerRequest),
+    ):
+        with pytest.raises(SessionRunInvalidConfigError):
+            asyncio.run(
+                method(
+                    "platform_session",
+                    kind(content=content, clientMessageId=client_id),
+                    user_id="owner",
+                )
+            )
+    assert all(x.args[1] == "session.state" for x in manager.request.await_args_list)
+
+
+@pytest.mark.parametrize("change", ["ok", "wrong-model", "wrong-session", "empty"])
+def test_selection_patch_requires_verified_state(change):
+    reply = state_result()
+    reply["state"]["selections"] = {"agent": "plan"}
+    if change == "wrong-model":
+        reply["state"]["selections"] = {"agent": "build"}
+    if change == "wrong-session":
+        reply["state"]["externalSessionId"] = "ses_other"
+    if change == "empty":
+        reply = {}
+    service, _, _ = make_service(result=reply)
+    task = service.update_session_selections(
+        "platform_session",
+        SessionSelectionPatchRequest(selections={"agent": "plan"}),
+        user_id="owner",
+    )
+    if change == "ok":
+        state, _ = asyncio.run(task)
+        assert state.selections["agent"] == "plan"
+    else:
+        with pytest.raises(SessionRunUpstreamError):
+            asyncio.run(task)
