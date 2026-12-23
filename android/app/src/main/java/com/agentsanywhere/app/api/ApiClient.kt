@@ -8,7 +8,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
@@ -57,6 +59,7 @@ class ApiClient(
         serverUrl: String,
         path: String,
         authorizationToken: String? = null,
+        reconnectOnce: Boolean = false,
     ): JSONObject {
         return requestJson(
             serverUrl = serverUrl,
@@ -64,6 +67,7 @@ class ApiClient(
             method = "GET",
             bodyText = null,
             authorizationToken = authorizationToken,
+            reconnectOnce = reconnectOnce,
         )
     }
 
@@ -181,7 +185,7 @@ class ApiClient(
         files: List<UploadFilePart>,
         authorizationToken: String? = null,
     ): JSONObject {
-        return withCredentials(serverUrl, authorizationToken) { token ->
+        return withCredentials(serverUrl, authorizationToken) { token, _ ->
             postMultipartOnce(serverUrl, path, files, token)
         }
     }
@@ -246,13 +250,32 @@ class ApiClient(
         authorizationToken: String?,
         readTimeoutSeconds: Long? = null,
         requestBody: RequestBody? = null,
+        reconnectOnce: Boolean = false,
     ): JSONObject {
-        return withCredentials(serverUrl, authorizationToken) { token ->
-            requestJsonOnce(serverUrl, path, method, bodyText, token, readTimeoutSeconds, requestBody)
+        // A pooled socket can be closed while the app is away. This budget
+        // spans any auth refresh and applies only to explicitly opted-in reads.
+        var canReconnect = method == "GET" && reconnectOnce
+        return withCredentials(serverUrl, authorizationToken) { token, checkLogin ->
+            requestJsonOnce(serverUrl, path, method, bodyText, token, readTimeoutSeconds, requestBody) {
+                if (!canReconnect) false else {
+                    checkLogin()
+                    canReconnect = false
+                    true
+                }
+            }
         }
     }
 
-    private fun requestJsonOnce(serverUrl: String, path: String, method: String, bodyText: String?, authorizationToken: String?, readTimeoutSeconds: Long?, requestBody: RequestBody?): JSONObject {
+    private fun requestJsonOnce(
+        serverUrl: String,
+        path: String,
+        method: String,
+        bodyText: String?,
+        authorizationToken: String?,
+        readTimeoutSeconds: Long?,
+        requestBody: RequestBody?,
+        prepareReconnect: () -> Boolean,
+    ): JSONObject {
         return try {
             val resolvedRequestBody = requestBody ?: when {
                 bodyText != null -> bodyText.toRequestBody(JSON_MEDIA_TYPE)
@@ -282,7 +305,15 @@ class ApiClient(
                     }
                     .build()
 
-                httpClient.newCall(request).execute().use { response ->
+                val reply = try {
+                    httpClient.newCall(request).execute()
+                } catch (error: IOException) {
+                    // Retry the exact GET only before headers. Never re-run a v2
+                    // probe, replay a response body, or repeat a mutation.
+                    if (!error.isDisconnectedRead() || !prepareReconnect()) throw error
+                    httpClient.newCall(request).execute()
+                }
+                reply.use { response ->
                     val responseText = response.body?.string().orEmpty()
                     val contentType = response.header("Content-Type").orEmpty()
                     val canTryLegacy = index < candidates.lastIndex &&
@@ -325,11 +356,15 @@ class ApiClient(
         runCatching { onUnauthorized(authorizationToken.orEmpty()) }
     }
 
-    private fun withCredentials(serverUrl: String, token: String?, action: (String?) -> JSONObject): JSONObject {
+    private fun withCredentials(
+        serverUrl: String,
+        token: String?,
+        action: (String?, checkLogin: () -> Unit) -> JSONObject,
+    ): JSONObject {
         val auth = sessionAuth
-        if (auth == null || token.isNullOrBlank()) return action(token)
+        if (auth == null || token.isNullOrBlank()) return action(token) {}
         val origin = requireNotNull(normalizeServerOrigin(serverUrl))
-        return auth.execute(origin, token) { action(it) }
+        return auth.executeWithLoginCheck(origin, token, action)
     }
 
     fun authorizationToken(serverUrl: String, supplied: String, rejected: Boolean = false): String =
@@ -427,6 +462,12 @@ data class UploadFilePart(
     val mediaType: String,
     val bytes: ByteArray,
 )
+
+internal fun IOException.isDisconnectedRead(): Boolean {
+    if (Thread.currentThread().isInterrupted) return false
+    return javaClass == SocketException::class.java || this is EOFException ||
+        (javaClass == IOException::class.java && cause is EOFException)
+}
 
 class ApiException(
     override val message: String,

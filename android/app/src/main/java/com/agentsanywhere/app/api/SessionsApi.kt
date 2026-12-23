@@ -355,6 +355,7 @@ class SessionsApi(
             serverUrl = serverUrl,
             path = "/sessions/${sessionId.urlEncode()}/snapshot?limit=$limit",
             authorizationToken = authorizationToken,
+            reconnectOnce = true,
         ).toRemoteSessionSnapshot()
     }
 

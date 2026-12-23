@@ -1462,3 +1462,14 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 修正命令入口参数声明以保持既有协议的调用约定。选择成功样本补足原生 ID，缺失或错误 ID 必须拒绝。新增三端共用的 `contracts/opencode/aa-client-cases.json`，覆盖同名模型、variant、目录和实例错配、路径和命令、创建回执与 typedForm 的 0、false、空数组及条件省略。按 Runtime Control 清单固定 schema 文件 LF，未变更任何 schema 或摘要，校验 9 个 schema、11 个有效和 14 个无效样本。审阅后补充异常进程树回收、实际执行 Android 输入分类、真实切换 Agent 及重复 Steer，故障与超时测试通过，两位审阅者复核通过。
 - `python -m pytest tests -k opencode` 含真实 CLI，Connector 2950 通过、1 项 Windows 符号链接权限跳过，Server 406 通过。最终桥接、进程和目录控制相关 4 个模块 163 通过。全量 Connector 4051 通过、4 跳过、22 失败，22 项在 94a86b2e 对照均可复现（主要为 Windows 下的 POSIX 权限、脚本、二进制查找与路径）。全量 Server 在新增进程回收测试前 1613 通过、17 跳过、1 失败和 15 个 setup 错误，16 项在相同基线复现 Windows 符号链接权限 1314。未修改系统权限。Web 638、Windows renderer 602、Android 全源码编译及 JVM 192 通过，双端类型检查通过。上述三个账号令牌的 HTTP 测试不能替代三端实机验证。
 - 下一步继续两小时联合回放、前台和后台 UI 及成品检查。尚未授权主力服务、付费模型、真机或安装升级。
+
+### 13.80 P8b 联调新增的修正项（2026-12-24）
+
+- 用同一隔离服务和 2.2.6 回环模型分别跑两个真实 Web 登录，以及 Web 与干净的 Windows 静态 renderer。真实 HTTP 和 WS 已通过 Steer、回复一次、审批、问答、停止和继续。随后接入已编译的 Android ApiClient、SessionsApi 和表单求值，Android 可读两端消息、回复权限和表单、发送中文、追加与停止。原生端接手后两次在 Android 再读快照时遇到 SocketException，复用已断开的 HTTP 连接会中断这次读取。先只对该只读快照的瞬态断开增加一次恢复，不重发任何写操作，验证上限、HTTP 错误、超时和原链路。
+- 100 项模拟历史含 192 KiB 单行用户 JSON、160 KiB 工具输出，输入 120 个中英文字符，期间 4 次状态变化。浏览器内从 input 到第二次 requestAnimationFrame，Web P95 87 毫秒，Windows renderer 101.7 毫秒，两侧均各有 120 个长任务。后续隔离草稿和历史列表重渲染，复测无丢字、滚动、交互、预览与后台状态。
+
+### 13.81 P8b Android 快照读取恢复（2026-12-24）
+
+- 只有会话快照 GET 显式开启一次断线补读。仅对响应头返回前遇到的连接中止或 EOF 生效，沿用同一请求，不重走已完成的路径探测。认证刷新前后共用一次额度。重发前校验原服务器、登录代次和撤销状态，退出登录或切换账号时停止。已收到 HTTP 响应头、连接或读取超时、TLS 错误、其他 GET、发送、Steer 和其他写操作保持原处理。
+- 初审发现重发前的登录校验和响应体中断边界，已修正并通过复审。独立回环测试覆盖断线恢复、连续断线、401 前后断线、503 响应体中断、退出或以相同令牌更换登录代次、写入不重放。资源与全源码编译、JVM 199 项通过，仍是 13.73 的隔离构建环境。
+- 用同一服务接入真实 Web 与导出的 Windows renderer 页面，以及 JVM 中的 Android ApiClient、SessionsApi 与表单逻辑。真实 HTTP/WS、Connector、CLI 2.2.6 与本地模型替身处理 Web 发送、Windows 追加、Android 拒绝权限及回答、Android 中文发送及追加、Android 停止、Windows 继续、解除接管、CLI 发言和重新接管。原生与 Android 快照的 11 条用户消息 ID 和内容一致，页面均只显示一次。Android 项目命令再次提交相同 ID 时原生写入次数不变。尚未验证 Android 界面、锁屏和安装版 Electron。

@@ -109,18 +109,31 @@ class NativeAuthCoordinator(
         return ensure(captured, rejectedToken).accessToken
     }
 
-    fun <T> execute(serverUrl: String, supplied: String, action: (String) -> T): T {
+    fun <T> execute(serverUrl: String, supplied: String, action: (String) -> T): T =
+        executeWithLoginCheck(serverUrl, supplied) { token, _ -> action(token) }
+
+    /** Revalidate the original login before reconnecting a read, without starting another refresh. */
+    internal fun <T> executeWithLoginCheck(
+        serverUrl: String,
+        supplied: String,
+        action: (String, checkLogin: () -> Unit) -> T,
+    ): T {
         val captured = context(serverUrl, supplied)
+        fun checkLogin() {
+            if (context(serverUrl, supplied).loginGeneration != captured.loginGeneration) {
+                throw LoginContextChanged()
+            }
+        }
         val prepared = ensure(captured, null)
         try {
-            return action(prepared.accessToken)
+            return action(prepared.accessToken, ::checkLogin)
         } catch (error: Exception) {
             if (!isUnauthorized(error)) throw error
         }
         // Only a definite authentication rejection is replayed, exactly once.
         val renewed = ensure(captured, prepared.accessToken)
         try {
-            return action(renewed.accessToken)
+            return action(renewed.accessToken, ::checkLogin)
         } catch (error: Exception) {
             if (isUnauthorized(error)) revoke(captured.loginGeneration, renewed)
             throw error
