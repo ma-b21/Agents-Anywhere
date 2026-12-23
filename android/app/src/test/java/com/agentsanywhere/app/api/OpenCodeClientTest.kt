@@ -59,6 +59,9 @@ class OpenCodeClientTest {
                 JSONObject(input.ifEmpty { "{}" })))
             val json = when {
                 path.endsWith("/agent") -> catalog
+                path.endsWith("/commands") && "cmd_good" in input -> """{"ok":true,"command":"compact","result":{"deliveryStatus":"accepted"}}"""
+                path.endsWith("/commands") && "cmd_rejected" in input -> """{"ok":false,"command":"compact","code":"opencode_command_rejected","result":{"deliveryStatus":"rejected"}}"""
+                path.endsWith("/commands") && "cmd_mismatch" in input -> """{"ok":false,"command":"compact","code":"opencode_command_rejected","result":{"deliveryStatus":"unknown"}}"""
                 path.endsWith("/steer") -> """{"ok":true,"result":{"accepted":true,"steered":true}}"""
                 else -> """{"ok":true}"""
             }.toByteArray()
@@ -79,7 +82,16 @@ class OpenCodeClientTest {
             assertTrue(api.steerSession(origin, "example", "s", "more", "m2").ok)
             val answers = mapOf("enabled" to false, "limit" to 0, "kinds" to listOf("one", "two"))
             assertTrue(api.respondRuntimeNotice(origin, "example", "s", "card", "submit", mapOf("answers" to answers)).ok)
-            assertEquals(5, calls.size)
+            assertTrue(api.executeSessionRuntimeCommand(origin, "example", "s", "compact", raw = "/compact", clientCommandId = "cmd_good").ok)
+            assertTrue(runCatching {
+                api.executeSessionRuntimeCommand(origin, "example", "s", "compact", raw = "/compact", clientCommandId = "cmd_bad")
+            }.isFailure)
+            assertTrue(runCatching {
+                api.executeSessionRuntimeCommand(origin, "example", "s", "compact", clientCommandId = "cmd_rejected")
+            }.exceptionOrNull() is OpenCodeCommandRejected)
+            assertFalse(api.executeSessionRuntimeCommand(origin, "example", "s", "compact", clientCommandId = "cmd_mismatch").ok)
+            assertEquals(9, calls.size)
+            assertEquals("cmd_good", calls[5].body.getString("clientCommandId"))
             assertNull(calls[0].feature)
             assertTrue(calls.drop(1).all { it.feature == "opencode-ui-v1" })
             assertEquals("POST", calls[2].method)

@@ -726,7 +726,7 @@ export class DashboardApi {
     token: string,
     sessionId: string,
     command: string,
-    options: { args?: string[]; raw?: string } = {},
+    options: { args?: string[]; raw?: string; clientCommandId?: string } = {},
   ): Promise<SessionCommandResponse> {
     return this.client.post<SessionCommandResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/runtime/commands`,
@@ -734,6 +734,7 @@ export class DashboardApi {
         command,
         ...(options.args && options.args.length > 0 ? { args: options.args } : {}),
         ...(options.raw ? { raw: options.raw } : {}),
+        ...(options.clientCommandId ? { clientCommandId: options.clientCommandId } : {}),
       },
       { token },
     );

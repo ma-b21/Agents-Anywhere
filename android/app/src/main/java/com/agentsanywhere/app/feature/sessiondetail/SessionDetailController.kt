@@ -609,6 +609,7 @@ class SessionDetailController(
         command: String,
         args: List<String>,
         raw: String,
+        clientCommandId: String? = null,
     ): Result<CommandExecutionResult> {
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -620,6 +621,7 @@ class SessionDetailController(
                     command,
                     args,
                     raw,
+                    clientCommandId,
                 )
                 if (!response.ok) {
                     throw IllegalStateException(response.message ?: response.code ?: "Command failed.")

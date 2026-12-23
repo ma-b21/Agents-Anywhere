@@ -72,6 +72,8 @@ export function SessionComposer({
   permissionCatalog,
   runtimeCommands,
   commandsLoading = false,
+  commandsFailed = false,
+  onReloadCommands,
   onCommandQueryChange,
   onValueChange,
   onSelectionChange,
@@ -98,6 +100,8 @@ export function SessionComposer({
   permissionCatalog: ProtocolPermissionCatalog | null
   runtimeCommands: RuntimeCommand[]
   commandsLoading?: boolean
+  commandsFailed?: boolean
+  onReloadCommands?: () => void
   onCommandQueryChange: (query: string | null) => void
   onValueChange: (value: string) => void
   onSelectionChange: (selections: { model?: string; permission?: string; agent?: string }) => Promise<boolean>
@@ -108,7 +112,7 @@ export function SessionComposer({
     action: SessionMessageAction,
   ) => Promise<boolean>
   onInterrupt: () => void
-  onCommand: (command: string, options: { args: string[]; raw: string }) => void
+  onCommand: (command: string, options: { args: string[]; raw: string }) => Promise<boolean>
   onToggleTakeover: () => void
 }) {
   const tSession = useTranslations("dashboard.session")
@@ -192,6 +196,7 @@ export function SessionComposer({
     !interrupting &&
     acceptsUserInput
   const canRunCommand = !selectionBusy && !creatingSession && !sending && !interrupting && acceptsUserInput &&
+    !commandsFailed && (!openCode || (!commandsLoading && capabilityIsUsable(effectiveCapabilities, CAPABILITY.commands, runtimeScope))) &&
     (runtimeStatus === "idle" || runtimeStatus === "error")
   const hasInput = value.trim().length > 0 || attachments.length > 0
   const attachmentsReady = attachmentsAllowed && (attachments.length === 0 || (allUploaded && !uploadsPending && !uploadFailed))
@@ -365,7 +370,9 @@ export function SessionComposer({
   React.useEffect(() => {
     onCommandQueryChange(showCommandMenu ? commandQuery : null)
   }, [commandQuery, onCommandQueryChange, showCommandMenu])
-  const canSubmitCommand = !unsupportedCommand && commandQuery !== null && attachments.length === 0 && canRunCommand
+  const command = commandFromValue(value, commandSuggestions, openCode)
+  const canSubmitCommand = !unsupportedCommand && commandQuery !== null && attachments.length === 0 &&
+    canRunCommand && (!openCode || command !== null)
   const canSubmitMessage =
     canSend && !unsupportedCommand &&
     (commandQuery === null || attachments.length > 0) &&
@@ -382,12 +389,18 @@ export function SessionComposer({
 
   const submit = async () => {
     if (!hasInput || submittingRef.current || unsupportedCommand) return
-    const command = commandFromValue(value, commandSuggestions)
     if (commandQuery !== null && attachments.length === 0) {
       if (command && canRunCommand) {
         const parsed = parseCommandValue(value)
-        updateValue("")
-        onCommand(command.id, { args: parsed.args, raw: parsed.raw })
+        const submittedRevision = draftRevisionRef.current
+        if (!openCode) updateValue("")
+        submittingRef.current = true
+        try {
+          const ok = await onCommand(command.id, { args: parsed.args, raw: parsed.raw })
+          if (openCode && ok && mountedRef.current && draftRevisionRef.current === submittedRevision) updateValue("")
+        } finally {
+          submittingRef.current = false
+        }
       }
       return
     }
@@ -461,8 +474,15 @@ export function SessionComposer({
             ) : null}
             {attachmentError ? <p role="alert" className="text-xs text-destructive">{attachmentError}</p> : null}
             {showCommandMenu ? (
-              <div className="rounded-xl border border-border bg-popover p-1 text-sm shadow-sm">
-                {commandSuggestions.length > 0 ? (
+              <div className="max-h-60 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-sm shadow-sm">
+                {openCode && !commandsLoading && commandQuery && !command && commandSuggestions.length > 0 ? (
+                  <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{oc("commandExact")}</p>
+                ) : null}
+                {commandsFailed ? (
+                  <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-accent" onClick={onReloadCommands}>
+                    {tSession("commandReload")}
+                  </button>
+                ) : commandSuggestions.length > 0 ? (
                   commandSuggestions.map((command) => (
                     <button
                       key={command.id}
@@ -474,8 +494,16 @@ export function SessionComposer({
                       disabled={!command.enabled || !canRunCommand}
                       onClick={() => {
                         if (!command.enabled || !canRunCommand) return
+                        if (openCode) {
+                          // Selecting a suggestion only fills in the command.
+                          const args = value.trim().match(/^\/[^\s]+(\s+.*)$/)?.[1] ?? ""
+                          const next = "/" + command.id + (args || (command.acceptsArgs ? " " : ""))
+                          if (value.trim() !== next.trim()) updateValue(next)
+                          composerRef.current?.querySelector("textarea")?.focus()
+                          return
+                        }
                         updateValue("")
-                        onCommand(command.id, { args: [], raw: `/${command.id}` })
+                        void onCommand(command.id, { args: [], raw: `/${command.id}` })
                       }}
                     >
                       <span className="code-mono shrink-0 text-xs text-primary">/{command.id}</span>
@@ -749,12 +777,17 @@ function commandQueryFromValue(value: string): string | null {
   return parsed.command
 }
 
-function commandFromValue(value: string, suggestions: RuntimeCommand[]): RuntimeCommand | null {
+function commandFromValue(value: string, suggestions: RuntimeCommand[], exactOnly = false): RuntimeCommand | null {
   const parsed = parseCommandValue(value)
   const query = parsed.command
   if (query === null) return null
   if (!query) return null
   const exact = suggestions.find((command) => command.id === query || command.aliases.includes(query))
+  if (exactOnly) {
+    if (!exact?.enabled || parsed.raw.slice(1).split(/\s+/, 1)[0] !== exact.id ||
+      parsed.raw.length > 4096 || parsed.args.length > 32 || !commandAcceptsParsedArgs(exact, parsed.args)) return null
+    return exact
+  }
   if (exact && exact.enabled && (commandAcceptsParsedArgs(exact, parsed.args))) return exact
   if (parsed.args.length > 0) return null
   const onlyEnabled = suggestions.filter((command) => command.enabled)

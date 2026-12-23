@@ -123,6 +123,12 @@ def isolated_environment(root, port):
         "model": "aa-local/aa-test",
         "small_model": "aa-local/aa-test",
         "permission": {"read": "ask"},
+        "command": {
+            "aa-summary": {
+                "template": "Summarize the following: $ARGUMENTS",
+                "description": "Summarize test",
+            }
+        },
     }
     env.update(
         OPENCODE_DB=str(root / "data.sqlite"),
@@ -140,6 +146,7 @@ def isolated_environment(root, port):
 class LocalModel:
     def __init__(self):
         self.messages = []
+        self.reply = "AA local reply"
         self.entered = threading.Event()
         self.release = threading.Event()
         self.release.set()
@@ -181,7 +188,7 @@ class LocalModel:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 chunks = [
-                    ({"role": "assistant", "content": "AA local reply"}, None),
+                    ({"role": "assistant", "content": model.reply}, None),
                     ({}, "stop"),
                 ]
                 if model.tool:
@@ -711,5 +718,81 @@ def test_native_only_attachments_and_steer_survive_reconnect(tmp_path):
             )
             assert png not in repr(h.sent) and jpg not in repr(h.sent)
             assert "合成文本 42" not in repr(h.sent)
+
+    asyncio.run(run())
+
+
+def test_native_session_command_and_compaction(tmp_path):
+    async def run():
+        async with isolated_service(tmp_path) as h:
+            runtime = h.runtime
+            params = {
+                "cwd": str(h.project),
+                "title": "Commands",
+                "client_message_id": "cmd-first",
+                "selections": SELECTION,
+            }
+            first = await runtime.create_and_start_session(AA, "first", **params)
+            h.native = first.result["externalSessionId"]
+            await h.wait_for("idle")
+            caps = await runtime.get_session_capabilities(AA, h.native)
+            assert any(
+                c.capability_id == "session.commands" and c.available
+                for c in caps.capabilities
+            )
+            entries = await runtime.list_commands(AA, h.native)
+            assert {c.id for c in entries if c.enabled} == {"compact", "aa-summary"}
+            assert "synthetic" not in repr(entries) and "$ARGUMENTS" not in repr(
+                entries
+            )
+            assert all(
+                not c.enabled for c in entries if c.id in ("goal", "init", "review")
+            )
+            before = len(h.writes)
+            args = {
+                "command": "aa-summary",
+                "raw": "/aa-summary local test",
+                "args": ("local", "test"),
+                "client_command_id": "project-cmd",
+            }
+            result = await runtime.execute_command(
+                AA, external_session_id=h.native, **args
+            )
+            assert result.ok, result
+            await h.wait_for("idle")
+            assert "Summarize the following: local test" in repr(h.model.messages)
+            assert (
+                await runtime.execute_command(AA, external_session_id=h.native, **args)
+            ).ok
+            assert len(h.writes) == before + 1 and h.writes[-1].endswith("/command")
+            h.model.reply = "## Objective\n- Synthetic local test.\n## Requirements\n- (none)\n## Decisions\n- (none)\n## Work State\n### Completed\n- Ran synthetic test.\n### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n## Relevant Files\n- (none)\n## Important Context\n- (none)"
+            compact = await runtime.execute_command(
+                AA,
+                "compact",
+                h.native,
+                raw="/compact",
+                client_command_id="compact1",
+            )
+            assert compact.ok and h.writes[-1].endswith("/compact"), compact
+            await h.wait_for("idle")
+            history = (await runtime._client.message_page(h.native, limit=50))["data"]
+            items = [m for m in history if m["type"] == "compaction"]
+            assert len(items) == 1 and items[0]["status"] == "completed"
+            assert items[0]["summary"].startswith("## Objective")
+            h.model.reply = "AA local reply"
+            runtime = await h.attach()
+            await h.wait_for("idle")
+            assert (
+                await runtime.execute_command(
+                    AA,
+                    "compact",
+                    h.native,
+                    raw="/compact",
+                    client_command_id="compact1",
+                )
+            ).ok
+            assert len(h.writes) == before + 2
+            assert (await h.send("after compact")).ok
+            await h.wait_for("idle")
 
     asyncio.run(run())

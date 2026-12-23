@@ -276,6 +276,70 @@ test("an original steer retry cannot silently become an idle send", async t => {
   assert.equal(ui.calls.send.length, 0)
 })
 
+test("a failed command catalog can reload without losing the draft or dispatching a command", async t => {
+  let reloads = 0
+  const ui = await mount(t, {
+    value: "/compact", commandsFailed: true, onReloadCommands: () => reloads++,
+    session: { id: "s1", runtime: "opencode", connectorStatus: "online", takeover: true, status: "idle" },
+    runtimeState: { status: "idle", metadata: {}, selections: {} },
+    effectiveCapabilities: capabilities(["session.commands", "session.send_message"]),
+  })
+  assert.equal(ui.sendButton().disabled, true)
+  await act(async () => [...ui.container.querySelectorAll("button")].find(b => b.textContent.includes("commandReload")).click())
+  assert.equal(reloads, 1)
+  assert.equal(ui.textarea().value, "/compact")
+  assert.equal(ui.calls.send.length, 0)
+})
+
+test("OpenCode command selection fills the draft and only exact commands run once", async t => {
+  const results = []
+  const pending = deferred()
+  const session = { id:"s1", runtime:"opencode", runtimeType:"opencode", connectorStatus:"online", takeover:true, status:"idle" }
+  const ui = await mount(t,{
+    value:"/co", session, runtimeState:{status:"idle",metadata:{},selections:{}},
+    effectiveCapabilities:capabilities(["session.commands","session.send_message"]),
+    runtimeCommands:[{id:"compact",title:"Compact",aliases:[],enabled:true,acceptsArgs:false}],
+    onCommand:async (command,options)=>{results.push([command,options.raw]);return pending.promise},
+  })
+  assert.equal(ui.sendButton().disabled,true)
+  await act(async()=>ui.key())
+  const row = [...ui.container.querySelectorAll("button")].find(b=>b.textContent.includes("/compact"))
+  await act(async()=>row.click())
+  assert.equal(ui.textarea().value,"/compact")
+  assert.equal(results.length,0)
+  await ui.type("/compact arg")
+  assert.equal(ui.sendButton().disabled,true)
+  await ui.type("/compact")
+  await act(async()=>{ui.key();ui.key()})
+  assert.deepEqual(results,[["compact","/compact"]])
+  assert.equal(ui.textarea().value,"/compact")
+  await ui.type("keep this")
+  await act(async()=>pending.resolve(true))
+  assert.equal(ui.textarea().value,"keep this")
+  assert.equal(ui.calls.send.length,0)
+})
+
+test("OpenCode command failures retain args and capability loss prevents another submission", async t => {
+  const results=[]
+  const ui=await mount(t,{
+    value:"/aa-summary hello  world",session:{id:"s1",runtime:"opencode",runtimeType:"opencode",connectorStatus:"online",takeover:true,status:"idle"},
+    runtimeState:{status:"idle",metadata:{},selections:{}},
+    effectiveCapabilities:capabilities(["session.commands","session.send_message"]),
+    runtimeCommands:[{id:"aa-summary",title:"Custom",aliases:[],enabled:true,acceptsArgs:true}],
+    onCommand:async(command,options)=>{results.push([command,...options.args,options.raw]);return results.length>1},
+  })
+  await act(async()=>ui.key())
+  assert.equal(ui.textarea().value,"/aa-summary hello  world")
+  assert.deepEqual(results,[["aa-summary","hello","world","/aa-summary hello  world"]])
+  await ui.update({effectiveCapabilities:capabilities(["session.send_message"])})
+  await act(async()=>ui.key())
+  assert.equal(results.length,1)
+  await ui.update({effectiveCapabilities:capabilities(["session.commands","session.send_message"])})
+  await act(async()=>ui.key())
+  assert.equal(ui.textarea().value,"")
+  assert.equal(ui.calls.send.length,0)
+})
+
 test("OpenCode does not send a command with attachments or newlines and allows refreshing during queued retries",async t=>{
   const session = {id:"s1",runtime:"opencode",runtimeId:"r",connectorId:"c",connectorStatus:"online",takeover:true,status:"idle"}
   for(const [value,files] of [["/unknown\nmore",[]],["/unknown",[attachment]]]) {

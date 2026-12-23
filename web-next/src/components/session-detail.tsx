@@ -164,6 +164,7 @@ const COMPOSER_DRAFT_STORAGE_PREFIX = "agents-anywhere.sessionComposerDraft.v1."
 type ComposerDraftState = {
   sessionId: string
   value: string
+  command?: { runtimeId: string; clientCommandId: string }
   submission?: { action: SessionMessageAction; clientMessageId: string; fileIds: string[]; selections?: Record<string, string> }
 }
 type SessionSourceErrorCode =
@@ -331,6 +332,11 @@ function readComposerDraftState(sessionId: string): ComposerDraftState {
   const value = readComposerDraft(sessionId)
   try {
     const saved = JSON.parse(window.localStorage.getItem(`${composerDraftStorageKey(sessionId)}.submission`) ?? "null")
+    if (saved?.value === value && saved.action === "command" && value.trimStart().startsWith("/") &&
+      typeof saved.runtimeId === "string" && saved.runtimeId.trim() &&
+      typeof saved.clientCommandId === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(saved.clientCommandId)) {
+      return { sessionId, value, command: { runtimeId: saved.runtimeId, clientCommandId: saved.clientCommandId } }
+    }
     if (saved?.value === value && (saved.action === "send" || saved.action === "steer") &&
       typeof saved.clientMessageId === "string" && Array.isArray(saved.fileIds) &&
       saved.fileIds.every((id: unknown) => typeof id === "string")) {
@@ -347,12 +353,18 @@ function readComposerDraftState(sessionId: string): ComposerDraftState {
   return { sessionId, value }
 }
 
-function writeComposerDraft(sessionId: string, value: string, submission?: ComposerDraftState["submission"]) {
+function writeComposerDraft(
+  sessionId: string,
+  value: string,
+  submission?: ComposerDraftState["submission"],
+  command?: ComposerDraftState["command"],
+) {
   try {
     const key = composerDraftStorageKey(sessionId)
     if (value) window.localStorage.setItem(key, value)
     else window.localStorage.removeItem(key)
-    if (submission) window.localStorage.setItem(`${key}.submission`, JSON.stringify({ value, ...submission }))
+    const intent = command ? { action: "command", ...command } : submission
+    if (intent) window.localStorage.setItem(`${key}.submission`, JSON.stringify({ value, ...intent }))
     else window.localStorage.removeItem(`${key}.submission`)
   } catch {
     // Draft persistence is best-effort; private contexts can still use the composer.
@@ -408,6 +420,8 @@ export function SessionDetail({
   const [commandQuery, setCommandQuery] = React.useState<string | null>(null)
   const [runtimeCommands, setRuntimeCommands] = React.useState<RuntimeCommand[]>([])
   const [commandsLoading, setCommandsLoading] = React.useState(false)
+  const [commandsFailed, setCommandsFailed] = React.useState(false)
+  const [commandsRevision, reloadCommands] = React.useReducer((n: number) => n + 1, 0)
   const [blockingInteractionStackHeight, setBlockingInteractionStackHeight] = React.useState(0)
   const [composerHeight, setComposerHeight] = React.useState(144)
   const [timelineGroupOpenByKey, setTimelineGroupOpenByKey] = React.useState<Record<string, boolean>>({})
@@ -481,7 +495,9 @@ export function SessionDetail({
       effectiveCapabilities &&
       capabilityIsUsable(effectiveCapabilities, CAPABILITY.permissionCatalog, sessionRuntimeScope),
   )
-  const commandSessionId = session?.id ?? null
+  const commandSessionId = session?.id === sessionId &&
+    (!openCode || capabilityIsUsable(effectiveCapabilities, CAPABILITY.commands, sessionRuntimeScope))
+    ? session.id : null
 
   React.useEffect(() => {
     if (!session) return
@@ -661,6 +677,7 @@ export function SessionDetail({
   }, [sessionId])
 
   React.useEffect(() => {
+    setCommandsFailed(false)
     const commandMenuOpen = commandQuery !== null
     if (!commandMenuOpen || !commandSessionId) {
       setRuntimeCommands([])
@@ -668,14 +685,17 @@ export function SessionDetail({
       return
     }
     let cancelled = false
+    setRuntimeCommands([])
     setCommandsLoading(true)
     const timer = window.setTimeout(() => {
       void dashboardApi.getSessionCommands(token, commandSessionId).then((response) => {
         if (cancelled) return
+        if (!Array.isArray(response.commands)) throw new Error("Missing command catalog")
         setRuntimeCommands(response.commands)
       }).catch(() => {
         if (cancelled) return
         setRuntimeCommands([])
+        setCommandsFailed(true)
       }).finally(() => {
         if (cancelled) return
         setCommandsLoading(false)
@@ -685,7 +705,7 @@ export function SessionDetail({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [commandQuery !== null, commandSessionId, token])
+  }, [commandQuery !== null, commandSessionId, commandsRevision, token])
 
   React.useEffect(() => {
     const runtime = sessionRuntime
@@ -772,10 +792,6 @@ export function SessionDetail({
     setSending(messageInFlightRef.current.has(sessionId))
   }, [sessionId])
 
-  React.useEffect(() => {
-    writeComposerDraft(composerDraftState.sessionId, composerDraftState.value, composerDraftState.submission)
-  }, [composerDraftState])
-
   const setComposerDraft = React.useCallback((value: string) => {
     writeComposerDraft(sessionId, value)
     setComposerDraftState({ sessionId, value })
@@ -783,16 +799,11 @@ export function SessionDetail({
 
   React.useEffect(() => {
     if (!composerInsertion || composerInsertion.sessionId !== sessionId) return
-    setComposerDraftState((current) => {
-      const currentValue = current.sessionId === sessionId ? current.value : readComposerDraft(sessionId)
-      const separator = currentValue.trim().length > 0 && !/\s$/.test(currentValue) ? " " : ""
-      return {
-        sessionId,
-        value: `${currentValue}${separator}${composerInsertion.text}`,
-      }
-    })
+    const currentValue = composerDraftState.sessionId === sessionId ? composerDraftState.value : readComposerDraft(sessionId)
+    const separator = currentValue.trim().length > 0 && !/\s$/.test(currentValue) ? " " : ""
+    setComposerDraft(`${currentValue}${separator}${composerInsertion.text}`)
     consumeComposerInsertion(composerInsertion.id)
-  }, [composerInsertion, consumeComposerInsertion, sessionId])
+  }, [composerInsertion, composerDraftState, consumeComposerInsertion, sessionId, setComposerDraft])
 
   React.useEffect(() => {
     if (!state) {
@@ -1640,23 +1651,75 @@ export function SessionDetail({
     command: string,
     options: { args: string[]; raw: string },
   ) => {
-    if (!session) return
+    if (!session || session.id !== sessionId) return false
+    const { value } = composerDraftState
+    let clientCommandId: string | undefined
+    if (openCode) {
+      if (session.archived || composerDraftState.sessionId !== session.id || value.trim() !== options.raw ||
+        messageInFlightRef.current.has(session.id) || selectionWritesRef.current.has(session.id) ||
+        !capabilityIsUsable(effectiveCapabilities, CAPABILITY.commands, sessionRuntimeScope)) return false
+      const runtimeId = sessionRuntimeId(session)
+      const saved = readComposerDraftState(session.id)
+      const retry = composerDraftState.command ?? (saved.value === value ? saved.command : undefined)
+      clientCommandId = retry?.runtimeId === runtimeId ? retry.clientCommandId : createClientId("cmd")
+      const intent = { runtimeId, clientCommandId }
+      // Keep the ID through timeouts, remounts and switches. Editing starts a new intent.
+      writeComposerDraft(session.id, value, undefined, intent)
+      setComposerDraftState((current) => current.sessionId === session.id && current.value === value
+        ? { sessionId: session.id, value, command: intent } : current)
+      messageInFlightRef.current.add(session.id)
+      setSending(true)
+    }
     try {
       const response = await dashboardApi.sendSessionCommand(
         token,
         session.id,
         command,
-        options,
+        openCode ? { ...options, clientCommandId } : options,
       )
-      if (response.session) {
-        setState((current) => current ? { ...current, session: response.session! } : current)
+      if (openCode && clientCommandId) {
+        const result = response.result
+        const status = result && typeof result === "object" && !Array.isArray(result) && "deliveryStatus" in result
+          ? result.deliveryStatus : null
+        const accepted = response.command === command && response.ok === true && status === "accepted"
+        const rejected = response.command === command && response.ok === false &&
+          response.code === "opencode_command_rejected" && status === "rejected"
+        if (accepted || rejected) {
+          const next = accepted ? "" : value
+          const saved = readComposerDraftState(session.id)
+          if (saved.command?.clientCommandId === clientCommandId) writeComposerDraft(session.id, next)
+          setComposerDraftState((current) => current.sessionId === session.id &&
+            current.command?.clientCommandId === clientCommandId
+            ? { sessionId: session.id, value: next } : current)
+          // A different tab may have already replaced this draft.
+          if (accepted && saved.value && saved.command?.clientCommandId !== clientCommandId) return false
+        }
+        if (!accepted) {
+          if (activeSessionIdRef.current === session.id) toast.error(response.message || tSession("commandFailed"))
+          return false
+        }
+      }
+      if (activeSessionIdRef.current !== session.id) return false
+      if (response.session?.id === session.id) {
+        setState((current) => current?.session.id === session.id ? { ...current, session: response.session! } : current)
         onSessionUpdated?.(response.session)
       }
       if (response.message) {
         toast.message(response.message)
       }
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tSession("commandFailed"))
+      return false
+    } finally {
+      if (openCode) {
+        messageInFlightRef.current.delete(session.id)
+        if (activeSessionIdRef.current === session.id) {
+          setSending(false)
+          recoverOpenCodeRef.current?.(session.id)
+          live.retry()
+        }
+      }
     }
   }
 
@@ -2128,6 +2191,8 @@ export function SessionDetail({
             permissionCatalog={state?.catalogs.permission ?? null}
             runtimeCommands={runtimeCommands}
             commandsLoading={commandsLoading}
+            commandsFailed={commandsFailed}
+            onReloadCommands={reloadCommands}
             onCommandQueryChange={handleCommandQueryChange}
             onValueChange={setComposerDraft}
             onSelectionChange={handleSelectionChange}

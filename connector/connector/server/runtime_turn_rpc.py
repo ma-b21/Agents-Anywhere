@@ -141,6 +141,11 @@ async def dispatch_session_command_execute(
     result = await runtime.execute_command(
         session_id=parsed.session_id,
         command=parsed.command,
+        **(
+            {"client_command_id": parsed.client_command_id}
+            if parsed.client_command_id is not None
+            else {}
+        ),
         external_session_id=parsed.external_session_id,
         raw=parsed.raw,
         args=parsed.args,

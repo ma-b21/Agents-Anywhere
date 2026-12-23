@@ -1405,6 +1405,8 @@ async def _require_session_action_capability(
     *,
     user_id: str,
 ) -> None:
+    if session.runtime == "opencode" and capability_id == SESSION_COMMANDS and session.archived:
+        raise HTTPException(status_code=409, detail="Archived OpenCode sessions cannot execute commands")
     effective_session = await with_effective_session_connector_status(manager, session)
     runtime_capabilities = await read_session_capabilities_from_connector(manager, session)
     effective = derive_session_effective_capabilities(
@@ -1451,6 +1453,8 @@ async def list_session_runtime_commands(
             params,
             timeout=30,
         )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Command catalog request timed out") from exc
     except ConnectorOfflineError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConnectorRpcError as exc:
@@ -1501,6 +1505,10 @@ async def execute_session_command(
     }
     if session.externalSessionId:
         params["externalSessionId"] = session.externalSessionId
+    if session.runtime == "opencode":
+        if not payload.clientCommandId:
+            raise HTTPException(status_code=422, detail="OpenCode requires a stable clientCommandId")
+        params["clientCommandId"] = payload.clientCommandId
     if payload.raw:
         params["raw"] = payload.raw
     try:
@@ -1510,6 +1518,13 @@ async def execute_session_command(
             params,
             timeout=30,
         )
+    except TimeoutError as exc:
+        detail = (
+            "OpenCode command delivery is unknown. Check the native session and keep the same clientCommandId."
+            if session.runtime == "opencode"
+            else "Command request timed out. Check the session before retrying."
+        )
+        raise HTTPException(status_code=504, detail=detail) from exc
     except ConnectorOfflineError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConnectorRpcError as exc:
@@ -1525,6 +1540,12 @@ async def execute_session_command(
                 "message": "connector did not return a command result",
             },
         )
+    if session.runtime == "opencode" and (
+        result.get("command") != payload.command or type(result.get("ok")) is not bool
+        or (result["ok"] and (not isinstance(result.get("result"), dict)
+            or result["result"].get("deliveryStatus") != "accepted"))
+    ):
+        raise HTTPException(status_code=502, detail="Unverified OpenCode command result")
     return SessionCommandResponse(
         command=str(result.get("command") or payload.command),
         ok=bool(result.get("ok", True)),

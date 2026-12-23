@@ -122,11 +122,13 @@ import com.agentsanywhere.app.feature.sessions.NewSessionCreateDraft
 import com.agentsanywhere.app.feature.sessions.NewSessionAttachmentPart
 import com.agentsanywhere.app.feature.sessions.NewSessionDraft
 import com.agentsanywhere.app.api.OpenCodeCatalogLoader
+import com.agentsanywhere.app.api.OpenCodeCommandRejected
 import com.agentsanywhere.app.api.OpenCodeDelivery
 import com.agentsanywhere.app.api.OpenCodeScope
 import com.agentsanywhere.app.feature.sessiondetail.EffectiveCapabilities
 import com.agentsanywhere.app.feature.sessiondetail.OpenCodeInput
 import com.agentsanywhere.app.feature.sessiondetail.openCodeInput
+import com.agentsanywhere.app.feature.sessiondetail.openCodeCommand
 import com.agentsanywhere.app.feature.sessiondetail.openCodeActions
 import com.agentsanywhere.app.feature.sessiondetail.openCodeFilesAllowed
 import com.agentsanywhere.app.feature.sessiondetail.openCodeMediaType
@@ -1016,7 +1018,10 @@ fun SessionDetailScreen(
             val id = sessionId ?: return
             val raw = text.removePrefix("/").trim()
             val commandName = raw.substringBefore(' ').trim()
-            val command = state.commands.commands.firstOrNull { candidate ->
+            if (openCode && (!actionFacts.isUsable(SESSION_COMMANDS_CAPABILITY, runtimeId, runtimeType) ||
+                !takeoverEnabled || !connectorOnline)
+            ) return
+            val command = if (openCode) state.commands.openCodeCommand(text, id) else state.commands.commands.firstOrNull { candidate ->
                 candidate.id.equals(commandName, ignoreCase = true) ||
                     candidate.aliases.any { it.equals(commandName, ignoreCase = true) }
             }
@@ -1033,18 +1038,32 @@ fun SessionDetailScreen(
                 .trim()
                 .split(Regex("\\s+"))
                 .filter(String::isNotBlank)
+            val submittedRevision = draftRevision
+            val clientCommandId = if (openCode) {
+                val commandId = retryClientMessageId?.takeIf { it.startsWith("cmd_") } ?: "cmd_${UUID.randomUUID()}"
+                retryClientMessageId = commandId
+                saveComposerDraft(draft, attachments, commandId, null)
+                commandId
+            } else null
             state = state.copy(commandExecuting = true, actionError = null)
             scope.launch {
-                controller.executeCommand(id, command.id, args, text)
+                controller.executeCommand(id, command.id, args, text, clientCommandId)
                     .onSuccess {
-                        clearComposerDraft()
+                        if (submittedRevision == draftRevision) clearComposerDraft()
                         state = state.copy(commandExecuting = false)
                     }
                     .onFailure { error ->
+                        if (error is OpenCodeCommandRejected && submittedRevision == draftRevision &&
+                            clientCommandId != null && retryClientMessageId == clientCommandId
+                        ) {
+                            retryClientMessageId = null
+                            saveComposerDraft(draft, attachments, null, null)
+                        }
                         val message = error.message ?: context.getString(R.string.session_command_failed)
                         state = state.copy(commandExecuting = false, actionError = message)
                         showError(message)
                     }
+                    .also { if (openCode && sessionId == id) openCodeRefresh++ }
             }
             return
         }
@@ -1587,7 +1606,7 @@ fun SessionDetailScreen(
     val nativeInput = if (openCode) openCodeInput(draft, isPreparedSession, attachments.isNotEmpty()) else null
     val commandRequested = takeoverEnabled && (nativeInput == OpenCodeInput.Command ||
         (!openCode && draft.trimStart().startsWith('/') && attachments.isEmpty()))
-    val commandQuery = draft.trimStart().removePrefix("/").trim()
+    val commandQuery = draft.trimStart().removePrefix("/").trim().let { if (openCode) it.substringBefore(' ') else it }
     val inputEnabled = if (isPreparedSession) {
         !(openCode && preparedSessionCreating)
     } else {
@@ -1613,7 +1632,8 @@ fun SessionDetailScreen(
         (attachments.isEmpty() || canUseAttachments) &&
         (draft.isNotBlank() || attachments.isNotEmpty()) &&
         if (isPreparedSession) true
-        else if (commandMode) sessionCommandsAllowed(runtimeStatus) && canUseCommands && state.commands.isLoaded
+        else if (commandMode) sessionCommandsAllowed(runtimeStatus) && canUseCommands && state.commands.isLoaded &&
+            (!openCode || state.commands.openCodeCommand(draft, sessionId) != null)
         else messageAction != null
     val modelOptions = if (isPreparedSession) preparedModelOptions else remember(state.catalogs.model) {
         state.catalogs.model?.selectionOptions().orEmpty()
@@ -1720,7 +1740,7 @@ fun SessionDetailScreen(
     }
 
     LaunchedEffect(sessionId, commandMode, canUseCommands) {
-        if (sessionId != null && commandMode && canUseCommands) loadCommands(force = false)
+        if (sessionId != null && commandMode && canUseCommands) loadCommands(force = openCode)
     }
     LaunchedEffect(state.interrupting, canUseInterrupt) {
         if (state.interrupting && !canUseInterrupt) state = state.copy(interrupting = false)
@@ -1913,7 +1933,11 @@ fun SessionDetailScreen(
                                         onRetry = { loadCommands(force = true) },
                                         onSelect = { command ->
                                             if (command.enabled) {
-                                                setComposerDraft("/${command.id}${if (command.acceptsArgs) " " else ""}")
+                                                val suffix = if (openCode && draft.trimStart().contains(' ')) {
+                                                    " " + draft.trimStart().substringAfter(' ')
+                                                } else if (command.acceptsArgs) " " else ""
+                                                val next = "/${command.id}$suffix"
+                                                if (!openCode || next.trim() != draft.trim()) setComposerDraft(next)
                                             } else {
                                                 showError(
                                                     command.disabledReason

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -52,6 +53,12 @@ def _input(content, client_id, attachments):
     ):
         raise RuntimeInvalidRequestError(
             "OpenCode requires text or attachments and a stable clientMessageId"
+        )
+    if content.lstrip().startswith("/") and not re.match(
+        r"^/[^\s/]*/", content.lstrip()
+    ):
+        raise RuntimeInvalidRequestError(
+            "Use the OpenCode command endpoint for slash commands"
         )
     try:
         content.encode("utf-8")

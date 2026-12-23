@@ -1,5 +1,6 @@
 {
   "opencode": {
+    "commandExact": "Choose an enabled command and check its name and arguments before sending.",
     "commandUnavailable": "Use a single-line command without attachments in an existing OpenCode session.",
     "retryCreate": "Delivery is uncertain. Check OpenCode. Retrying this unchanged draft uses the same message ID.",
     "choose": "Agent and model",
@@ -1057,6 +1058,7 @@
       "replyPlaceholder": "Reply, or interrupt with new instructions...",
       "dropFiles": "Drop files to attach",
       "commandNoMatches": "No matching commands",
+      "commandReload": "Couldn’t load commands. Retry",
       "commandLoading": "Loading commands...",
       "commandFailed": "Failed to run command.",
       "approvalPending": "{count} approval request pending",

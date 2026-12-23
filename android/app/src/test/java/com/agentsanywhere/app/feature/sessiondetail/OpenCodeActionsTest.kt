@@ -26,6 +26,22 @@ class OpenCodeActionsTest {
         notices = RuntimeNotices(isLoaded = true),
     )
 
+    @Test fun nativeCommandsRequireCurrentExactEnabledNameAndValidArguments() {
+        val pending = RuntimeCommands().begin(id)
+        val compact = RuntimeCommand("compact", "Compact", null, emptyList(), null, "session", true, null, false, null, emptyMap())
+        val project = compact.copy(id = "aa-summary", acceptsArgs = true)
+        val ready = pending.apply(requireNotNull(pending.requestKey), listOf(compact, project, compact.copy(id = "goal", enabled = false)))
+        assertEquals(compact, ready.openCodeCommand("/compact", id))
+        assertEquals(project, ready.openCodeCommand("/aa-summary 文件 1", id))
+        assertNull(ready.openCodeCommand("/compact", "other"))
+        assertNull(ready.begin(id).openCodeCommand("/compact", id))
+        assertNull(ready.copy(stale = true).openCodeCommand("/compact", id))
+        for (bad in listOf("/co", "/goal", "/Compact", "/compact title", "/aa-summary a\nb", "/aa-summary " + "x ".repeat(33))) {
+            assertNull(ready.openCodeCommand(bad, id))
+        }
+        assertEquals(OpenCodeInput.UnsupportedCommand, openCodeInput("/aa-summary a\nb", false, false))
+    }
+
     @Test fun noUnconfirmedFirstCommandOrAttachmentFallsBackToPrompt() {
         assertEquals(OpenCodeInput.UnsupportedCommand, openCodeInput(" /unknown", true, false))
         assertEquals(OpenCodeInput.UnsupportedCommand, openCodeInput("/compact", false, true))

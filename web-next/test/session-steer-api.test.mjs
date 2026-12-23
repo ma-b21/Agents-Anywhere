@@ -88,6 +88,15 @@ test("HTTP-success runtime rejections are failures, not accepted instructions", 
   }
 })
 
+test("command retries use a distinct request ID without changing the legacy API", async () => {
+  const {api,calls}=recorder()
+  const options={raw:"/aa-summary text",args:["text"],clientCommandId:"cmd_stable"}
+  await api.sendSessionCommand("token","session","aa-summary",options)
+  await api.sendSessionCommand("token","old","compact",{raw:"/compact"})
+  assert.deepEqual(calls[0].body,{command:"aa-summary",...options})
+  assert.deepEqual(calls[1].body,{command:"compact",raw:"/compact"})
+})
+
 test("OpenCode identities stay scoped and steering cannot overwrite model choices", async () => {
   const calls = []
   const api = new DashboardApi({

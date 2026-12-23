@@ -497,10 +497,17 @@ class CommandExecuteParams:
     command: str
     raw: str | None
     args: tuple[str, ...]
+    client_command_id: str | None = None
 
     @classmethod
     def parse(cls, params: dict[str, Any]) -> CommandExecuteParams:
+        command_id = params.get("clientCommandId")
+        if command_id is not None and (
+            not isinstance(command_id, str) or not 1 <= len(command_id) <= 128
+        ):
+            raise ValueError("Invalid clientCommandId")
         return cls(
+            client_command_id=command_id,
             session_id=required_session_id(params),
             external_session_id=optional_string(params.get("externalSessionId")),
             command=required_command(params),

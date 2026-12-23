@@ -5,6 +5,8 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Base64
 
+internal class OpenCodeCommandRejected(message: String) : IllegalStateException(message)
+
 class SessionsApi(
     private val client: ApiClient = ApiClient(),
 ) {
@@ -462,8 +464,10 @@ class SessionsApi(
         command: String,
         args: List<String> = emptyList(),
         raw: String? = null,
+        clientCommandId: String? = null,
     ): RemoteSessionCommandResponse {
         val body = JSONObject().put("command", command)
+        if (clientCommandId != null) body.put("clientCommandId", clientCommandId)
         if (args.isNotEmpty()) body.put("args", JSONArray(args))
         raw?.takeIf(String::isNotBlank)?.let { body.put("raw", it) }
         return client.postJson(
@@ -471,7 +475,17 @@ class SessionsApi(
             path = "/sessions/${sessionId.urlEncode()}/runtime/commands",
             body = body,
             authorizationToken = authorizationToken,
-        ).toRemoteSessionCommandResponse()
+        ).let { response ->
+            if (clientCommandId != null && (response.opt("command") != command ||
+                response.opt("ok") !is Boolean || (response.opt("ok") == true &&
+                    response.optJSONObject("result")?.opt("deliveryStatus") != "accepted"))
+            ) throw IllegalStateException("Unverified OpenCode command result")
+            if (clientCommandId != null && response.opt("ok") == false &&
+                response.opt("code") == "opencode_command_rejected" &&
+                response.optJSONObject("result")?.opt("deliveryStatus") == "rejected"
+            ) throw OpenCodeCommandRejected(response.optNullableString("message") ?: "OpenCode rejected this command.")
+            response.toRemoteSessionCommandResponse()
+        }
     }
 
     fun sendSessionMessage(

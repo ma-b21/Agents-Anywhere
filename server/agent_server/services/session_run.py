@@ -1360,6 +1360,8 @@ def _opencode_inline_manifest(files: list[InlineAttachmentRef]) -> list[dict[str
 
 
 def _require_opencode_content(value: str, *, has_files: bool = False) -> None:
+    if value.lstrip().startswith("/") and not re.match(r"^/[^\s/]*/", value.lstrip()):
+        raise SessionRunInvalidConfigError("Use the OpenCode command endpoint for slash commands")
     if (not value.strip() and not has_files) or len(value) > 262144:
         raise SessionRunInvalidConfigError("OpenCode requires text up to 262144 characters or attachments")
     try:

@@ -11,6 +11,7 @@ from connector.runtime_protocol import (
     CAPABILITY_CATALOG_AGENT,
     CAPABILITY_CATALOG_MODEL,
     CAPABILITY_RUNTIME_ATTACHMENT,
+    CAPABILITY_SESSION_COMMANDS,
     CAPABILITY_SESSION_INTERACTION_APPROVAL,
     CAPABILITY_SESSION_INTERRUPT,
     CAPABILITY_SESSION_SEND_MESSAGE,
@@ -27,6 +28,7 @@ from connector.runtime_protocol import (
 from connector.runtime_protocol.errors import RuntimeInvalidRequestError
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
+from connector.runtimes.opencode import commands
 from connector.runtimes.opencode.attachments import capability_metadata
 from connector.runtimes.opencode.catalog import ProjectCatalogs
 from connector.runtimes.opencode.client import OpenCodeClient
@@ -50,6 +52,27 @@ from connector.runtimes.opencode.interactions import respond
 from connector.runtimes.opencode.provider_config import logical_source
 from connector.runtimes.opencode.read_sync import ReadOnlySync
 from connector.runtimes.opencode.service import OpenCodeServiceLauncher
+
+_CAPABILITY_REVISION = 4
+
+
+def _session_action_available(capability: str, state: SessionState) -> bool:
+    idle = state.status in ("idle", "error")
+    active = state.metadata.get("processActive") is True
+    if capability == CAPABILITY_RUNTIME_ATTACHMENT:
+        return idle or (state.status == "running" and active)
+    if capability == CAPABILITY_SESSION_INTERACTION_APPROVAL:
+        return state.status == "waiting_approval"
+    if capability == CAPABILITY_SESSION_INTERRUPT:
+        return active and state.status in ("running", "waiting_approval")
+    if capability == CAPABILITY_SESSION_STEER:
+        return active and state.status == "running"
+    return idle and capability in (
+        CAPABILITY_SESSION_SEND_MESSAGE,
+        CAPABILITY_SESSION_COMMANDS,
+        CAPABILITY_CATALOG_MODEL,
+        CAPABILITY_CATALOG_AGENT,
+    )
 
 
 class OpenCodeRuntime(AgentRuntime):
@@ -120,7 +143,7 @@ class OpenCodeRuntime(AgentRuntime):
         )
         return RuntimeCapabilitySet(
             runtime="opencode",
-            revision=3,
+            revision=_CAPABILITY_REVISION,
             capabilities=tuple(
                 RuntimeCapability(
                     capability_id=capability,
@@ -140,6 +163,7 @@ class OpenCodeRuntime(AgentRuntime):
                     *(
                         (
                             CAPABILITY_RUNTIME_ATTACHMENT,
+                            CAPABILITY_SESSION_COMMANDS,
                             CAPABILITY_CATALOG_MODEL,
                             CAPABILITY_CATALOG_AGENT,
                             CAPABILITY_SESSION_INTERACTION_APPROVAL,
@@ -379,7 +403,7 @@ class OpenCodeRuntime(AgentRuntime):
                 )
         return RuntimeCapabilitySet(
             runtime="opencode",
-            revision=3,
+            revision=_CAPABILITY_REVISION,
             session_id=session_id,
             capabilities=tuple(
                 RuntimeCapability(
@@ -393,33 +417,7 @@ class OpenCodeRuntime(AgentRuntime):
                         cap.available
                         and available
                         and state is not None
-                        and (
-                            state.status in ("idle", "error")
-                            or (
-                                state.status == "running"
-                                and state.metadata.get("processActive") is True
-                            )
-                            if cap.capability_id == CAPABILITY_RUNTIME_ATTACHMENT
-                            else state.status == "waiting_approval"
-                            if cap.capability_id
-                            == CAPABILITY_SESSION_INTERACTION_APPROVAL
-                            else state.status in ("idle", "error")
-                            if cap.capability_id
-                            in (
-                                CAPABILITY_SESSION_SEND_MESSAGE,
-                                CAPABILITY_CATALOG_MODEL,
-                                CAPABILITY_CATALOG_AGENT,
-                            )
-                            else (
-                                state.status == "running"
-                                or (
-                                    state.status == "waiting_approval"
-                                    and cap.capability_id
-                                    == CAPABILITY_SESSION_INTERRUPT
-                                )
-                            )
-                            and state.metadata.get("processActive") is True
-                        )
+                        and _session_action_available(cap.capability_id, state)
                     ),
                     allowed=available,
                     unavailable_reason=None if available else "takeover_required",
@@ -427,6 +425,33 @@ class OpenCodeRuntime(AgentRuntime):
                 for cap in runtime.capabilities
             ),
             metadata={"readOnly": not (available and self._writes_enabled)},
+        )
+
+    async def list_commands(
+        self, session_id, external_session_id=None, query=None, limit=50
+    ):
+        return await commands.list_commands(
+            self._write_control(), session_id, external_session_id, query, limit
+        )
+
+    async def execute_command(
+        self,
+        session_id,
+        command,
+        external_session_id=None,
+        raw=None,
+        args=(),
+        *,
+        client_command_id=None,
+    ):
+        return await commands.execute_command(
+            self._write_control(),
+            session_id,
+            external_session_id,
+            command,
+            raw,
+            args,
+            client_command_id,
         )
 
     async def respond_interaction(

@@ -1167,6 +1167,7 @@ class SessionCommandRequest(BaseModel):
     command: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     args: list[str] = Field(default_factory=list, max_length=32)
     raw: str | None = Field(default=None, max_length=4096)
+    clientCommandId: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
 
 
 class RuntimeCommandView(BaseModel):

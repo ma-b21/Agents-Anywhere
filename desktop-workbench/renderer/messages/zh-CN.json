@@ -1,5 +1,6 @@
 {
   "opencode": {
+    "commandExact": "请选择可用命令，确认名称和参数后再发送。",
     "commandUnavailable": "请在已有 OpenCode 会话中执行单行命令，命令不能带附件。",
     "retryCreate": "投递结果未知，请核对原生会话。在本页重试未修改的草稿会沿用原消息 ID。",
     "choose": "Agent 与模型",
@@ -1057,6 +1058,7 @@
       "replyPlaceholder": "回复，或用新指令中断...",
       "dropFiles": "松开以添加附件",
       "commandNoMatches": "没有匹配的指令",
+      "commandReload": "指令加载失败，点击重试",
       "commandLoading": "正在读取指令…",
       "commandFailed": "无法执行指令。",
       "approvalPending": "{count} 个确认请求待处理",

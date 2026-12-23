@@ -24,6 +24,8 @@ const component = ast.statements.find(node => ts.isFunctionDeclaration(node) && 
 assert.ok(component?.body)
 const handler = component.body.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []).find(node => node.name.getText(ast) === "handleSend")
 assert.ok(handler?.initializer && ts.isArrowFunction(handler.initializer))
+const commandHandler = component.body.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []).find(node => node.name.getText(ast) === "handleSessionCommand")
+assert.ok(commandHandler?.initializer && ts.isArrowFunction(commandHandler.initializer))
 const helperNames = [
   "nextOptimisticRuntimeState", "selectionPatchFromComposerSelections", "runtimeStateWithSelections", "runtimeStateWithSelectionResult",
   "composerDraftStorageKey", "readComposerDraft", "readComposerDraftState", "writeComposerDraft",
@@ -45,7 +47,11 @@ const captured = [
   "setState", "setComposerDraftState", "setSending", "setSourceErrorCode", "addOptimisticMessage", "markOptimisticMessageFailed",
   "createClientId", "dashboardApi", "toast", "tSession", "tNew", "onSessionUpdated",
 ]
-const fixture = ts.transpileModule(`${prefix.getText(ast)}\n${helpers}\nfunction createHandleSend({ ${captured.join(", ")} }) { return ${handler.initializer.getText(ast)}; }`, { compilerOptions }).outputText
+const fixture = ts.transpileModule(`${prefix.getText(ast)}\n${helpers}\nfunction createHandleSend({ ${captured.join(", ")} }) { return ${handler.initializer.getText(ast)}; }
+function createCommand({ ${captured.join(", ")} }) {
+  const openCode = true, selectionWritesRef = { current: new Set() }, live = { retry() {} }, recoverOpenCodeRef = {}
+  return ${commandHandler.initializer.getText(ast)}
+}`, { compilerOptions }).outputText
 const plain = value => JSON.parse(JSON.stringify(value))
 const file = { id: "local-1", name: "note.txt", type: "file", size: 3, mediaType: "text/plain", uploaded: { fileId: "file-1", name: "note.txt" } }
 
@@ -76,7 +82,7 @@ function harness({ status = "running", api = {}, value = "follow up", notices = 
   const calls = { api: [], sending: [], optimistic: [], failed: [], errors: [], sourceErrors: [], updatedSessions: [], states: [] }
   const messageInFlightRef = { current: new Set() }
   const activeSessionIdRef = { current: "s1" }
-  const dashboardApi = Object.fromEntries(["steerSessionMessage", "sendSessionMessage", "updateSessionSelections"].map(method => [method, async (...args) => {
+  const dashboardApi = Object.fromEntries(["steerSessionMessage", "sendSessionMessage", "updateSessionSelections", "sendSessionCommand"].map(method => [method, async (...args) => {
     calls.api.push({ method, args: plain(args) })
     return api[method] ? api[method](...args) : { state: null }
   }]))
@@ -104,6 +110,12 @@ function harness({ status = "running", api = {}, value = "follow up", notices = 
     get draft() { return draft },
     send: (...args) => context.createHandleSend(env())(...args),
     renderHandler: () => context.createHandleSend(env()),
+    command: (runtimeId = "runtime-A") => context.createCommand({
+      ...env(),
+      session: { ...currentState.session, runtime: "opencode", runtimeId },
+      sessionRuntimeScope: { runtimeId, runtimeType: "opencode" },
+      effectiveCapabilities: { capabilities: [{ capabilityId: "session.commands", supported: true, available: true, allowed: true }] },
+    })("compact", { args: [], raw: "/compact" }),
     setStatus: status => { currentState = { ...currentState, state: { ...currentState.state, status } } },
     editDraft: value => {
       draft = { sessionId: currentState.session.id, value }
@@ -124,6 +136,86 @@ function deferred() {
   const promise = new Promise((ok, fail) => { resolve = ok; reject = fail })
   return { promise, resolve, reject }
 }
+
+const compactReceipt = { command: "compact", ok: true, result: { deliveryStatus: "accepted" } }
+
+test("OpenCode commands survive timeout, reload and incomplete replies with the same ID", async () => {
+  const replies = [
+    new Error("timeout"),
+    { command: "compact", ok: true },
+    { command: "other", ok: true, result: { deliveryStatus: "accepted" } },
+    { command: "compact", ok: false, code: "opencode_command_rejected", result: { deliveryStatus: "unknown" } },
+    compactReceipt,
+  ]
+  const h = harness({ value: "  /compact ", api: { sendSessionCommand: async () => {
+    const next = replies.shift()
+    if (next instanceof Error) throw next
+    return next
+  } } })
+  for (let i = 0; i < 4; i++) {
+    assert.equal(await h.command(), false)
+    h.switchSession()
+    h.switchSession("s1")
+    assert.equal(h.draft.value, "  /compact ")
+    assert.equal(h.draft.command.clientCommandId, "msg-1")
+    assert.equal(h.draft.command.runtimeId, "runtime-A")
+  }
+  assert.equal(await h.command(), true)
+  assert.equal(h.draft.value, "")
+  assert.equal(h.context.readComposerDraft("s1"), "")
+  assert.deepEqual(h.calls.api.map(call => call.args[3].clientCommandId), Array(5).fill("msg-1"))
+})
+
+test("OpenCode command receipts only clear the submitted draft, including after a session switch", async () => {
+  for (const mode of ["switch", "edit", "other-tab"]) {
+    const pending = deferred()
+    const h = harness({ value: "/compact", api: { sendSessionCommand: () => pending.promise } })
+    const first = h.command()
+    assert.equal(await h.command(), false)
+    assert.equal(h.calls.api.length, 1)
+    if (mode === "switch") h.switchSession()
+    if (mode === "edit") h.editDraft("new request")
+    if (mode === "other-tab") h.context.writeComposerDraft("s1", "different tab")
+    pending.resolve(compactReceipt)
+    await first
+    if (mode === "switch") {
+      assert.equal(h.draft.value, "other draft")
+      h.switchSession("s1")
+      assert.equal(h.draft.value, "")
+    } else if (mode === "edit") {
+      assert.equal(h.draft.value, "new request")
+    } else {
+      assert.equal(h.context.readComposerDraft("s1"), "different tab")
+    }
+  }
+})
+
+test("OpenCode only releases a command ID after confirmed rejection or an explicit edit", async () => {
+  const h = harness({ value: "/compact", api: { sendSessionCommand: async () => ({
+    command: "compact", ok: false, code: "opencode_command_rejected", result: { deliveryStatus: "rejected" },
+  }) } })
+  assert.equal(await h.command(), false)
+  assert.equal(h.draft.value, "/compact")
+  assert.equal(h.draft.command, undefined)
+  assert.equal(await h.command(), false)
+  assert.deepEqual(h.calls.api.map(call => call.args[3].clientCommandId), ["msg-1", "msg-2"])
+  const x = harness({ value: "/compact", api: { sendSessionCommand: async () => { throw new Error("timeout") } } })
+  await x.command()
+  x.editDraft("")
+  x.editDraft("/compact")
+  await x.command()
+  await x.command("runtime-B")
+  assert.deepEqual(x.calls.api.map(call => call.args[3].clientCommandId), ["msg-1", "msg-2", "msg-3"])
+})
+
+test("OpenCode command retry metadata fails closed on invalid IDs and mismatched drafts", () => {
+  const h = harness({ value: "/compact" })
+  h.context.writeComposerDraft("s1", "/compact", undefined, { runtimeId: "A", clientCommandId: "../wrong" })
+  assert.equal(h.context.readComposerDraftState("s1").command, undefined)
+  h.context.writeComposerDraft("s1", "/compact", undefined, { runtimeId: "A", clientCommandId: "cmd-safe" })
+  h.storage.setItem(h.context.composerDraftStorageKey("s1"), "/summary")
+  assert.equal(h.context.readComposerDraftState("s1").command, undefined)
+})
 
 test("error-state ordinary send reaches API despite historical non-actionable failure", async () => {
   const h = harness({ status: "error", notices: [legacyFailure()] })

@@ -23,8 +23,21 @@ internal enum class OpenCodeInput { Message, Command, UnsupportedCommand }
 
 internal fun openCodeInput(text: String, prepared: Boolean, hasAttachments: Boolean): OpenCodeInput = when {
     !text.trimStart().startsWith('/') || isOpenCodePath(text) -> OpenCodeInput.Message
-    prepared || hasAttachments -> OpenCodeInput.UnsupportedCommand
+    prepared || hasAttachments || text.trim().any { it.isISOControl() || it == '\u2028' || it == '\u2029' } -> OpenCodeInput.UnsupportedCommand
     else -> OpenCodeInput.Command
+}
+
+internal fun RuntimeCommands.openCodeCommand(text: String, sessionId: String?): RuntimeCommand? {
+    if (sessionId == null || requestKey?.sessionId != sessionId || !isLoaded || isLoading ||
+        stale || errorMessage != null || openCodeInput(text, false, false) != OpenCodeInput.Command
+    ) return null
+    val raw = text.trim()
+    if (raw.length > 4096) return null
+    val name = raw.removePrefix("/").substringBefore(' ')
+    val command = commands.singleOrNull { it.id == name && it.enabled } ?: return null
+    val args = raw.substringAfter(' ', "").trim()
+    if (args.isNotEmpty() && (!command.acceptsArgs || args.split(Regex("\\s+")).size > 32)) return null
+    return command
 }
 
 // A live GET can fail in one domain while keeping the old successful rows in memory.

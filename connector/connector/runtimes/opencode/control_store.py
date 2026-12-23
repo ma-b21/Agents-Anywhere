@@ -286,6 +286,7 @@ class ControlStore:
                     "selection",
                     "options",
                     "interaction",
+                    "command",
                 )
                 or op["status"] not in ("prepared", "accepted", "observed", "rejected")
                 or (op["clientId"] is not None and not _text(op["clientId"]))
