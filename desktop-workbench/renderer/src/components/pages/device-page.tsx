@@ -60,6 +60,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useDesktopConnector } from "@/features/desktop/desktop-connector-context"
 import { RuntimeAddDialog } from "@/components/runtime-add-dialog"
+import { sourceChallenge } from "@/components/session/opencode-selections"
 import { RuntimeConfigDialog } from "@/components/runtime-config-dialog"
 import { RuntimeInstanceNameDialog } from "@/components/runtime-instance-name-dialog"
 import {
@@ -280,6 +281,33 @@ function runtimeErrorMessage(runtime: DeviceRuntimeView) {
   return runtimeErrorReason(runtime) ?? ""
 }
 
+function OpenCodeSourceConfirmation({ runtime, disabled, confirm }: {
+  runtime: DeviceRuntimeView
+  disabled: boolean
+  confirm: (runtime: DeviceRuntimeView, config: Record<string, unknown>) => Promise<void>
+}) {
+  const t = useTranslations("opencode")
+  const challenge = sourceChallenge(runtime)
+  if (!challenge || !runtime.configured || !runtime.config) return null
+  return (
+    <div className="mt-2 space-y-2 text-xs">
+      <p className="whitespace-normal text-muted-foreground">
+        {t(challenge.choices.includes("continue") ? "verifyExisting" : "verifyNew")}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {challenge.choices.map((choice) => (
+          <Button type="button" variant="outline" key={choice} size="sm" disabled={disabled}
+            onClick={() => void confirm(runtime, {
+              ...runtime.config, sourceDecision: choice, sourceConfirmation: challenge.confirmation,
+            }).catch(() => {})}>
+            {t(choice)}
+          </Button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function runtimeListKey(runtimes: DeviceRuntimeView[]) {
   return runtimes
     .map((runtime) => [
@@ -295,6 +323,7 @@ function runtimeListKey(runtimes: DeviceRuntimeView[]) {
 }
 
 export function DevicePage() {
+  const oc = useTranslations("opencode")
   const t = useTranslations("dashboard.device")
   const tCommon = useTranslations("common")
   const runtimeStatusLabel = (runtime: DeviceRuntimeView) => {
@@ -644,6 +673,10 @@ export function DevicePage() {
         config,
       )
       replaceRuntime(saved)
+      if (sourceChallenge(saved)) {
+        toast.info(oc("confirmFirst"))
+        return
+      }
       const started = await dashboardApi.setConnectorRuntimeActive(
         authSession.accessToken,
         connector.id,
@@ -651,8 +684,19 @@ export function DevicePage() {
         true,
       )
       replaceRuntime(started)
-      toast.success(t("runtimeConfiguredAndStarted", { name: runtimeInstanceName(runtime) }))
+      if (sourceChallenge(started)) toast.info(oc("confirmFirst"))
+      else if (started.status === "error") toast.error(runtimeErrorMessage(started) || t("configureAndStartRuntimeFailed"))
+      else toast.success(t("runtimeConfiguredAndStarted", { name: runtimeInstanceName(runtime) }))
     } catch (error) {
+      if (runtime.runtimeType === "opencode") {
+        const current = await dashboardApi.getConnectorRuntimes(authSession.accessToken, connector.id).catch(() => null)
+        const persisted = current?.runtimes.find((item) => item.runtimeId === runtime.runtimeId)
+        if (persisted) replaceRuntime(persisted)
+        if (persisted && sourceChallenge(persisted)) {
+          toast.info(oc("confirmFirst"))
+          return
+        }
+      }
       const message = error instanceof Error ? error.message : t("configureAndStartRuntimeFailed")
       toast.error(message)
       throw error
@@ -930,7 +974,7 @@ export function DevicePage() {
                                     </Badge>
                                   </TooltipTrigger>
                                   <TooltipContent side="top" className="max-w-sm">
-                                    {runtimeErrorMessage(runtime)}
+                                    {sourceChallenge(runtime) ? oc("confirmFirst") : runtimeErrorMessage(runtime)}
                                   </TooltipContent>
                                 </Tooltip>
                               ) : null}
@@ -939,6 +983,9 @@ export function DevicePage() {
                               {runtimeTypeName(runtime)}
                               {!runtime.present ? ` · ${t("runtimeNotReported")}` : ""}
                             </p>
+                            <OpenCodeSourceConfirmation runtime={runtime}
+                              disabled={connector.status !== "online" || Boolean(savingRuntimeId || runtimeActionId)}
+                              confirm={configureAndStartRuntime} />
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <Button

@@ -251,6 +251,11 @@ def runtime_state_semantically_equal(
 
     if left is None or right is None:
         return left is right
+    if left.runtime == "opencode" and any(
+        left.metadata.get(key) != right.metadata.get(key)
+        for key in ("processActive", "inboxCount", "blockingPending")
+    ):
+        return False
     return (
         left.status == right.status
         and left.selections == right.selections

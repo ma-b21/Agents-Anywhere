@@ -69,6 +69,24 @@ def state_result(status="idle", **metadata):
     }
 
 
+@pytest.mark.parametrize("field,value", [
+    ("processActive", True), ("inboxCount", 0), ("blockingPending", True),
+])
+def test_runtime_refresh_observes_opencode_activity_even_when_running(field, value):
+    state = sessions.SessionRuntimeState(
+        **state_result("running", processActive=False, inboxCount=1, blockingPending=False)["state"],
+        updatedSeq=1, createdAt="2026-12-24T00:00:00Z", updatedAt="2026-12-24T00:00:00Z",
+    )
+    changed = state.model_copy(update={"metadata": {**state.metadata, field: value}})
+    assert not sessions.runtime_state_semantically_equal(state, changed)
+    observed = state.model_copy(update={"metadata": {**state.metadata, "tick": 2}})
+    assert sessions.runtime_state_semantically_equal(state, observed)
+    assert sessions.runtime_state_semantically_equal(
+        state.model_copy(update={"runtime": "codex"}),
+        changed.model_copy(update={"runtime": "codex"}),
+    )
+
+
 def make_service(
     *, result=None, native_state=None, runtime="opencode", honor_allocated_id=False
 ):

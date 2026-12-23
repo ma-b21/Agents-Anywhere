@@ -446,7 +446,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P6：Windows
 
-- [ ] 实现与Android同语义的runtime配置、Agent选择、typedForm、按钮状态和通知。
+- [x] 实现与Android同语义的runtime配置、Agent选择、typedForm、按钮状态和通知。
 - [ ] renderer/主进程测试、类型/构建、Codex回归；大工具结果/长历史时打字无明显阻塞。
 - [ ] 安装包构建与新安装/覆盖升级smoke，不吞并现有Markdown文件路径改动。
 - 完成条件：桌面完整闭环、后台状态实时、无幽灵pending；给出实际产物与校验值。
@@ -1371,7 +1371,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 1. [x] P3 修正。按实例读取实时写能力，缓存未命中时有界等待并校准，创建按用户、Connector、实例、clientMessageId 恢复同一平台记录，原生投递未知不重发。控制日志改为有索引的 SQLite 增量事务，保护旧 JSON 迁移、接管撤销和去重。用真实协议序列化、超时、故障注入及越过旧容量的回归验证。
 2. [x] P0b/P3 原生闭环。用独立 XDG/DB/工作目录、桌面内置 CLI、本机模型替身，验证首次发现/再附着、首条 plan、queue/steer/停止、失败后继续、重复与恢复。先验证协议，再依据实际结果修正实现。
 3. [x] P4 核心。项目作用域模型、variant、Agent 目录及选择随消息透传，权限、问答和 typedForm，保持旧端写门禁。
-4. [ ] P6 Windows 优先。首次来源确认、创建、接管/撤销、发送/Steer/停止、目录与交互，验证 Windows 操作闭环及可用构建。
+4. [x] P6 Windows 核心。首次来源确认、创建、接管/撤销、发送/Steer/停止、目录与交互，验证 Windows 操作闭环及可用构建。
 5. [ ] P5 Android、P7 Web 逐端按同一语义完成。再收口 P4c/d 附件、命令与跨端适配，最后 P8 联合验收、兼容性、性能、升级与回滚。
 
 每个阶段先测试，再由独立子代理只读审阅，解决问题后记录证据并本地提交。继续保留付费模型、用户主力配置、真机与部署的授权边界。
@@ -1403,3 +1403,10 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - Server 检查当前卡片、类型与回执，Connector 每次重新读取原生待处理请求，仅允许当前卡的操作。隐藏必填默认值只在 Connector 补入，选填隐藏值省略。卡片显示范围变更后旧卡失效。通过原生请求 ID 和类型去重，超时后换卡、重连也不会重复提交。
 - 真实 2.2.6 验证单选、多选、重复作答、拒绝读取临时文件、拒绝后继续、隐藏字段、0 和 false。拒绝工具会导致原生 busy 比 idle 新，只有本地确认拒绝、执行时间和最后助手消息吻合、原生已中止且无 active/inbox/待审批时才恢复可发。保留原生时间戳。
 - Connector OpenCode 组 2869 通过、1 项 Windows 符号链接权限跳过，Server 367 通过。独立审阅发现资源换行歧义、换卡绕过去重和跨会话拒绝证据问题，修正后真实 CLI 加交互专项 16 通过。两位审阅者分别复核通过，另有 Server 与实际 RuntimeRpcHandler 离线交叉验证。下一步按 13.67 做 Windows，附件和命令在 P4c/d 收口。
+
+### 13.72 P6 Windows 核心适配与构建（2026-12-24）
+
+- 设备页可核对来源并选择沿用或新导入。新建按 Connector、运行时和工作目录隔离原生 Agent、模型与 variant。已有会话按 session 加载，选择经过原生 PATCH 确认后再允许发送。读写权限随接管、前台和运行状态刷新，仅受信任的认证请求声明客户端支持。Connector 默认关闭写入，须在启动相应 Connector 前设置 `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1`。
+- 提供权限单次允许、拒绝、typedForm 输入、条件清理与原生降级。审阅发现并修正成功结果无 ok 字段误报、同状态原生进程及队列更新被忽略、旧能力误当作可用、自定义答案前缀截断。Server 与 Windows 只为 OpenCode 增加 processActive、inboxCount、blockingPending 比较。同时处理斜杠开头的多段文件路径。两位独立审阅者复测通过。
+- Windows renderer 587/587、主进程与打包 167/167、Server OpenCode 370/370，通过 tsc、协议生成检查、隔离 Next 静态构建与 NSIS x64 构建。已检查安装资源中的 Connector、uv、OpenCode 2.2.6、许可文件、ASAR 入口和特性头。原工作区 Markdown 路径改动未纳入提交或安装包。
+- 阶段产物 `desktop-workbench/release/Agents Anywhere OpenCode P6 x64 2.0.0.exe`，398438125 字节，SHA-256 `b8de9b7dfeb18efe8094780af8734d07cc57b71d4bd96e20648356d3bc9334d7`。无签名，未在用户环境安装、覆盖升级或接入现有账号。长历史输入、真机多端及附件/命令后的最终包留待后续验收。

@@ -43,6 +43,7 @@ import {
   selectionIdForModelCatalog,
   selectionIdForPermissionCatalog,
 } from "@/components/session/catalog-selection"
+import { OpenCodePicker } from "@/components/session/opencode-picker"
 import { SelectionSettingsDrawer } from "@/components/session/selection-settings-drawer"
 import { CAPABILITY, capabilityIsUsable, findCapability, attachmentMimeTypes } from "@/components/session/capabilities"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
@@ -60,6 +61,9 @@ export function SessionComposer({
   sending,
   interrupting,
   takeoverBusy,
+  selectionBusy = false,
+  readingCapabilities = false,
+  retryCapabilities,
   value,
   retryAction,
   effectiveCapabilities,
@@ -83,6 +87,9 @@ export function SessionComposer({
   sending: boolean
   interrupting: boolean
   takeoverBusy: boolean
+  selectionBusy?: boolean
+  readingCapabilities?: boolean
+  retryCapabilities?: () => void
   value: string
   retryAction?: SessionMessageAction
   effectiveCapabilities: ProtocolCapabilitySet | null
@@ -92,11 +99,11 @@ export function SessionComposer({
   commandsLoading?: boolean
   onCommandQueryChange: (query: string | null) => void
   onValueChange: (value: string) => void
-  onSelectionChange: (selections: { model?: string; permission?: string }) => Promise<boolean>
+  onSelectionChange: (selections: { model?: string; permission?: string; agent?: string }) => Promise<boolean>
   onSend: (
     content: string,
     attachments: AttachedFile[],
-    selections: { model?: string; permission?: string },
+    selections: { model?: string; permission?: string; agent?: string },
     action: SessionMessageAction,
   ) => Promise<boolean>
   onInterrupt: () => void
@@ -105,6 +112,7 @@ export function SessionComposer({
 }) {
   const tSession = useTranslations("dashboard.session")
   const tNew = useTranslations("dashboard.new")
+  const oc = useTranslations("opencode")
   const composerRef = React.useRef<HTMLDivElement | null>(null)
   const valueRef = React.useRef(value)
   valueRef.current = value
@@ -118,6 +126,7 @@ export function SessionComposer({
   const composerWidth = useElementWidth(composerRef)
   const runtimeStatus = effectiveRuntimeStatus(runtimeState, session)
   const runtimeSelections = runtimeState?.selections ?? {}
+  const openCode = sessionRuntimeType(session) === "opencode"
   const dsh = sessionRuntimeType(session) === "dsh"
   const actualModel = runtimeState?.metadata.modelSelection as { provider?: string; model?: string; reasoningEffort?: string } | undefined
   const actualPermission = runtimeState?.metadata.permissionPreset as { id?: string; name?: string } | undefined
@@ -176,11 +185,12 @@ export function SessionComposer({
   } = useAttachments({ sessionId: creatingSession ? undefined : session.id, token, enabled: canUseAttachments, allowedMimeTypes })
   const canSend =
     messageAction !== null &&
+    !selectionBusy &&
     !creatingSession &&
     !sending &&
     !interrupting &&
     acceptsUserInput
-  const canRunCommand = !creatingSession && !sending && !interrupting && acceptsUserInput &&
+  const canRunCommand = !selectionBusy && !creatingSession && !sending && !interrupting && acceptsUserInput &&
     (runtimeStatus === "idle" || runtimeStatus === "error")
   const hasInput = value.trim().length > 0 || attachments.length > 0
   const attachmentsReady = attachmentsAllowed && (attachments.length === 0 || (allUploaded && !uploadsPending && !uploadFailed))
@@ -248,7 +258,7 @@ export function SessionComposer({
     permissionItems.find((item) => item.id === selectedPermissionMode)?.label ?? (dsh ? actualPermission?.name : null) ?? tNew("permissionMode")
   const modelLabel = selectedModelItem?.label ?? (dsh && actualModel?.model ? `${actualModel.model}（${actualModel.provider}）` : tNew("model"))
   const effortLabel = effortItems.find((item) => item.id === selectedReasoning)?.label ?? (dsh ? actualModel?.reasoningEffort : null) ?? tNew("reasoning")
-  const hasSelectors = Boolean(permissionItems.length > 0 || modelItems.length > 0)
+  const hasSelectors = !openCode && Boolean(permissionItems.length > 0 || modelItems.length > 0)
   const compactSelectors = hasSelectors && composerWidth > 0 && composerWidth < 560
   const permissionSelectorDisabled = creatingSession || sourceUnavailable || !connectorOnline || !canUsePermissionCatalog
   const modelSelectorDisabled = creatingSession || sourceUnavailable || !connectorOnline || !canUseModelCatalog
@@ -343,7 +353,7 @@ export function SessionComposer({
               : isError
                 ? tSession("errorPlaceholder")
                 : tSession("replyPlaceholder")
-  const commandQuery = commandQueryFromValue(value)
+  const commandQuery = openCode && /^\/[^\s/]*\//.test(value.trimStart()) ? null : commandQueryFromValue(value)
   const showCommandMenu = commandQuery !== null && attachments.length === 0
   const commandSuggestions = React.useMemo(
     () => runtimeCommands.filter((command) => commandMatchesQuery(command, commandQuery)),
@@ -384,7 +394,7 @@ export function SessionComposer({
     const submittedRevision = draftRevisionRef.current
     submittingRef.current = true
     try {
-      const sent = await onSend(text, files, {
+      const sent = await onSend(text, files, openCode ? {} : {
         ...(selectedModelSelection ? { model: selectedModelSelection } : {}),
         ...(selectedPermissionSelection ? { permission: selectedPermissionSelection } : {}),
       }, messageAction)
@@ -411,6 +421,14 @@ export function SessionComposer({
     >
       <DragOverlay isDragging={isDragging} />
       <div className="mx-auto w-full max-w-3xl space-y-2">
+        {openCode && runtimeState?.metadata.inboxCount && Number(runtimeState.metadata.inboxCount) > 0 ? (
+          <p role="status" className="text-xs text-muted-foreground">{oc(isRunning ? "queued" : "pending")}</p>
+        ) : openCode && acceptsUserInput && !messageAction && !retryAction && !readingCapabilities && !creatingSession ? (
+          <div role="status" className="text-xs text-muted-foreground">
+            {oc(isRunning ? "nativeOnly" : "readOnly")}{" "}
+            <button type="button" className="underline" onClick={retryCapabilities}>{oc("refresh")}</button>
+          </div>
+        ) : null}
         {concurrentWriter ? (
           <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
             {tSession("dshConcurrentWriter")}
@@ -494,6 +512,12 @@ export function SessionComposer({
               allowedMimeTypes={allowedMimeTypes}
               disabled={!canUseAttachments || isDisconnected || sourceUnavailable || creatingSession}
             />
+            {openCode ? (
+              <OpenCodePicker scope={{connectorId: session.connectorId, runtimeId: sessionRuntimeId(session), sessionId: session.id}}
+                token={token} value={{agent: runtimeSelections.agent ?? undefined, model: runtimeSelections.model ?? undefined}}
+                disabled={!acceptsUserInput || creatingSession || sending || selectionBusy || takeoverBusy || !canUseModelCatalog}
+                onChange={(patch) => void onSelectionChange(patch)} />
+            ) : null}
             {hasSelectors ? (
               compactSelectors ? (
                 <SelectionSettingsDrawer

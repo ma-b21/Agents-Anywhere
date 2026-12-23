@@ -59,6 +59,7 @@ async function mount(t, { value = "补充要求", files = [], onSend, ...overrid
     "@/components/ui/textarea": { Textarea: props => React.createElement("textarea", props) },
     "@/components/ui/switch": { Switch: () => null },
     "@/components/ui/dropdown-menu": {},
+    "@/components/session/opencode-picker": { OpenCodePicker: () => React.createElement("button", { "data-picker": true }) },
     "@/components/session/selection-settings-drawer": { SelectionSettingsDrawer: () => null },
     "@/hooks/use-element-width": { useElementWidth: () => 800 },
     "@/lib/utils": { cn: (...values) => values.filter(Boolean).join(" ") },
@@ -272,6 +273,40 @@ test("an original steer retry cannot silently become an idle send", async t => {
   assert.equal(ui.sendButton().disabled, true)
   await act(() => ui.key())
   assert.equal(ui.calls.send.length, 0)
+})
+
+test("OpenCode treats a Unix file path as message content while reserving slash commands", async t => {
+  const session = {id:"s1",runtime:"opencode",runtimeId:"r",connectorId:"c",connectorStatus:"online",takeover:true,status:"idle"}
+  for (const status of ["idle","running"]) {
+    const ui = await mount(t,{session,value:"/home/用户/project/main.py explain",runtimeState:{status,metadata:{},selections:{}},
+      effectiveCapabilities:capabilities(["session.send_message","session.steer","session.interrupt"])})
+    await act(() => ui.key())
+    assert.equal(ui.calls.send[0][0],"/home/用户/project/main.py explain")
+    assert.equal(ui.calls.send[0][3],status === "idle" ? "send" : "steer")
+    await ui.type("/unknown")
+    await act(() => ui.key())
+    assert.equal(ui.calls.send.length,1)
+  }
+})
+
+test("OpenCode switches send, steer and stop from live ownership without leaking previous selections", async t => {
+  const session = { id:"s1",runtime:"opencode",runtimeId:"r",connectorId:"c",connectorStatus:"online",takeover:true,status:"idle" }
+  const state = {status:"idle",metadata:{},selections:{agent:"plan",model:"existing"}}
+  const ui = await mount(t,{session,runtimeState:state,selectionBusy:true,effectiveCapabilities:capabilities(["session.send_message","catalog.model"])})
+  assert.ok(ui.container.querySelector("[data-picker]"))
+  assert.equal(ui.sendButton().disabled,true)
+  await ui.update({selectionBusy:false})
+  assert.equal(ui.sendButton().disabled,false)
+  await ui.update({runtimeState:{...state,status:"running"},effectiveCapabilities:capabilities()})
+  assert.ok(ui.stopButton())
+  await act(() => ui.key())
+  assert.equal(ui.calls.send[0][3],"steer")
+  assert.deepEqual(Object.keys(ui.calls.send[0][2]),[])
+  await ui.update({runtimeState:{...state,status:"error"},effectiveCapabilities:capabilities(["session.send_message"])})
+  await ui.type("try again")
+  assert.equal(ui.stopButton(),null)
+  await act(() => ui.sendButton().click())
+  assert.equal(ui.calls.send[1][3],"send")
 })
 
 test("editing attachment identity clears retry intent and enables a fresh message", async t => {

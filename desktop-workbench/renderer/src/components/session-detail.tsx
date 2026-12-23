@@ -56,6 +56,7 @@ import {
   type OpenCodePreviewObservation,
   type OpenCodePreviewView,
 } from "@/components/session/opencode-preview-owner"
+import { useOpenCodeCapabilities } from "@/components/session/use-opencode-capabilities"
 import { CAPABILITY, capabilityIsUsable } from "@/components/session/capabilities"
 import { SessionComposer, type AttachedFile } from "@/components/session/session-composer"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
@@ -162,7 +163,7 @@ const COMPOSER_DRAFT_STORAGE_PREFIX = "agents-anywhere.sessionComposerDraft.v1."
 type ComposerDraftState = {
   sessionId: string
   value: string
-  submission?: { action: SessionMessageAction; clientMessageId: string; fileIds: string[] }
+  submission?: { action: SessionMessageAction; clientMessageId: string; fileIds: string[]; selections?: Record<string, string> }
 }
 type SessionSourceErrorCode =
   | "session_archived"
@@ -257,9 +258,10 @@ function nextOptimisticRuntimeState(
 
 function selectionPatchFromComposerSelections(
   current: Record<string, string | null>,
-  selections: { model?: string; permission?: string },
-): Record<string, string | null> {
-  const patch: Record<string, string | null> = {}
+  selections: { model?: string; permission?: string; agent?: string },
+): Record<string, string> {
+  const patch: Record<string, string> = {}
+  if (selections.agent && selections.agent !== current.agent) patch.agent = selections.agent
   if (selections.model && selections.model !== current.model) {
     patch.model = selections.model
   }
@@ -331,7 +333,14 @@ function readComposerDraftState(sessionId: string): ComposerDraftState {
     if (saved?.value === value && (saved.action === "send" || saved.action === "steer") &&
       typeof saved.clientMessageId === "string" && Array.isArray(saved.fileIds) &&
       saved.fileIds.every((id: unknown) => typeof id === "string")) {
-      return { sessionId, value, submission: { action: saved.action, clientMessageId: saved.clientMessageId, fileIds: saved.fileIds } }
+      const selections = saved.action === "send" && saved.selections && typeof saved.selections === "object"
+        ? Object.fromEntries(Object.entries(saved.selections).filter(
+            (pair): pair is [string, string] => ["model", "agent"].includes(pair[0]) && typeof pair[1] === "string",
+          )) : null
+      return { sessionId, value, submission: {
+        action: saved.action, clientMessageId: saved.clientMessageId, fileIds: saved.fileIds,
+        ...(selections ? { selections } : {}),
+      } }
     }
   } catch { /* Missing or invalid retry metadata is not a saved submission. */ }
   return { sessionId, value }
@@ -446,7 +455,17 @@ export function SessionDetail({
   const sessionRuntimeScope = session
     ? { runtimeId: sessionRuntimeId(session), runtimeType: sessionRuntimeType(session) }
     : undefined
-  const effectiveCapabilities = state?.effectiveCapabilities ?? null
+  const openCode = sessionRuntimeScope?.runtimeType === "opencode"
+  const [selectionOwner, setSelectionOwner] = React.useState<string | null>(null)
+  const recoverOpenCodeRef = React.useRef<((id: string) => void) | null>(null)
+  const live = useOpenCodeCapabilities(
+    token, sessionId, sessionRuntime, runtimeStatus,
+    Boolean(openCode && session?.id === sessionId && session.takeover && !session.archived &&
+      session.connectorStatus === "online" && !isOptimisticSession(sessionId) &&
+      ["idle", "error", "running", "waiting_approval"].includes(runtimeStatus)),
+    runtimeState?.metadata.processActive === true,
+  )
+  const effectiveCapabilities = openCode ? live.caps : state?.effectiveCapabilities ?? null
   const canUseModelCatalog = Boolean(
     sessionRuntime &&
       effectiveCapabilities &&
@@ -529,16 +548,18 @@ export function SessionDetail({
   }, [])
 
   const handleSelectionChange = async (
-    selections: { model?: string; permission?: string },
+    selections: { model?: string; permission?: string; agent?: string },
   ): Promise<boolean> => {
-    if (!session) return false
+    if (!session || session.id !== sessionId) return false
+    if (openCode && (selectionWritesRef.current.has(session.id) || messageInFlightRef.current.has(session.id))) return false
     const selectionPatch = selectionPatchFromComposerSelections(state?.state?.selections ?? {}, selections)
     if (Object.keys(selectionPatch).length === 0) return true
 
     const previousRuntimeState = state?.state ?? null
     const selectionUpdateSeq = selectionUpdateSeqRef.current + 1
     selectionUpdateSeqRef.current = selectionUpdateSeq
-    setState((current) =>
+    if (openCode) setSelectionOwner(session.id)
+    else setState((current) =>
       current
         ? {
             ...current,
@@ -555,7 +576,7 @@ export function SessionDetail({
       })
       if (selectionUpdateSeqRef.current !== selectionUpdateSeq) return true
       setState((current) =>
-        current
+        current && current.session.id === session.id
           ? {
               ...current,
               state: runtimeStateWithSelectionResult(
@@ -570,12 +591,12 @@ export function SessionDetail({
       return true
     } catch (err) {
       // An official operation can partially succeed. Read the actual selection before rolling back.
-      const actual = sessionRuntimeType(session) === "dsh"
+      const actual = openCode || sessionRuntimeType(session) === "dsh"
         ? await dashboardApi.getSessionRuntimeState(token, session.id).catch(() => null)
         : null
       if (selectionUpdateSeqRef.current === selectionUpdateSeq) {
         setState((current) =>
-          current
+          current && current.session.id === session.id
             ? {
                 ...current,
                 state: actual?.state ?? runtimeStateWithSelectionRollback(
@@ -592,6 +613,8 @@ export function SessionDetail({
         toast.error(err instanceof Error ? err.message : tSession("updateSelectionsFailed"))
       }
       return selectionUpdateSeqRef.current !== selectionUpdateSeq
+    } finally {
+      if (openCode) setSelectionOwner((id) => id === session.id ? null : id)
     }
   }
 
@@ -649,7 +672,7 @@ export function SessionDetail({
   React.useEffect(() => {
     const runtime = sessionRuntime
     if (!runtime) return
-    const needsModelCatalog = canUseModelCatalog && !state?.catalogs.model
+    const needsModelCatalog = !openCode && canUseModelCatalog && !state?.catalogs.model
     const needsPermissionCatalog = canUsePermissionCatalog && !state?.catalogs.permission
     if (!needsModelCatalog && !needsPermissionCatalog) return
     const catalogFetchKey = [
@@ -1334,6 +1357,10 @@ export function SessionDetail({
       if (document.visibilityState === "hidden") closeForBackground()
       else resume()
     }
+    const recoverInteraction = (id: string) => {
+      if (id === sessionId && !cancelled) void recoverEvents(eventSequenceCursor.current(id), "opencode.interaction")
+    }
+    recoverOpenCodeRef.current = recoverInteraction
     document.addEventListener("visibilitychange", visibilityChanged)
     window.addEventListener("blur", closeForBackground)
     window.addEventListener("focus", resume)
@@ -1380,6 +1407,7 @@ export function SessionDetail({
     return () => {
       cancelled = true
       connectionAttempt += 1
+      if (recoverOpenCodeRef.current === recoverInteraction) recoverOpenCodeRef.current = null
       document.removeEventListener("visibilitychange", visibilityChanged)
       window.removeEventListener("blur", closeForBackground)
       window.removeEventListener("focus", resume)
@@ -1401,13 +1429,15 @@ export function SessionDetail({
   const handleSend = async (
     content: string,
     attachments: AttachedFile[],
-    selections: { model?: string; permission?: string },
+    selections: { model?: string; permission?: string; agent?: string },
     action: SessionMessageAction,
   ): Promise<boolean> => {
     if (!session || session.id !== sessionId || (!content.trim() && attachments.length === 0) ||
       messageInFlightRef.current.has(session.id) || interrupting || !session.takeover ||
       session.archived || session.connectorStatus !== "online" ||
       blockingInteractions(state?.notices ?? [], session.id).length > 0) return false
+    const nativeOpenCode = sessionRuntimeType(session) === "opencode"
+    if (nativeOpenCode && (selectionOwner === session.id || selectionWritesRef.current.has(session.id))) return false
     const retry = composerDraftState.sessionId === session.id && composerDraftState.value === content
       ? composerDraftState.submission : undefined
     const allowedAction = sessionMessageAction({
@@ -1430,7 +1460,12 @@ export function SessionDetail({
       return false
     }
     const clientMessageId = retry?.clientMessageId ?? createClientId("msg")
-    const submission = { action, clientMessageId, fileIds }
+    const selectionPatch = action === "steer" ? {} : selectionPatchFromComposerSelections(runtimeState?.selections ?? {}, selections)
+    const inline = nativeOpenCode && action === "send" ? (retry ? retry.selections : selectionPatch) : undefined
+    const submission = {
+      action, clientMessageId, fileIds,
+      ...(inline && Object.keys(inline).length ? { selections: inline } : {}),
+    }
     // Persist intent before dispatch so a failed steer cannot become a new turn after remount.
     writeComposerDraft(session.id, content, submission)
     setComposerDraftState((current) => current.sessionId === session.id && current.value === content
@@ -1462,8 +1497,7 @@ export function SessionDetail({
     })
     setSending(true)
     try {
-      const selectionPatch = action === "steer" ? {} : selectionPatchFromComposerSelections(runtimeState?.selections ?? {}, selections)
-      if (Object.keys(selectionPatch).length > 0) {
+      if (!nativeOpenCode && Object.keys(selectionPatch).length > 0) {
         const selectionResult = await dashboardApi.updateSessionSelections(token, session.id, selectionPatch)
         setState((current) =>
           current
@@ -1482,6 +1516,7 @@ export function SessionDetail({
       const options = {
         attachments: uploadedAttachments.map((attachment) => ({ fileId: attachment.fileId })),
         clientMessageId,
+        ...(submission.selections ? { selections: submission.selections } : {}),
       }
       if (action === "steer") {
         await dashboardApi.steerSessionMessage(token, session.id, messageText, options)
@@ -1555,8 +1590,9 @@ export function SessionDetail({
       const result = nextTakeover
         ? await dashboardApi.enableTakeover(token, session.id)
         : await dashboardApi.disableTakeover(token, session.id)
-      setState((current) => current ? { ...current, session: result.session } : current)
+      setState((current) => current?.session.id === session.id ? { ...current, session: result.session } : current)
       onSessionUpdated?.(result.session)
+      if (activeSessionIdRef.current !== session.id) return
       setPendingTakeover(null)
       if (interactionTakeover?.sessionId === session.id
         && interactionTakeoverRef.current === interactionTakeover) {
@@ -1646,6 +1682,10 @@ export function SessionDetail({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tSession("resolveInteractionFailed"))
     } finally {
+      if (openCode && activeSessionIdRef.current === session.id) {
+        recoverOpenCodeRef.current?.(session.id)
+        live.retry()
+      }
       setResolvingNoticeId(null)
       setResolvingActionId(null)
     }
@@ -2051,8 +2091,11 @@ export function SessionDetail({
             takeoverBusy={takeoverBusy}
             value={composerDraft}
             retryAction={composerDraftState.sessionId === session.id ? composerDraftState.submission?.action : undefined}
-            effectiveCapabilities={state?.effectiveCapabilities ?? null}
-            modelCatalog={state?.catalogs.model ?? null}
+            selectionBusy={selectionOwner === session.id}
+            readingCapabilities={live.loading}
+            retryCapabilities={live.retry}
+            effectiveCapabilities={effectiveCapabilities}
+            modelCatalog={openCode ? null : state?.catalogs.model ?? null}
             permissionCatalog={state?.catalogs.permission ?? null}
             runtimeCommands={runtimeCommands}
             commandsLoading={commandsLoading}
@@ -2964,6 +3007,8 @@ function runtimeStatesSemanticallyEqual(
   right: SessionRuntimeState,
 ): boolean {
   if (!left) return false
+  if (left.runtime === "opencode" && ["processActive", "inboxCount", "blockingPending"]
+    .some((key) => left.metadata?.[key] !== right.metadata?.[key])) return false
   return stableStringify({
     sessionId: left.sessionId,
     runtime: left.runtime,

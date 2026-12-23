@@ -1,3 +1,5 @@
+import type { ProtocolAgentCatalogResponse } from "@/generated/protocol/v1/agent-catalog-response";
+import type { OpenCodeScope } from "@/components/session/opencode-selections";
 import { ApiClient, apiClient, apiWebSocketUrl } from "@/lib/api";
 import { desktopDownloadUrl } from "@/features/desktop/server-connection";
 import { shouldAuthorizeDownloadUrl } from "@/lib/api/download-auth";
@@ -761,6 +763,7 @@ export class DashboardApi {
         content,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
+        ...(options.selections ? { selections: options.selections } : {}),
       },
       { token },
     );
@@ -829,6 +832,23 @@ export class DashboardApi {
       { selections },
       { token },
     );
+  }
+
+  async getOpenCodeCatalogs(token: string, scope: OpenCodeScope, search: string, refresh: boolean) {
+    const base = scope.sessionId
+      ? `/sessions/${encodeURIComponent(scope.sessionId)}/runtime/catalogs`
+      : `/connectors/${encodeURIComponent(scope.connectorId)}/runtimes/${encodeURIComponent(scope.runtimeId)}/catalogs`;
+    const query = {
+      limit: 200,
+      ...(scope.sessionId ? {} : { cwd: scope.cwd }),
+      ...(search ? { query: search } : {}),
+      ...(refresh ? { refresh: true } : {}),
+    };
+    const [agents, models] = await Promise.all([
+      this.client.get<ProtocolAgentCatalogResponse>(base + "/agent", { token, query }),
+      this.client.get<ProtocolModelCatalogResponse>(base + "/model", { token, query }),
+    ]);
+    return { agents: agents.catalog, models: models.catalog };
   }
 
   getSessionModelCatalog(

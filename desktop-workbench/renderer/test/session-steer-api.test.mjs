@@ -88,6 +88,30 @@ test("HTTP-success runtime rejections are failures, not accepted instructions", 
   }
 })
 
+test("OpenCode identities stay scoped and steering cannot overwrite model choices", async () => {
+  const calls = []
+  const api = new DashboardApi({
+    get: async (path,options) => {
+      calls.push(JSON.parse(JSON.stringify({path,options})))
+      return { catalog:{runtimeId:"r"} }
+    },
+  })
+  await api.getOpenCodeCatalogs("test",{connectorId:"c/1",runtimeId:"r",cwd:"D:/测试 项目"},"plan",true)
+  await api.getOpenCodeCatalogs("test",{sessionId:"session/1",runtimeId:"r",cwd:"old"},"",false)
+  assert.deepEqual(calls.map((c) => c.path),[
+    "/connectors/c%2F1/runtimes/r/catalogs/agent","/connectors/c%2F1/runtimes/r/catalogs/model",
+    "/sessions/session%2F1/runtime/catalogs/agent","/sessions/session%2F1/runtime/catalogs/model",
+  ])
+  assert.deepEqual(calls[0].options.query,{limit:200,cwd:"D:/测试 项目",query:"plan",refresh:true})
+  assert.deepEqual(calls[2].options.query,{limit:200})
+  const r = recorder()
+  const selections = {agent:"plan",model:"explicit"}
+  await r.api.sendSessionMessage("test","s","request",{selections})
+  await r.api.steerSessionMessage("test","s","update",{selections})
+  assert.deepEqual(r.calls[0].body.selections,selections)
+  assert.equal(Object.hasOwn(r.calls[1].body,"selections"),false)
+})
+
 test("successful steer results retain the accepted payload", async () => {
   for (const result of [{}, { ok: true }, { accepted: true }, { steered: true, error: null }, { metadata: { ok: false } }, null]) {
     const response = { ok: true, result }
