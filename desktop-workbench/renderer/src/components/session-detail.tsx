@@ -1735,7 +1735,8 @@ export function SessionDetail({
     })
   }, [setState])
 
-  const handleRespondInteraction = async (
+  const retryOpenCodeCapabilities = live.retry
+  const handleRespondInteraction = React.useCallback(async (
     noticeId: string,
     actionId: string,
     input?: Record<string, unknown>,
@@ -1773,12 +1774,12 @@ export function SessionDetail({
     } finally {
       if (openCode && activeSessionIdRef.current === session.id) {
         recoverOpenCodeRef.current?.(session.id)
-        live.retry()
+        retryOpenCodeCapabilities()
       }
       setResolvingNoticeId(null)
       setResolvingActionId(null)
     }
-  }
+  }, [session, resolvingNoticeId, approvalBlocked, openCode, token, tSession, removeNoticeFromState, retryOpenCodeCapabilities])
 
   React.useLayoutEffect(() => {
     const pendingPrependScrollRestore = pendingPrependScrollRestoreRef.current
@@ -2005,6 +2006,66 @@ export function SessionDetail({
     [timelineGroups, turnInProgress],
   )
 
+  // Updating the draft must not re-render the whole history. Keep the live
+  // preview, receipt, review and notice inputs attached to the selected session.
+  const timelineEntries = React.useMemo(() => {
+    if (!session) return null
+    return (
+      <OpenCodePreviewProvider value={state?.openCodePreview ?? null}>
+        {timelineGroups.map((group) => {
+          const groupKey = timelineGroupKey(group)
+          const turnAction = turnActionsByGroupKey.get(groupKey)
+          const completedTurnReview = timelineGroupItems(group)
+            .map((item) => completedTurnReviewsByEndItemId.get(item.id))
+            .find((turn) => turn !== undefined)
+          return (
+            <React.Fragment key={groupKey}>
+              <TimelineGroupEntry
+                group={group}
+                token={token}
+                session={session}
+                interactionByTarget={interactionByTarget}
+                resolvingNoticeId={noticeActionOwner}
+                resolvingActionId={resolvingActionId}
+                groupOpen={group.kind === "single" ? false : timelineGroupOpenByKey[group.key] ?? false}
+                itemOpenById={timelineItemOpenById}
+                onGroupOpenChange={group.kind === "single"
+                  ? undefined
+                  : (open) => handleTimelineGroupOpenChange(group.key, open)}
+                onItemOpenChange={handleTimelineItemOpenChange}
+                onRespondInteraction={handleRespondInteraction}
+              />
+              {completedTurnReview && onOpenReview ? (
+                <SessionReviewCard
+                  key={completedTurnReview.review.key}
+                  review={completedTurnReview.review}
+                  onReview={() => onOpenReview({
+                    orderSeq: completedTurnReview.endOrderSeq,
+                    resetVersion: state?.timelineResetVersion ?? 0,
+                  })}
+                />
+              ) : null}
+              {turnAction ? (
+                <TurnActions
+                  token={token}
+                  sessionId={session.id}
+                  action={turnAction}
+                />
+              ) : null}
+            </React.Fragment>
+          )
+        })}
+      </OpenCodePreviewProvider>
+    )
+  }, [
+    session, token, state?.openCodePreview, state?.timelineResetVersion,
+    timelineGroups, turnActionsByGroupKey, completedTurnReviewsByEndItemId,
+    interactionByTarget, noticeActionOwner, resolvingActionId,
+    timelineGroupOpenByKey, timelineItemOpenById,
+    handleTimelineGroupOpenChange, handleTimelineItemOpenChange,
+    handleRespondInteraction, onOpenReview,
+  ])
+
   if (loading && !session) return <SessionSkeleton />
 
   if (error && !session) {
@@ -2072,51 +2133,7 @@ export function SessionDetail({
             blockingInteractionList.length === 0 ? (
               <p className="py-12 text-center text-sm text-muted-foreground">{tSession("noActivity")}</p>
             ) : null}
-            <OpenCodePreviewProvider value={state?.openCodePreview ?? null}>
-            {timelineGroups.map((group) => {
-              const groupKey = timelineGroupKey(group)
-              const turnAction = turnActionsByGroupKey.get(groupKey)
-              const completedTurnReview = timelineGroupItems(group)
-                .map((item) => completedTurnReviewsByEndItemId.get(item.id))
-                .find((turn) => turn !== undefined)
-              return (
-                <React.Fragment key={groupKey}>
-                  <TimelineGroupEntry
-                    group={group}
-                    token={token}
-                    session={session}
-                    interactionByTarget={interactionByTarget}
-                    resolvingNoticeId={noticeActionOwner}
-                    resolvingActionId={resolvingActionId}
-                    groupOpen={group.kind === "single" ? false : timelineGroupOpenByKey[group.key] ?? false}
-                    itemOpenById={timelineItemOpenById}
-                    onGroupOpenChange={group.kind === "single"
-                      ? undefined
-                      : (open) => handleTimelineGroupOpenChange(group.key, open)}
-                    onItemOpenChange={handleTimelineItemOpenChange}
-                    onRespondInteraction={handleRespondInteraction}
-                  />
-                  {completedTurnReview && onOpenReview ? (
-                    <SessionReviewCard
-                      key={completedTurnReview.review.key}
-                      review={completedTurnReview.review}
-                      onReview={() => onOpenReview({
-                        orderSeq: completedTurnReview.endOrderSeq,
-                        resetVersion: state?.timelineResetVersion ?? 0,
-                      })}
-                    />
-                  ) : null}
-                  {turnAction ? (
-                    <TurnActions
-                      token={token}
-                      sessionId={session.id}
-                      action={turnAction}
-                    />
-                  ) : null}
-                </React.Fragment>
-              )
-            })}
-            </OpenCodePreviewProvider>
+            {timelineEntries}
             {detachedInteractions.map((notice) => (
               <InteractionCard
                 key={notice.noticeId}

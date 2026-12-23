@@ -149,7 +149,7 @@ test("selector rejects malformed canonical source/content without touching a gat
   for (let index = 0; index < 1000; index++) assert.equal(ui.selectOpenCodePreview(values, session, item(), false), selected)
 })
 
-test("real React context updates show a later cached view then remove only the temporary region", async () => {
+async function withRoot(run) {
   const dom = new JSDOM("<div id='root'></div>")
   const saved = { window: globalThis.window, document: globalThis.document, act: globalThis.IS_REACT_ACT_ENVIRONMENT }
   globalThis.window = dom.window
@@ -157,15 +157,7 @@ test("real React context updates show a later cached view then remove only the t
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const root = createRoot(document.getElementById("root"))
   try {
-    await React.act(() => root.render(tree(view("first"))))
-    const card = document.querySelector('[data-slot="canonical-copy-menu"]')
-    await React.act(() => root.render(tree(view("second"))))
-    assert.equal(document.querySelector("pre").textContent, "second")
-    assert.equal(document.querySelector('[data-slot="canonical-copy-menu"]'), card)
-    await React.act(() => root.render(tree(null)))
-    assert.equal(document.querySelector('[data-slot="opencode-temporary-preview"]'), null)
-    assert.equal(document.querySelector('[data-slot="canonical-copy-menu"]'), card)
-    assert.equal(card.textContent, "confirmed canonical")
+    await run(root)
   } finally {
     await React.act(() => root.unmount())
     dom.window.close()
@@ -173,6 +165,65 @@ test("real React context updates show a later cached view then remove only the t
     globalThis.document = saved.document
     globalThis.IS_REACT_ACT_ENVIRONMENT = saved.act
   }
+}
+
+test("real React context updates show a later cached view then remove only the temporary region", () => withRoot(async root => {
+  await React.act(() => root.render(tree(view("first"))))
+  const card = document.querySelector('[data-slot="canonical-copy-menu"]')
+  await React.act(() => root.render(tree(view("second"))))
+  assert.equal(document.querySelector("pre").textContent, "second")
+  assert.equal(document.querySelector('[data-slot="canonical-copy-menu"]'), card)
+  await React.act(() => root.render(tree(null)))
+  assert.equal(document.querySelector('[data-slot="opencode-temporary-preview"]'), null)
+  assert.equal(document.querySelector('[data-slot="canonical-copy-menu"]'), card)
+  assert.equal(card.textContent, "confirmed canonical")
+}))
+
+test("draft changes reuse rendered history while previews, permissions and session changes invalidate it", async () => {
+  const detail = astOf("session-detail.tsx").statements.find(node => node.name?.text === "SessionDetail")
+  const declarations = detail.body.statements.filter(node => ts.isVariableStatement(node)
+    && ["handleRespondInteraction", "timelineEntries"].includes(node.declarationList.declarations[0].name.getText()))
+  assert.equal(declarations.length, 2)
+  const seen = []
+  const inputs = {
+    React, session, state: { openCodePreview: null, timelineResetVersion: 0 }, token: "initial",
+    openCode: true, resolvingNoticeId: null, resolvingActionId: null, noticeActionOwner: null, approvalBlocked: false,
+    tSession: key => key, removeNoticeFromState() {}, retryOpenCodeCapabilities() {},
+    timelineGroups: [{ kind: "single", item: item() }],
+    timelineGroupKey: group => group.item.id, timelineGroupItems: group => [group.item],
+    timelineGroupOpenByKey: {}, timelineItemOpenById: {}, handleTimelineGroupOpenChange() {}, handleTimelineItemOpenChange() {},
+    turnActionsByGroupKey: new Map(), completedTurnReviewsByEndItemId: new Map(), interactionByTarget: new Map(),
+    onOpenReview: undefined,
+    OpenCodePreviewProvider: ui.OpenCodePreviewProvider,
+    TimelineGroupEntry(props) {
+      seen.push(props)
+      return React.createElement(ui.OpenCodeTimelineEntry, { ...props, item: props.group.item })
+    },
+  }
+  function History(props) {
+    return evaluate(declarations, { ...inputs, ...props }, "timelineEntries")
+  }
+  await withRoot(async root => {
+    const render = async (patch = {}) => {
+      Object.assign(inputs, patch)
+      await React.act(() => root.render(React.createElement(History, { ...inputs })))
+    }
+    await render()
+    await render({ composerDraft: "new text" })
+    assert.equal(seen.length, 1)
+    await render({ state: { ...inputs.state, openCodePreview: view("next preview") } })
+    assert.equal(document.querySelector("pre").textContent, "next preview")
+    const respond = seen.at(-1).onRespondInteraction
+    await render({ approvalBlocked: true, noticeActionOwner: "" })
+    assert.equal(seen.at(-1).resolvingNoticeId, "")
+    assert.notEqual(seen.at(-1).onRespondInteraction, respond)
+    await render({ token: "renewed" })
+    assert.equal(seen.at(-1).token, "renewed")
+    await render({ session: { ...session, id: "other" } })
+    assert.equal(document.querySelector("pre"), null)
+    await render({ session: null })
+    assert.equal(document.getElementById("root").childElementCount, 0)
+  })
 })
 
 test("real SessionDetail scopes the provider and all single/tool/reasoning/agent group entries use the wrapper", () => {
