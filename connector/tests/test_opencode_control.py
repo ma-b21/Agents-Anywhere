@@ -564,6 +564,54 @@ def test_first_prompt_and_send_retry_share_the_same_selection_fingerprint(tmp_pa
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("transition", ["reminder", "delivery", "queue"])
+def test_queue_before_user_history_does_not_grant_or_freeze_control(
+    tmp_path, transition
+):
+    async def run():
+        c, n, _ = await rig(tmp_path)
+        async with c.client:
+            first = await create(c, tmp_path)
+            native, msg = first.result["externalSessionId"], first.result["inboxId"]
+            n.running = True
+            n.sessions[native]["time"]["busy"] = 10
+            if transition == "reminder":
+                n.inboxes[native].insert(
+                    0,
+                    {
+                        "id": "msg_switch",
+                        "type": "synthetic",
+                        "delivery": "steer",
+                        "sessionID": native,
+                    },
+                )
+
+            def delivered():
+                n.inboxes.clear()
+                n.messages[msg] = {"id": msg, "type": "user", "text": "hello"}
+
+            if transition == "delivery":
+                original = c.client.inbox
+                calls = 0
+
+                async def inbox(key):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 2:
+                        delivered()
+                    return await original(key)
+
+                c.client.inbox = inbox
+            with pytest.raises(RuntimeConflictError, match="still delivering"):
+                await c.interrupt("aa")
+            assert not c.store.binding(c.source.generation, native)["frozen"]
+            assert len(n.writes) == 2
+            delivered()
+            assert (await c.interrupt("aa")).ok
+
+    asyncio.run(run())
+
+
 def test_external_activity_freezes_controls_until_explicit_reconfirmation(tmp_path):
     async def run():
         c, n, _ = await rig(tmp_path)

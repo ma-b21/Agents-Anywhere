@@ -1,0 +1,432 @@
+"""Opt-in, isolated native service tests. Supply AA_TEST_OPENCODE_CLI explicitly.
+
+Only the loopback provider below is enabled. Never inherit a provider secret,
+an existing registration, an OpenCode DB or a project from the parent process.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import threading
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from test_notice_delivery import receipt
+
+from connector.core.json_kv import JsonKeyValueStore
+from connector.runtime_protocol import RuntimeConflictError, RuntimeInstanceSpec
+from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
+from connector.runtimes.opencode.client import OpenCodeClient
+from connector.runtimes.opencode.discovery import read_registration, registration_path
+from connector.runtimes.opencode.errors import OpenCodeTransportError
+from connector.runtimes.opencode.identity import SourceIdentityError
+from connector.runtimes.opencode.provider import OpenCodeProvider
+from connector.runtimes.opencode.service import OpenCodeServiceLauncher
+from connector.server.runtime_host import ConnectorRuntimeHost
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("AA_TEST_OPENCODE_CLI"),
+    reason="isolated native CLI test requires AA_TEST_OPENCODE_CLI",
+)
+AA = "opencode-" + "a" * 64
+SELECTION = {"agent": "plan", "model": 'opencode-model:["aa-local","aa-test","fast"]'}
+
+
+def isolated_environment(root, port):
+    env = {
+        key: os.environ[key]
+        for key in (
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "PROCESSOR_ARCHITECTURE",
+            "OS",
+            "SystemDrive",
+        )
+        if key in os.environ
+    }
+    if sys.platform == "win32":
+        system = Path(env["SYSTEMROOT"]) / "System32"
+        env["PATH"] = os.pathsep.join(
+            [str(system), str(system / "WindowsPowerShell/v1.0")]
+        )
+    else:
+        env["PATH"] = os.defpath
+    for key in (
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "OPENCODE_CONFIG_DIR",
+    ):
+        path = root / key
+        path.mkdir()
+        env[key] = str(path)
+    env["HOME"] = env["USERPROFILE"]
+    env["TMPDIR"] = env["TEMP"]
+    for feature in (
+        "AUTOUPDATE",
+        "MODELS_FETCH",
+        "DEFAULT_PLUGINS",
+        "CLAUDE_CODE",
+        "EXTERNAL_SKILLS",
+        "PROJECT_CONFIG",
+        "LSP_DOWNLOAD",
+        "SHARE",
+        "MCP",
+        "WATCHER",
+        "TERMINAL_TITLE",
+    ):
+        env["OPENCODE_DISABLE_" + feature] = "true"
+    config = {
+        "enabled_providers": ["aa-local"],
+        "provider": {
+            "aa-local": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "AA local",
+                "options": {
+                    "baseURL": f"http://127.0.0.1:{port}/v1",
+                    "apiKey": "synthetic",
+                },
+                "models": {
+                    "aa-test": {
+                        "name": "AA test",
+                        "variants": {"fast": {"temperature": 0.1}},
+                    }
+                },
+            }
+        },
+        "model": "aa-local/aa-test",
+        "small_model": "aa-local/aa-test",
+    }
+    env.update(
+        OPENCODE_DB=str(root / "data.sqlite"),
+        OPENCODE_CONFIG_CONTENT=json.dumps(config),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        HTTP_PROXY="http://127.0.0.1:1",
+        HTTPS_PROXY="http://127.0.0.1:1",
+        NO_PROXY="127.0.0.1,localhost",
+        AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES="1",
+    )
+    return env
+
+
+class LocalModel:
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.release.set()
+        self.fail = False
+        self.calls = 0
+
+    def pause(self):
+        self.entered.clear()
+        self.release.clear()
+
+    def handler(self):
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                with contextlib.suppress(ConnectionError):
+                    self.respond()
+
+            def respond(self):
+                size = int(self.headers.get("Content-Length", "0"))
+                if (
+                    self.path != "/v1/chat/completions"
+                    or not 0 < size < 4 * 1024 * 1024
+                ):
+                    return self.send_error(400)
+                payload = json.loads(self.rfile.read(size))
+                if payload.get("model") != "aa-test" or not payload.get("stream"):
+                    return self.send_error(400)
+                model.calls += 1
+                model.entered.set()
+                if model.fail or not model.release.wait(timeout=25):
+                    return self.send_error(400, "synthetic failure")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for delta, finish in [
+                    ({"role": "assistant", "content": "AA local reply"}, None),
+                    ({}, "stop"),
+                ]:
+                    event = {
+                        "id": "chatcmpl-local",
+                        "model": "aa-test",
+                        "object": "chat.completion.chunk",
+                        "created": 1234567890,
+                        "choices": [
+                            {"index": 0, "delta": delta, "finish_reason": finish}
+                        ],
+                    }
+                    self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        return Handler
+
+
+class NativeHarness:
+    def __init__(self, root, model, port):
+        self.root = root
+        self.project = root / "project"
+        self.project.mkdir()
+        self.cli = Path(os.environ["AA_TEST_OPENCODE_CLI"])
+        assert self.cli.is_absolute() and self.cli.is_file()
+        self.model = model
+        self.env = isolated_environment(root, port)
+        self.path = registration_path(environment=self.env)
+        assert self.path.is_relative_to(root) and not self.path.exists()
+        self.child = None
+        self.sent = []
+        self.writes = []
+        self.lose_next_prompt = False
+        self.runtime = None
+        self.launcher = OpenCodeServiceLauncher(spawn=self.spawn)
+
+    def spawn(self, binary, environment):
+        assert self.child is None and binary.path.resolve() == self.cli.resolve()
+        self.child = subprocess.Popen(
+            binary.command(
+                "serve", "--service", "--hostname", "127.0.0.1", "--port", "0"
+            ),
+            cwd=self.project,
+            env=dict(environment),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        # Keep a real process handle for teardown. Only the short-lived
+        # Windows launcher hand-off is simulated, not CLI discovery or HTTP.
+        return self
+
+    def poll(self):
+        return 0 if self.child.poll() is None else self.child.returncode
+
+    def client(self, endpoint):
+        assert self.child and read_registration(self.path).pid == self.child.pid
+        assert endpoint.password and endpoint.url.startswith("http://127.0.0.1:")
+        harness = self
+
+        class Client(OpenCodeClient):
+            async def write_json(self, path, body, *, params=None):
+                harness.writes.append(path)
+                result = await super().write_json(path, body, params=params)
+                if harness.lose_next_prompt and path.endswith("/prompt"):
+                    harness.lose_next_prompt = False
+                    raise OpenCodeTransportError("timeout")
+                return result
+
+        return Client(endpoint)
+
+    async def attach(self, *, first=False):
+        async def strict(items):
+            self.sent.extend(items)
+            return {"accepted": len(items), "rejected": []}
+
+        async def deliver(items):
+            return receipt(items)["results"]
+
+        base = ConnectorRuntimeHost(
+            "conn_local",
+            AsyncMock(),
+            AsyncMock(),
+            strict_ingest_notifications=strict,
+            notice_delivery=deliver,
+        )
+        base._runtime_kv = JsonKeyValueStore(self.root / "sync-kv.json")
+        host = RuntimeInstanceHost(
+            base, RuntimeInstanceSpec("rti_local", "opencode", "Test")
+        )
+        provider = OpenCodeProvider(
+            environment=self.env,
+            client_factory=self.client,
+            service_launcher=self.launcher,
+        )
+        values = {"executablePath": str(self.cli)}
+
+        async def make():
+            config = await provider.validate_config(values)
+            return await provider.create_runtime(
+                replace(config, runtime_id="rti_local"), host
+            )
+
+        if self.runtime:
+            await self.runtime.stop()
+        if first:
+            self.runtime = await make()
+            with pytest.raises(SourceIdentityError) as caught:
+                await self.runtime.start()
+            assert caught.value.allowed_decisions == ("new",)
+            values.update(
+                sourceDecision="new", sourceConfirmation=caught.value.challenge_token
+            )
+        self.runtime = await make()
+        await self.runtime.start()
+        assert self.child.poll() is None
+        return self.runtime
+
+    async def wait_for(self, status, *, after=None):
+        async with asyncio.timeout(20):
+            while True:
+                state = await self.runtime.get_session_state(AA, self.native)
+                if state and state.status == status:
+                    stamp = state.metadata["nativeStamp"]
+                    if after is None or stamp.get("busy") != after:
+                        return state
+                await asyncio.sleep(0.05)
+
+    async def send(self, text, **kwargs):
+        return await self.runtime.start_turn(
+            AA, self.native, text, client_message_id=text, **kwargs
+        )
+
+
+@contextlib.asynccontextmanager
+async def isolated_service(tmp_path):
+    model = LocalModel()
+    with ThreadingHTTPServer(("127.0.0.1", 0), model.handler()) as server:
+        native = NativeHarness(tmp_path, model, server.server_port)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            await native.attach(first=True)
+            yield native
+        finally:
+            model.release.set()
+            try:
+                if native.runtime:
+                    await native.runtime.stop()
+            finally:
+                if native.child:
+                    if native.child.poll() is None:
+                        native.child.terminate()
+                    native.child.wait(timeout=10)
+                server.shutdown()
+                worker.join(timeout=2)
+
+
+def test_native_control_lifecycle(tmp_path):
+    async def run():
+        async with isolated_service(tmp_path) as h:
+            runtime = h.runtime
+            params = {
+                "cwd": str(h.project),
+                "title": "Synthetic",
+                "client_message_id": "first",
+                "selections": SELECTION,
+            }
+            first = await runtime.create_and_start_session(AA, "hello", **params)
+            assert first.ok and first.result["accepted"]
+            h.native = first.result["externalSessionId"]
+            state = await h.wait_for("idle")
+            assert (
+                state.selections == SELECTION
+                and state.status_reason == "opencode_execution_succeeded"
+            )
+            assert h.model.calls > 0
+            original_writes = list(h.writes)
+            retry = await runtime.create_and_start_session(
+                AA, "hello", runtime_options={"reconcileOnly": True}, **params
+            )
+            assert (
+                retry.ok
+                and retry.result["nativeMessageId"] == first.result["nativeMessageId"]
+            )
+            assert h.writes == original_writes
+
+            h.model.pause()
+            assert (await h.send("hold", selections={"agent": "build"})).ok
+            busy = await h.wait_for("running")
+            assert busy.selections["agent"] == "build"
+            assert await asyncio.to_thread(h.model.entered.wait, 5)
+            if (await runtime._client.inbox(h.native))["data"]:
+                # 2.2.6 can execute the system reminder before the actual
+                # queued message. Early controls must not freeze the binding.
+                with pytest.raises(RuntimeConflictError, match="still delivering"):
+                    await runtime.steer_turn(
+                        AA, h.native, "early", client_message_id="early"
+                    )
+            h.model.release.set()
+            await h.wait_for("idle")
+            h.model.pause()
+            assert (await h.send("work")).ok
+            await h.wait_for("running")
+            assert await asyncio.to_thread(h.model.entered.wait, 5)
+            steer = await runtime.steer_turn(
+                AA, h.native, "steer", client_message_id="steer"
+            )
+            assert steer.ok and steer.result["accepted"]
+            h.model.release.set()
+            await h.wait_for("idle")
+            assert not (await runtime._client.inbox(h.native))["data"]
+
+            h.model.pause()
+            assert (await h.send("stop")).ok
+            await h.wait_for("running")
+            assert await asyncio.to_thread(h.model.entered.wait, 5)
+            stop = await runtime.interrupt_session(AA)
+            assert stop.ok and stop.result["interrupted"]
+            h.model.release.set()
+            stopped = await h.wait_for("idle")
+            assert stopped.status_reason == "opencode_execution_interrupted"
+
+            h.model.fail = True
+            assert (await h.send("fail")).ok
+            failed = await h.wait_for("error")
+            assert failed.status_reason == "opencode_execution_failed"
+            h.model.fail = False
+            h.lose_next_prompt = True
+            uncertain = await h.send("continue")
+            assert not uncertain.ok and uncertain.result["deliveryStatus"] == "unknown"
+            state = await h.wait_for(
+                "idle", after=failed.metadata["nativeStamp"]["busy"]
+            )
+            assert state.status_reason == "opencode_execution_succeeded"
+
+            writes = list(h.writes)
+            runtime = await h.attach()
+            await h.wait_for("idle")
+            recovered = await h.send("continue")
+            assert (
+                recovered.ok
+                and recovered.result["nativeMessageId"] == uncertain.result["inboxId"]
+            )
+            assert h.writes == writes
+            history = (await runtime._client.message_page(h.native, limit=100))["data"]
+            users = [m for m in history if m["type"] == "user"]
+            assert [m["text"] for m in users] == [
+                "hello",
+                "hold",
+                "work",
+                "steer",
+                "stop",
+                "fail",
+                "continue",
+            ]
+            assert users[3]["id"] == steer.result["nativeMessageId"]
+            assert any(i["method"] == "timeline.sync" for i in h.sent)
+            assert any(i["method"] == "session.state.updated" for i in h.sent)
+
+    asyncio.run(run())

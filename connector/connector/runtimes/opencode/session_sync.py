@@ -83,11 +83,16 @@ def _active(value: Any, native_id: str) -> bool:
     return native_id in rows
 
 
+def _is_agent_reminder(row: dict[str, Any]) -> bool:
+    return row.get("type") == "synthetic" and row.get("delivery") == "steer"
+
+
 def _pending_count(value: Any, native_id: str, *, prefix: str, limit: int) -> int:
     rows = _data(value, list)
     if len(rows) > limit:
         raise OpenCodeProtocolError()
     seen = set()
+    reminders = 0
     for row in rows:
         if not isinstance(row, dict) or row.get("sessionID") != native_id:
             raise OpenCodeProtocolError()
@@ -95,7 +100,12 @@ def _pending_count(value: Any, native_id: str, *, prefix: str, limit: int) -> in
         if not row_id.startswith(prefix) or row_id in seen:
             raise OpenCodeProtocolError()
         seen.add(row_id)
-    return len(rows)
+        # Switching Plan/Build enqueues a synthetic steer for the *next*
+        # prompt. It cannot run on its own. Still validate scope, uniqueness
+        # and limits above, and keep real user steers blocking while queued.
+        if prefix == "msg_" and _is_agent_reminder(row):
+            reminders += 1
+    return len(rows) - reminders
 
 
 def _notifications(meta: SessionMeta, state: SessionState) -> list[dict[str, Any]]:

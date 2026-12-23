@@ -341,6 +341,32 @@ def test_pending_rows_are_scope_checked_without_interpreting_their_private_body(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("with_user", [False, True])
+def test_plan_switch_reminder_allows_next_prompt_but_keeps_queued_user_steer(with_user):
+    async def run():
+        values = responses()
+        values[PATHS[0]]["data"]["outcome"] = "succeeded"
+        values[PATHS[1]] = {"data": {}}
+        reminder = {
+            "sessionID": NATIVE_ID,
+            "id": "msg_reminder",
+            "type": "synthetic",
+            "delivery": "steer",
+        }
+        rows = [reminder]
+        if with_user:
+            rows.append({**reminder, "id": "msg_user", "type": "user"})
+        values[PATHS[2]] = {"data": rows}
+        values[PATHS[3]] = values[PATHS[4]] = {"data": []}
+        _, _, _, _, _, client, sync, _ = await setup(values=values)
+        async with client:
+            result = await sync.reconcile(NATIVE_ID)
+        assert result.state.status == ("pending" if with_user else "idle")
+        assert result.state.metadata["inboxCount"] == int(with_user)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "outcome,active,inbox,status",
     [

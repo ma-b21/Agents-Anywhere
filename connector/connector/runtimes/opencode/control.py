@@ -23,7 +23,12 @@ from connector.runtimes.opencode.errors import (
     OpenCodeProtocolError,
     OpenCodeTransportError,
 )
-from connector.runtimes.opencode.session_sync import _active, _data, _pending_count
+from connector.runtimes.opencode.session_sync import (
+    _active,
+    _data,
+    _is_agent_reminder,
+    _pending_count,
+)
 from connector.runtimes.opencode.sessions import _text, parse_native_session
 from connector.runtimes.opencode.state import ActivityObservation, project_session_state
 
@@ -688,6 +693,33 @@ class OpenCodeControl:
             raise OpenCodeProtocolError()
         return _text(message.get("id"))
 
+    async def _awaiting_delivery(self, native, detail):
+        # Native can start the agent-switch reminder before moving our user
+        # message out of the inbox. A changing busy stamp in this interval is
+        # not sufficient to claim control or to permanently revoke it.
+        if not detail.stamp.busy_outstanding:
+            return False
+        inbox = await self.client.inbox(native)
+        self.check()
+        if _pending_count(inbox, native, prefix="msg_", limit=100000) != 1:
+            return False
+        row = next(item for item in inbox["data"] if not _is_agent_reminder(item))
+        msg = row.get("id")
+        if not isinstance(msg, str) or row.get("delivery") != "queue":
+            return False
+        op = self.store.operation(self.source.generation, native, msg)
+        if not op or op["kind"] != "queue" or op["status"] != "accepted":
+            return False
+        self._admission(row, native, msg)
+        payload = row.get("payload")
+        return (
+            isinstance(payload, dict)
+            and isinstance(payload.get("text"), str)
+            and row["time"]["created"] <= detail.stamp.busy
+            and op["fingerprint"]
+            == digest(self._prompt_body(msg, payload["text"], "queue"))
+        )
+
     async def _assert_activity(self, native, detail):
         binding = self.store.binding(self.source.generation, native)
         if binding is None or binding["frozen"] or not binding["confirmed"]:
@@ -698,6 +730,13 @@ class OpenCodeControl:
         busy = detail.stamp.busy
         if head == binding["head"] and busy == binding["busy"]:
             return
+        if head == binding["head"] and (
+            await self._awaiting_delivery(native, detail)
+            or await self._head(native) != head
+        ):
+            raise RuntimeConflictError(
+                "OpenCode is still delivering the queued message; retry after delivery"
+            )
         operation = (
             self.store.operation(self.source.generation, native, head)
             if head is not None

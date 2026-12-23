@@ -327,8 +327,9 @@ class OpenCodeRuntime(AgentRuntime):
         runtime = await self.get_runtime_capabilities()
         available = False
         state = None
-        if self._control is not None:
-            native = self._control.resolve(session_id, external_session_id, owned=False)
+        control = self._control
+        if control is not None:
+            native = control.resolve(session_id, external_session_id, owned=False)
             binding = self._identity_store.controls.binding(
                 self._verified.generation, native
             )
@@ -340,7 +341,7 @@ class OpenCodeRuntime(AgentRuntime):
             )
             if available and self._writes_enabled:
                 state = await self._read_sync().rpc_state(native)
-                self._control.check()
+                control.check()
                 binding = self._identity_store.controls.binding(
                     self._verified.generation, native
                 )
