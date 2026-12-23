@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { attachmentMimeTypes, attachmentMimeAllowed } from "../src/components/session/capabilities.ts"
+import { attachmentMimeTypes, attachmentMimeAllowed, attachmentSizesAllowed } from "../src/components/session/capabilities.ts"
 
 function capability(runtime, metadata = {}, supported = true) {
   return { capabilityId: "runtime.attachment", runtime, supported, available: true, allowed: true, metadata }
@@ -27,4 +27,17 @@ test("missing, disabled and malformed restrictions fail closed", () => {
     { revision: 1, capabilities: [capability("dsh", { allowedMimeTypes: "image/*" })] }]) {
     assert.equal(attachmentMimeAllowed("image/png", attachmentMimeTypes(set, "dsh")), false)
   }
+})
+
+test("OpenCode budgets the complete attachment set before upload and after a runtime switch", () => {
+  const mb = 1024 * 1024
+  const accepted = attachmentMimeTypes({ revision: 4, capabilities: [capability("opencode", {
+    allowedMimeTypes: ["text/plain", "image/png", "image/jpeg"], maxTotalBytes: mb,
+  })] }, "opencode")
+  assert.equal(attachmentMimeAllowed("text/plain; charset=utf-8", accepted), true)
+  assert.equal(attachmentMimeAllowed("application/pdf", accepted), false)
+  assert.equal(attachmentSizesAllowed([{ size: mb - 1 }, { size: 1 }], mb), true)
+  assert.equal(attachmentSizesAllowed([{ size: mb }, { size: 1 }], mb), false)
+  assert.equal(attachmentSizesAllowed([{ size: 0 }], mb), false)
+  assert.equal(attachmentSizesAllowed([{ size: mb + 1 }]), true)
 })

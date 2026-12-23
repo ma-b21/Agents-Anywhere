@@ -65,3 +65,9 @@ export function attachmentMimeTypes(
 export function attachmentMimeAllowed(mediaType: string, allowedMimeTypes: readonly string[] | undefined): boolean {
   return allowedMimeTypes === undefined || allowedMimeTypes.includes(mediaType.split(";", 1)[0]!.trim().toLowerCase())
 }
+
+export function attachmentSizesAllowed(files: readonly { size: number }[], maxTotalBytes?: number): boolean {
+  if (maxTotalBytes === undefined) return true
+  return files.every((file) => Number.isSafeInteger(file.size) && file.size > 0) &&
+    files.reduce((total, file) => total + file.size, 0) <= maxTotalBytes
+}

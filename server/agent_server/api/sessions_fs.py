@@ -19,6 +19,7 @@ from agent_server.services.attachments import (
     LOCAL_FILE_TOKEN_KIND,
     AttachmentService,
 )
+from agent_server.services.opencode_attachments import MAX_TOTAL_BYTES, validate_file
 
 router = APIRouter(prefix="/sessions", tags=["session-files"])
 
@@ -121,13 +122,30 @@ async def create_attachments(
             detail=f"at most {MAX_UPLOAD_FILES_PER_REQUEST} files per request",
         )
     try:
-        await db.get_session(session_id, user_id=user_id)
+        session = await db.get_session(session_id, user_id=user_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="session not found") from None
 
+    # Validate the entire OpenCode batch before persisting its first file.
+    checked: list[tuple[bytes, str]] = []
+    if session.runtime == "opencode":
+        remaining = MAX_TOTAL_BYTES
+        for upload in files:
+            name = upload.filename or "attachment"
+            media_type = upload.content_type or (mimetypes.guess_type(name)[0] or "")
+            data = await upload.read(remaining + 1)
+            if len(data) > remaining:
+                raise HTTPException(status_code=413, detail="OpenCode attachments exceed 1 MiB in total")
+            try:
+                media_type = validate_file(name, media_type, len(data), data)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+            checked.append((data, media_type))
+            remaining -= len(data)
+
     results: list[UploadedAttachment] = []
-    for upload in files:
-        data = await upload.read()
+    for index, upload in enumerate(files):
+        data = checked[index][0] if checked else await upload.read()
         if len(data) == 0:
             raise HTTPException(
                 status_code=422, detail=f"file {upload.filename!r} is empty"
@@ -140,7 +158,7 @@ async def create_attachments(
                 ),
             )
         name = upload.filename or "attachment"
-        media_type = upload.content_type or (mimetypes.guess_type(name)[0] or "")
+        media_type = checked[index][1] if checked else upload.content_type or (mimetypes.guess_type(name)[0] or "")
         try:
             saved = await attachments.save_user_upload(
                 session_id=session_id,

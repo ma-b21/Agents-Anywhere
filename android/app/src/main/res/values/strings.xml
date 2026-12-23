@@ -743,5 +743,6 @@
     <string name="opencode_endpoint">Loopback address</string>
     <string name="opencode_env">Password environment variable name</string>
     <string name="opencode_user">Username</string>
+    <string name="opencode_attachment_limits">OpenCode accepts PNG, JPEG and UTF-8 text files totaling up to 1 MiB.</string>
     <string name="opencode_command_requires_session">Run commands in an existing OpenCode session without attachments.</string>
 </resources>

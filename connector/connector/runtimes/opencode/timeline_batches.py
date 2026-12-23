@@ -126,7 +126,7 @@ def plan_message_batches(
             }
             or item.role not in ("user", "assistant", "system", "tool")
             or not isinstance(item.source, dict)
-            or item.source.keys()
+            or item.source.keys() - {"clientMessageId"}
             != {"runtime", "runtimeId", "sessionId", "itemId", "itemType", "derivedKey"}
             or item.source["runtime"] != "opencode"
             or item.source["runtimeId"] != runtime_id
@@ -135,6 +135,17 @@ def plan_message_batches(
             raise OpenCodeProtocolError()
         message_id = _text(item.source["itemId"])
         if not message_id.startswith("msg_"):
+            raise OpenCodeProtocolError()
+        client_id = (
+            identity.controls.client_id(
+                source.generation, native_session_id, message_id
+            )
+            if item.role == "user"
+            else None
+        )
+        if item.source.get("clientMessageId") != client_id or (
+            "clientMessageId" in item.source and client_id is None
+        ):
             raise OpenCodeProtocolError()
         if native_message is None:
             native_message = message_id

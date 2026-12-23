@@ -183,7 +183,7 @@ export function SessionComposer({
     onDragLeave,
     onDragOver,
     onDrop,
-  } = useAttachments({ sessionId: creatingSession ? undefined : session.id, token, enabled: canUseAttachments, allowedMimeTypes })
+  } = useAttachments({ sessionId: creatingSession ? undefined : session.id, token, enabled: canUseAttachments, allowedMimeTypes, maxTotalBytes: openCode ? 1024 * 1024 : undefined })
   const canSend =
     messageAction !== null &&
     !selectionBusy &&

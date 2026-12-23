@@ -18,6 +18,11 @@ from connector.runtime_protocol.errors import (
     RuntimeInvalidRequestError,
     RuntimeUnavailableError,
 )
+from connector.runtimes.opencode.attachments import (
+    inline_files,
+    manifest,
+    native_manifest,
+)
 from connector.runtimes.opencode.control_store import digest
 from connector.runtimes.opencode.errors import (
     OpenCodeHTTPError,
@@ -36,24 +41,29 @@ from connector.runtimes.opencode.state import ActivityObservation, project_sessi
 
 
 def _input(content, client_id, attachments):
-    if attachments:
-        raise RuntimeInvalidRequestError("OpenCode attachments require the P4 adapter")
+    descriptors = manifest(attachments)
     if (
         not isinstance(content, str)
-        or not content.strip()
+        or (not content.strip() and not attachments)
         or len(content) > 262144
         or not isinstance(client_id, str)
         or not 1 <= len(client_id) <= 512
         or any(ord(c) < 32 or ord(c) == 127 for c in client_id)
     ):
         raise RuntimeInvalidRequestError(
-            "OpenCode requires text and a stable clientMessageId"
+            "OpenCode requires text or attachments and a stable clientMessageId"
         )
     try:
         content.encode("utf-8")
         client_id.encode("utf-8")
     except UnicodeError:
         raise RuntimeInvalidRequestError("Invalid OpenCode input encoding") from None
+
+    return descriptors
+
+
+def _fingerprint(value, descriptors):
+    return digest([value, descriptors] if descriptors else value)
 
 
 def _selections(selections):
@@ -87,7 +97,10 @@ def _selections(selections):
 
 
 class OpenCodeControl:
-    def __init__(self, *, client, identity, source, runtime_id, guard, request):
+    def __init__(
+        self, *, client, identity, source, runtime_id, guard, request, download=None
+    ):
+        self.download = download
         self.client, self.identity, self.source = client, identity, source
         self.runtime_id, self.guard, self.request = runtime_id, guard, request
         self.store = identity.controls
@@ -217,7 +230,7 @@ class OpenCodeControl:
         client_message_id=None,
         runtime_options=None,
     ):
-        _input(content, client_message_id, attachments)
+        descriptors = _input(content, client_message_id, attachments)
         selection = _selections(selections)
         reconcile = runtime_options == {"reconcileOnly": True}
         if runtime_options and not reconcile:
@@ -239,10 +252,17 @@ class OpenCodeControl:
             body = {"id": native, "location": {"directory": cwd}, **selection}
             if title is not None:
                 body["title"] = title
-            fingerprint = digest([body, content, client_message_id])
+            fingerprint = _fingerprint([body, content, client_message_id], descriptors)
             if reconcile:
                 return await self._reconcile_create(
-                    aa, native, client_message_id, fingerprint, body, selection, content
+                    aa,
+                    native,
+                    client_message_id,
+                    fingerprint,
+                    body,
+                    selection,
+                    content,
+                    descriptors,
                 )
             binding = self.store.bind(generation, native, aa, origin="created")
             if binding["origin"] != "created" or binding["released"]:
@@ -328,7 +348,24 @@ class OpenCodeControl:
             self.store.finish(generation, native, "create", "accepted")
             self.request(native)
             msg = "msg_" + digest([generation, native, client_message_id])[:32]
+            files = []
             if self.store.operation(generation, native, msg) is None:
+                try:
+                    files = await inline_files(
+                        self.download, self.check, aa, attachments, descriptors
+                    )
+                except (RuntimeInvalidRequestError, RuntimeUnavailableError):
+                    self.check()
+                    return self.result(
+                        aa,
+                        native,
+                        ok=False,
+                        code="opencode_attachment_failed",
+                        created=True,
+                        accepted=False,
+                        deliveryStatus="rejected",
+                        clientMessageId=client_message_id,
+                    )
                 try:
                     detail, state = await self.observe(native)
                     await self._assert_activity(native, detail)
@@ -367,11 +404,14 @@ class OpenCodeControl:
                 client_message_id,
                 "queue",
                 created=True,
+                descriptors=descriptors,
+                attachments=attachments,
+                files=files,
                 selections=selection,
             )
 
     async def _reconcile_create(
-        self, aa, native, client_id, fingerprint, body, selection, content
+        self, aa, native, client_id, fingerprint, body, selection, content, descriptors
     ):
         """Probe an earlier request without creating, selecting, sending or taking over."""
         generation = self.source.generation
@@ -399,7 +439,8 @@ class OpenCodeControl:
         if prompt and (
             prompt["kind"] != "queue"
             or prompt["clientId"] != client_id
-            or prompt["fingerprint"] != digest(self._prompt_body(msg, content, "queue"))
+            or prompt["fingerprint"]
+            != _fingerprint(self._prompt_body(msg, content, "queue"), descriptors)
             or prompt["choices"] != digest(selection)
         ):
             raise RuntimeConflictError("OpenCode first message identity conflict")
@@ -498,6 +539,9 @@ class OpenCodeControl:
         *,
         created=False,
         selections=None,
+        descriptors,
+        attachments,
+        files=None,
     ):
         generation = self.source.generation
         msg = "msg_" + digest([generation, native, client_id])[:32]
@@ -507,11 +551,24 @@ class OpenCodeControl:
                 generation,
                 native,
                 "input-" + msg,
-                digest([content, delivery]),
+                _fingerprint([content, delivery], descriptors),
                 "options",
             )
             self._options(native, msg, selections)
-        fingerprint = digest(body)
+            if descriptors:
+                if not files:
+                    raise RuntimeInvalidRequestError("Missing OpenCode attachment data")
+                # Keep only the scoped AA IDs and a digest. This separate entry
+                # survives the selection/input compaction and process restarts.
+                self.store.prepare(
+                    generation,
+                    native,
+                    "files-" + msg,
+                    digest(descriptors),
+                    "options",
+                    ",".join(ref.file_id for ref in attachments),
+                )
+        fingerprint = _fingerprint(body, descriptors)
         op, fresh = self.store.prepare(
             generation,
             native,
@@ -526,6 +583,8 @@ class OpenCodeControl:
         if was_observed:
             status = "accepted"
         if fresh:
+            if files:
+                body["files"] = files
             self.check()
             try:
                 value = _data(
@@ -581,7 +640,7 @@ class OpenCodeControl:
         cwd=None,
         delivery="queue",
     ):
-        _input(content, client_message_id, attachments)
+        descriptors = _input(content, client_message_id, attachments)
         selection = _selections(selections)
         async with self.serial(aa):
             native = self.resolve(aa, native)
@@ -598,6 +657,8 @@ class OpenCodeControl:
                     content,
                     client_message_id,
                     delivery,
+                    descriptors=descriptors,
+                    attachments=attachments,
                     selections=selection,
                 )
             creation = self.store.operation(self.source.generation, native, "create")
@@ -609,7 +670,7 @@ class OpenCodeControl:
                 self.source.generation,
                 native,
                 "input-" + msg,
-                digest([content, delivery]),
+                _fingerprint([content, delivery], descriptors),
                 "options",
             )
             options = self.store.operation(
@@ -624,6 +685,9 @@ class OpenCodeControl:
                     "Retry the original OpenCode selections explicitly to reconcile their outcome"
                 )
             self._options(native, msg, selection)
+            files = await inline_files(
+                self.download, self.check, aa, attachments, descriptors
+            )
             detail, state = await self.observe(native)
             await self._assert_activity(native, detail)
             if cwd is not None and cwd != detail.cwd:
@@ -666,7 +730,15 @@ class OpenCodeControl:
                         "OpenCode execution started during selection update"
                     )
             return await self._prompt(
-                aa, native, content, client_message_id, delivery, selections=selection
+                aa,
+                native,
+                content,
+                client_message_id,
+                delivery,
+                selections=selection,
+                descriptors=descriptors,
+                attachments=attachments,
+                files=files,
             )
 
     def _options(self, native, msg, selections):
@@ -726,12 +798,17 @@ class OpenCodeControl:
             return False
         self._admission(row, native, msg)
         payload = row.get("payload")
+        if not isinstance(payload, dict):
+            return False
+        descriptors = native_manifest(payload.get("files", []))
         return (
-            isinstance(payload, dict)
+            descriptors is not None
             and isinstance(payload.get("text"), str)
             and row["time"]["created"] <= detail.stamp.busy
             and op["fingerprint"]
-            == digest(self._prompt_body(msg, payload["text"], "queue"))
+            == _fingerprint(
+                self._prompt_body(msg, payload["text"], "queue"), descriptors
+            )
         )
 
     async def _assert_activity(self, native, detail):

@@ -10,6 +10,7 @@ from typing import Any
 from connector.runtime_protocol import (
     CAPABILITY_CATALOG_AGENT,
     CAPABILITY_CATALOG_MODEL,
+    CAPABILITY_RUNTIME_ATTACHMENT,
     CAPABILITY_SESSION_INTERACTION_APPROVAL,
     CAPABILITY_SESSION_INTERRUPT,
     CAPABILITY_SESSION_SEND_MESSAGE,
@@ -26,6 +27,7 @@ from connector.runtime_protocol import (
 from connector.runtime_protocol.errors import RuntimeInvalidRequestError
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
+from connector.runtimes.opencode.attachments import capability_metadata
 from connector.runtimes.opencode.catalog import ProjectCatalogs
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.control import OpenCodeControl
@@ -126,6 +128,9 @@ class OpenCodeRuntime(AgentRuntime):
                     runtime="opencode",
                     runtime_id=self._config.runtime_id,
                     available=ready,
+                    metadata=capability_metadata()
+                    if capability == CAPABILITY_RUNTIME_ATTACHMENT
+                    else {},
                     unavailable_reason=None if ready else "opencode_control_not_ready",
                 )
                 for capability in (
@@ -134,6 +139,7 @@ class OpenCodeRuntime(AgentRuntime):
                     CAPABILITY_SESSION_INTERRUPT,
                     *(
                         (
+                            CAPABILITY_RUNTIME_ATTACHMENT,
                             CAPABILITY_CATALOG_MODEL,
                             CAPABILITY_CATALOG_AGENT,
                             CAPABILITY_SESSION_INTERACTION_APPROVAL,
@@ -242,6 +248,7 @@ class OpenCodeRuntime(AgentRuntime):
                         runtime_id=self._config.runtime_id,
                         guard=self._read_sync,
                         request=self._sync.request,
+                        download=self._host.attachment_download,
                     )
                     self._catalogs = ProjectCatalogs(self._control)
                     self._sync.on_catalog_change = self._catalogs.clear
@@ -381,12 +388,19 @@ class OpenCodeRuntime(AgentRuntime):
                     runtime="opencode",
                     session_id=session_id,
                     runtime_id=self._config.runtime_id,
+                    metadata=cap.metadata,
                     available=bool(
                         cap.available
                         and available
                         and state is not None
                         and (
-                            state.status == "waiting_approval"
+                            state.status in ("idle", "error")
+                            or (
+                                state.status == "running"
+                                and state.metadata.get("processActive") is True
+                            )
+                            if cap.capability_id == CAPABILITY_RUNTIME_ATTACHMENT
+                            else state.status == "waiting_approval"
                             if cap.capability_id
                             == CAPABILITY_SESSION_INTERACTION_APPROVAL
                             else state.status in ("idle", "error")

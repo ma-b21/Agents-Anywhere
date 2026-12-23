@@ -28,6 +28,10 @@ _PATH = re.compile(r"/api(?:/[A-Za-z0-9._~-]+)+\Z", re.ASCII)
 _SESSION = re.compile(r"ses[A-Za-z0-9_-]{0,253}\Z", re.ASCII)
 
 
+class _ResponseTooLarge(OpenCodeProtocolError):
+    """Only GET message pages can be split without replaying a mutation."""
+
+
 @dataclass(frozen=True, slots=True)
 class OpenCodeClientLimits:
     max_json_bytes: int = 8 * 1024 * 1024
@@ -214,7 +218,7 @@ class OpenCodeClient:
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(body) + len(chunk) > self.limits.max_json_bytes:
-                    raise OpenCodeProtocolError()
+                    raise _ResponseTooLarge()
                 body.extend(chunk)
             return decode_json(bytes(body))
         except OpenCodeProtocolError:
@@ -298,11 +302,22 @@ class OpenCodeClient:
                 seen.add(cursor)
             failure = None
             try:
-                value = await (
-                    self.session_page(limit, cursor)
-                    if session_id is None
-                    else self.message_page(session_id, limit, cursor)
-                )
+                # Native history includes base64. Keep the same cursor and
+                # byte ceiling when a page contains several large images.
+                if session_id is None:
+                    value = await self.session_page(limit, cursor)
+                else:
+                    page_limit = limit
+                    while True:
+                        try:
+                            value = await self.message_page(
+                                session_id, page_limit, cursor
+                            )
+                            break
+                        except _ResponseTooLarge:
+                            if page_limit <= 1:
+                                raise
+                            page_limit = max(1, page_limit // 2)
             except (
                 OpenCodeHTTPError,
                 OpenCodeTransportError,

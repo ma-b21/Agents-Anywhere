@@ -517,4 +517,10 @@ class ControlStore:
 
     def client_id(self, generation, native, message_id):
         op = self.operation(generation, native, message_id)
-        return op["clientId"] if op is not None else None
+        if (
+            op is None
+            or op["kind"] not in ("queue", "steer")
+            or op["status"] == "rejected"
+        ):
+            return None
+        return op["clientId"]

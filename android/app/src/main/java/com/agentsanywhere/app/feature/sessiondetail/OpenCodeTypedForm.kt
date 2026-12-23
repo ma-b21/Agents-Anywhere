@@ -192,7 +192,9 @@ internal fun evaluateOpenCodeForm(
             same == rule.equal
         }
         if (!visible) continue
-        val draft = previous[field.key] ?: OpenCodeDraft(field.initial)
+        val draft = previous[field.key] ?: OpenCodeDraft(
+            field.initial ?: if (field.type == "multiselect" && field.required && field.min == 0.0) emptyList<String>() else null,
+        )
         drafts[field.key] = draft
         val raw = draft.value
         val value = when {

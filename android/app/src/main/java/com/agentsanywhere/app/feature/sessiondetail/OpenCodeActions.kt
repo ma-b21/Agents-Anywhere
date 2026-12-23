@@ -2,6 +2,23 @@ package com.agentsanywhere.app.feature.sessiondetail
 
 import com.agentsanywhere.app.api.isOpenCodePath
 
+internal const val OPENCODE_MAX_FILE_BYTES = 1024 * 1024
+private val openCodeMimeTypes = setOf("text/plain", "image/png", "image/jpeg")
+
+internal fun openCodeMediaType(type: String) = type.substringBefore(';').trim().lowercase()
+
+internal fun openCodeFilesAllowed(files: List<Pair<String, Long>>): Boolean {
+    var remaining = OPENCODE_MAX_FILE_BYTES.toLong()
+    for ((type, size) in files) {
+        // A document provider can omit the size. Check the stream too.
+        if (openCodeMediaType(type) !in openCodeMimeTypes ||
+            size !in 0L..remaining
+        ) return false
+        remaining -= size
+    }
+    return true
+}
+
 internal enum class OpenCodeInput { Message, Command, UnsupportedCommand }
 
 internal fun openCodeInput(text: String, prepared: Boolean, hasAttachments: Boolean): OpenCodeInput = when {

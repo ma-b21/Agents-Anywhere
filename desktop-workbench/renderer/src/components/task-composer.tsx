@@ -501,7 +501,7 @@ export function TaskComposer() {
   )
   const allowedMimeTypes = React.useMemo(() => attachmentMimeTypes(runtimeCapabilities, selectedRuntimeScope), [runtimeCapabilities, selectedRuntimeScope])
   const { attachments, isDragging, add, remove, clear, onDragEnter, onDragLeave, onDragOver, onDrop,
-    attachmentsAllowed, attachmentError } = useAttachments({ enabled: canUseAttachments, allowedMimeTypes })
+    attachmentsAllowed, attachmentError } = useAttachments({ enabled: canUseAttachments, allowedMimeTypes, maxTotalBytes: isOpenCode ? 1024 * 1024 : undefined })
 
   const models = React.useMemo(
     () => modelCatalog?.models.map((item) => ({
@@ -716,7 +716,7 @@ export function TaskComposer() {
       prompt.trim(), openCodeChoices.agent, openCodeChoices.model, attachments.map((file) => file.id)]) : null
     const clientMessageId = retryKey && nativeRetry.current?.key === retryKey
       ? nativeRetry.current.id : createClientId("msg")
-    const messageText = prompt.trim() || t("attachmentOnlyPrompt")
+    const messageText = isOpenCode ? prompt.trim() : prompt.trim() || t("attachmentOnlyPrompt")
     const selectedAttachments = attachments
     const now = new Date().toISOString()
     const selections = isOpenCode ? openCodeChoices : {

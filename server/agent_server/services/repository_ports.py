@@ -537,6 +537,10 @@ class SessionRunRepository(
         media_type: str | None = None,
     ) -> dict[str, Any]: ...
 
+    async def read_uploaded_file_metadata(
+        self, *, session_id: str, file_id: str, user_id: str
+    ) -> dict[str, Any]: ...
+
     async def read_uploaded_file(
         self,
         *,

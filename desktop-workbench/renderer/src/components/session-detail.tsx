@@ -1489,7 +1489,7 @@ export function SessionDetail({
     setComposerDraftState((current) => current.sessionId === session.id && current.value === content
       ? { ...current, submission } : current)
     messageInFlightRef.current.add(session.id)
-    const messageText = content.trim() || tNew("attachmentOnlyPrompt")
+    const messageText = nativeOpenCode ? content.trim() : content.trim() || tNew("attachmentOnlyPrompt")
     timelineFollowRef.current?.resume()
     const optimisticMessage = buildOptimisticUserMessage({
       sessionId: session.id,

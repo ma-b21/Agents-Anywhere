@@ -128,6 +128,9 @@ import com.agentsanywhere.app.feature.sessiondetail.EffectiveCapabilities
 import com.agentsanywhere.app.feature.sessiondetail.OpenCodeInput
 import com.agentsanywhere.app.feature.sessiondetail.openCodeInput
 import com.agentsanywhere.app.feature.sessiondetail.openCodeActions
+import com.agentsanywhere.app.feature.sessiondetail.openCodeFilesAllowed
+import com.agentsanywhere.app.feature.sessiondetail.openCodeMediaType
+import com.agentsanywhere.app.feature.sessiondetail.OPENCODE_MAX_FILE_BYTES
 import com.agentsanywhere.app.feature.sessions.NewSessionSelections
 import com.agentsanywhere.app.feature.sessions.firstMessageRequest
 import com.agentsanywhere.app.feature.sessions.NewSessionModelCatalog
@@ -525,7 +528,7 @@ fun SessionDetailScreen(
         if (id == null && preparedSession != null) {
             scope.launch {
                 val uploadPart = try {
-                    withContext(Dispatchers.IO) { context.uploadPart(attachment) }
+                    withContext(Dispatchers.IO) { context.uploadPart(attachment, openCode) }
                 } catch (error: Exception) {
                     updateAttachment(attachment.id) {
                         it.copy(
@@ -548,7 +551,7 @@ fun SessionDetailScreen(
         if (id == null) return
         scope.launch {
             val uploadPart = try {
-                withContext(Dispatchers.IO) { context.uploadPart(attachment) }
+                withContext(Dispatchers.IO) { context.uploadPart(attachment, openCode) }
             } catch (error: Exception) {
                 updateAttachment(attachment.id) {
                     it.copy(
@@ -612,7 +615,16 @@ fun SessionDetailScreen(
         }
     }
 
+    fun checkAttachmentBudget(files: List<PendingAttachment>): Boolean {
+        if (openCode && !openCodeFilesAllowed(files.map { it.mediaType to (it.remote?.size ?: it.size) })) {
+            showError(context.getString(R.string.opencode_attachment_limits))
+            return false
+        }
+        return true
+    }
+
     fun attachPending(picked: List<PendingAttachment>) {
+        if (!checkAttachmentBudget(attachments + picked)) return
         val remainingSlots = MAX_ATTACHMENT_FILES - attachments.size
         if (remainingSlots <= 0) {
             showError(context.getString(R.string.session_attachment_limit, MAX_ATTACHMENT_FILES))
@@ -768,6 +780,7 @@ fun SessionDetailScreen(
 
     fun sendText(text: String) {
         if (messageInFlight || state.sending || state.interrupting || state.commandExecuting || state.selectionUpdating) return
+        if (!checkAttachmentBudget(attachments)) return
         val pending = preparedSession
         if (pending != null) {
             if (preparedSessionCreating) return
@@ -784,12 +797,17 @@ fun SessionDetailScreen(
                 val inlineAttachments = try {
                     withContext(Dispatchers.IO) {
                         pendingAttachments.map { attachment ->
-                            context.uploadPart(attachment).toNewSessionAttachmentPart()
+                            context.uploadPart(attachment, openCode).toNewSessionAttachmentPart()
                         }
                     }
                 } catch (error: Exception) {
                     preparedSessionCreating = false
                     showError(error.message ?: context.getString(R.string.session_attachment_read_failed))
+                    return@launch
+                }
+                if (openCode && !openCodeFilesAllowed(inlineAttachments.map { it.mediaType to it.bytes.size.toLong() })) {
+                    preparedSessionCreating = false
+                    showError(context.getString(R.string.opencode_attachment_limits))
                     return@launch
                 }
                 val optimisticAttachments = pendingAttachments.mapNotNull { attachment ->
@@ -2427,15 +2445,27 @@ private fun Context.pendingAttachment(uri: Uri): PendingAttachment? {
     )
 }
 
-private fun Context.uploadPart(attachment: PendingAttachment): UploadFilePart {
+private fun Context.uploadPart(attachment: PendingAttachment, openCode: Boolean): UploadFilePart {
     val bytes = contentResolver.openInputStream(attachment.uri)?.use { input ->
-        input.readBytes()
+        if (openCode) {
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count == -1) break
+                if (count == 0 || output.size() + count > OPENCODE_MAX_FILE_BYTES) {
+                    throw IllegalStateException(getString(R.string.opencode_attachment_limits))
+                }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        } else input.readBytes()
     } ?: throw IllegalStateException(getString(R.string.session_upload_file_read_failed, attachment.name))
     if (bytes.isEmpty()) throw IllegalStateException(getString(R.string.session_upload_file_empty, attachment.name))
     if (bytes.size > MAX_ATTACHMENT_BYTES) {
         throw IllegalStateException(getString(R.string.session_attachment_file_too_large, attachment.name))
     }
-    val mediaType = attachment.mediaType.trim().lowercase()
+    val mediaType = if (openCode) openCodeMediaType(attachment.mediaType) else attachment.mediaType.trim().lowercase()
     if (!isValidAttachmentMediaType(mediaType)) {
         throw IllegalStateException(getString(R.string.session_attachment_media_type_invalid, attachment.name))
     }

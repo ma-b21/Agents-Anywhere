@@ -6,6 +6,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpenCodeActionsTest {
+    @Test fun attachmentLimitCountsAllFilesAndChecksMimeType() {
+        assertEquals("text/plain", openCodeMediaType(" TEXT/PLAIN; charset=UTF-8"))
+        val max = OPENCODE_MAX_FILE_BYTES.toLong()
+        assertTrue(openCodeFilesAllowed(listOf("image/jpeg" to (max - 1), "text/plain; charset=UTF-8" to 1L)))
+        assertFalse(openCodeFilesAllowed(listOf("image/png" to max, "image/png" to 1L)))
+        assertFalse(openCodeFilesAllowed(listOf("image/gif" to 1L)))
+        assertFalse(openCodeFilesAllowed(listOf("text/plain" to Long.MAX_VALUE)))
+    }
+
     private val id = "session"
     private val runtimeId = "rti_instance"
 

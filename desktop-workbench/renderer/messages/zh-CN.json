@@ -372,6 +372,7 @@
       "attach": "添加附件",
       "attachmentLimit": "最多 {count} 个文件",
       "attachmentsUnsupported": "当前 Runtime 不支持附件。请移除附件或切换其他 Runtime。",
+      "attachmentSizeLimit": "请选择非空文件，附件总大小不能超过 {size}。",
       "attachmentTypesUnsupported": "仅支持以下附件类型：{types}。",
       "createSession": "创建会话",
       "creating": "正在创建会话...",

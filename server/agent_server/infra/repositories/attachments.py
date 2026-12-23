@@ -50,6 +50,15 @@ class AttachmentRepositoryMixin:
             media_type=media_type,
         )
 
+    async def read_uploaded_file_metadata(
+        self, *, session_id: str, file_id: str, user_id: str
+    ) -> dict[str, Any]:
+        return await self.attachments.user_file_metadata(
+            session_id=session_id,
+            file_id=file_id,
+            user_id=user_id,
+        )
+
     async def read_uploaded_file(
         self, *, session_id: str, file_id: str, user_id: str
     ) -> dict[str, Any]:

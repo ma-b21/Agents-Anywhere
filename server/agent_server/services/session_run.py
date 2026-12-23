@@ -51,6 +51,7 @@ from agent_server.services.effective_capabilities import (
     derive_session_effective_capabilities,
     read_session_capability_facts,
 )
+from agent_server.services.opencode_attachments import MAX_TOTAL_BYTES, validate_file
 from agent_server.services.repository_ports import SessionRunRepository
 from agent_server.services.session_control import SessionControl
 
@@ -191,8 +192,9 @@ class SessionRunService:
             raise SessionRunConflictError("connector is offline")
         if payload.runtime == "opencode":
             _require_opencode_id(payload.clientMessageId)
-            _require_opencode_content(payload.content)
+            _require_opencode_content(payload.content, has_files=bool(payload.attachments))
             _require_opencode_selections(payload.selections)
+            _opencode_inline_manifest(payload.attachments)
             if payload.runtimeOptions:
                 raise SessionRunInvalidConfigError("Unsupported OpenCode runtime options")
             # A UI feature marker is not evidence that native writes have passed
@@ -438,6 +440,10 @@ class SessionRunService:
             "clientMessageId": payload.clientMessageId,
             "runtimeOptions": {"reconcileOnly": True},
         }
+        if payload.attachments:
+            # A replay never receives a usable download reference. The GET-only
+            # Connector check compares names, sizes, MIME types and SHA-256s.
+            params["attachments"] = _opencode_inline_manifest(payload.attachments)
         try:
             result = await self._manager.request(
                 session.connectorId, "session.create", params, timeout=30
@@ -618,7 +624,7 @@ class SessionRunService:
             raise SessionRunConflictError("session is read-only until takeover is enabled")
         if session.runtime == "opencode":
             _require_opencode_id(payload.clientMessageId)
-            _require_opencode_content(payload.content)
+            _require_opencode_content(payload.content, has_files=bool(payload.attachments))
             _require_opencode_selections(payload.selections)
         elif payload.selections:
             raise SessionRunInvalidConfigError("Inline selections require OpenCode")
@@ -652,6 +658,7 @@ class SessionRunService:
                 session_id=session_id,
                 user_id=user_id,
                 file_ids=[a.fileId for a in payload.attachments],
+                metadata_only=session.runtime == "opencode",
             )
             await self._require_session_capability(
                 session,
@@ -659,6 +666,8 @@ class SessionRunService:
                 user_id=user_id,
                 attachment_media_types=[item["mediaType"] for item in attachment_payloads],
             )
+            if session.runtime == "opencode":
+                _check_opencode_uploads(attachment_payloads)
             params["attachments"] = attachment_payloads
             params["timelineAttachments"] = [_timeline_attachment_payload(item) for item in attachment_payloads]
 
@@ -923,7 +932,7 @@ class SessionRunService:
             raise SessionRunConflictError("session is not running")
         if session.runtime == "opencode":
             _require_opencode_id(payload.clientMessageId)
-            _require_opencode_content(payload.content)
+            _require_opencode_content(payload.content, has_files=bool(payload.attachments))
         await self._require_session_capability(
             session,
             SESSION_STEER,
@@ -948,6 +957,7 @@ class SessionRunService:
                 session_id=session_id,
                 user_id=user_id,
                 file_ids=[attachment.fileId for attachment in payload.attachments],
+                metadata_only=session.runtime == "opencode",
             )
             await self._require_session_capability(
                 session,
@@ -955,6 +965,8 @@ class SessionRunService:
                 user_id=user_id,
                 attachment_media_types=[item["mediaType"] for item in attachment_payloads],
             )
+            if session.runtime == "opencode":
+                _check_opencode_uploads(attachment_payloads)
             params["attachments"] = attachment_payloads
             params["timelineAttachments"] = [
                 _timeline_attachment_payload(item) for item in attachment_payloads
@@ -1153,11 +1165,13 @@ class SessionRunService:
         session_id: str,
         user_id: str,
         file_ids: list[str],
-    ) -> list[PersistedInlineAttachment]:
+        metadata_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        read = self._store.read_uploaded_file_metadata if metadata_only else self._store.read_uploaded_file
         payloads: list[dict[str, Any]] = []
         for file_id in file_ids:
             try:
-                metadata = await self._store.read_uploaded_file(
+                metadata = await read(
                     session_id=session_id,
                     file_id=file_id,
                     user_id=user_id,
@@ -1185,7 +1199,7 @@ class SessionRunService:
         session_id: str,
         user_id: str,
         attachments: list[InlineAttachmentRef],
-    ) -> list[dict[str, Any]]:
+    ) -> list[PersistedInlineAttachment]:
         """Persist create-and-start inline attachments into session file storage.
 
         Side effects:
@@ -1201,7 +1215,8 @@ class SessionRunService:
                 user_id=user_id,
                 name=attachment.name,
                 data=data,
-                media_type=attachment.mediaType,
+                media_type=attachment.mediaType.split(";", 1)[0].strip().lower()
+                if session_id.startswith("opencode-") else attachment.mediaType,
             )
             persisted.append(
                 PersistedInlineAttachment(
@@ -1307,9 +1322,46 @@ def _require_opencode_selections(values: dict[str, str | None]) -> None:
         raise SessionRunInvalidConfigError("Invalid OpenCode agent or model selection")
 
 
-def _require_opencode_content(value: str) -> None:
-    if not value.strip() or len(value) > 262144:
-        raise SessionRunInvalidConfigError("OpenCode requires a non-empty prompt up to 262144 characters")
+def _check_opencode_uploads(items: list[dict[str, Any]]) -> None:
+    total = 0
+    ids = set()
+    for item in items:
+        try:
+            validate_file(item["name"], item["mediaType"], item["size"])
+        except ValueError as error:
+            raise SessionRunInvalidConfigError(str(error)) from None
+        if item["fileId"] in ids:
+            raise SessionRunInvalidConfigError("Duplicate OpenCode attachment")
+        ids.add(item["fileId"])
+        total += item["size"]
+        if total > MAX_TOTAL_BYTES:
+            raise SessionRunInvalidConfigError("OpenCode attachments exceed 1 MiB in total")
+
+
+def _opencode_inline_manifest(files: list[InlineAttachmentRef]) -> list[dict[str, Any]]:
+    """Check the full request before creating a platform session or writing files."""
+    result = []
+    total = 0
+    for index, file in enumerate(files):
+        if len(file.contentBase64) > 4 * ((MAX_TOTAL_BYTES - total + 2) // 3):
+            raise SessionRunInvalidConfigError("OpenCode attachments exceed 1 MiB in total")
+        data = _decode_inline_attachment(file)
+        total += len(data)
+        try:
+            mime = validate_file(file.name, file.mediaType, len(data), data)
+        except ValueError as error:
+            raise SessionRunInvalidConfigError(str(error)) from None
+        result.append({
+            "fileId": f"file_replay_{index}", "name": file.name, "mediaType": mime,
+            "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    _check_opencode_uploads(result)
+    return result
+
+
+def _require_opencode_content(value: str, *, has_files: bool = False) -> None:
+    if (not value.strip() and not has_files) or len(value) > 262144:
+        raise SessionRunInvalidConfigError("OpenCode requires text up to 262144 characters or attachments")
     try:
         value.encode("utf-8")
     except UnicodeError as exc:

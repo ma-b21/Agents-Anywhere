@@ -9,6 +9,14 @@ class OpenCodeTypedFormTest {
         mapOf("component" to "typedForm", "version" to 1L, "fields" to fields.map { JSONObject(it).toMap() }),
     )
 
+    @Test fun requiredEmptyMultiSelectIsAnAnswerButOptionalAbsenceIsOmitted() {
+        val fields = requireNotNull(parse(
+            """{"key":"a","type":"multiselect","required":true,"options":[],"minItems":0}""",
+            """{"key":"b","type":"multiselect","required":false,"options":[]}""",
+        ))
+        assertEquals(mapOf("a" to emptyList<String>()), evaluateOpenCodeForm(fields).payload?.get("answers"))
+    }
+
     private val toggle = """{"key":"show","type":"boolean","required":true,"default":false}"""
     private val count = """{"key":"n","type":"integer","minimum":-1,"maximum":2,"required":true,"default":0}"""
 

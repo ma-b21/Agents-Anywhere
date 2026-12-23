@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from connector.runtime_protocol import RuntimeTimelineItem, timeline_content_hash
+from connector.runtimes.opencode.attachments import linked_files
 from connector.runtimes.opencode.errors import OpenCodeProtocolError
 from connector.runtimes.opencode.identity import (
     MAX_SAFE_INTEGER,
@@ -338,8 +339,10 @@ def project_native_message(
         first_order_seq,
         revision,
     )
-    client_id = identity.controls.client_id(
-        source.generation, native_session_id, message_id
+    client_id = (
+        identity.controls.client_id(source.generation, native_session_id, message_id)
+        if native_type == "user"
+        else None
     )
     if native_type == "assistant":
         parts = value.get("content")
@@ -453,6 +456,18 @@ def project_native_message(
                 ]
                 if len(content["attachments"]) != len(files):
                     raise OpenCodeProtocolError()
+                if client_id is not None:
+                    refs = linked_files(
+                        identity.controls,
+                        source.generation,
+                        native_session_id,
+                        message_id,
+                        files,
+                    )
+                    if refs is not None:
+                        content["attachments"] = refs
+                        if not value.get("agents") and not value.get("skills"):
+                            gap = None
         projection.emit(
             "message",
             0,

@@ -7,7 +7,9 @@ an existing registration, an OpenCode DB or a project from the parent process.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import subprocess
@@ -23,6 +25,7 @@ from test_notice_delivery import receipt
 
 from connector.core.json_kv import JsonKeyValueStore
 from connector.runtime_protocol import (
+    RuntimeAttachment,
     RuntimeCatalogContext,
     RuntimeConflictError,
     RuntimeInstanceSpec,
@@ -110,6 +113,8 @@ def isolated_environment(root, port):
                 "models": {
                     "aa-test": {
                         "name": "AA test",
+                        "attachment": True,
+                        "modalities": {"input": ["text", "image"], "output": ["text"]},
                         "variants": {"fast": {"temperature": 0.1}},
                     }
                 },
@@ -134,6 +139,7 @@ def isolated_environment(root, port):
 
 class LocalModel:
     def __init__(self):
+        self.messages = []
         self.entered = threading.Event()
         self.release = threading.Event()
         self.release.set()
@@ -166,6 +172,7 @@ class LocalModel:
                 payload = json.loads(self.rfile.read(size))
                 if payload.get("model") != "aa-test" or not payload.get("stream"):
                     return self.send_error(400)
+                model.messages = payload.get("messages", [])
                 model.calls += 1
                 model.entered.set()
                 if model.fail or not model.release.wait(timeout=25):
@@ -596,5 +603,113 @@ def test_native_questions_and_permission(tmp_path):
                 "n": 0,
             }
             await h.wait_for("idle")
+
+    asyncio.run(run())
+
+
+def test_native_only_attachments_and_steer_survive_reconnect(tmp_path):
+    async def run():
+        async with isolated_service(tmp_path) as h:
+            runtime = h.runtime
+            png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            jpg = (
+                "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRo"
+                "fHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIR"
+                "whMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/w"
+                "AARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAA"
+                "AAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD"
+                "/2gAMAwEAAhEDEQA/AL+AD//Z"
+            )
+            data = [
+                ("图 片.png", "image/png", base64.b64decode(png)),
+                ("相片.jpg", "image/jpeg", base64.b64decode(jpg)),
+                ("文件 名.txt", "text/plain", "合成文本 42".encode()),
+            ]
+            files = tuple(
+                RuntimeAttachment(
+                    f"file_{i}", name, mime, len(body), hashlib.sha256(body).hexdigest()
+                )
+                for i, (name, mime, body) in enumerate(data)
+            )
+
+            async def download(aa, key):
+                assert aa == AA
+                _name, mime, body = data[int(key[-1])]
+                return body, "ascii", mime
+
+            downloader = AsyncMock(side_effect=download)
+            runtime._host.base._attachment_downloader = downloader
+            params = {
+                "cwd": str(h.project),
+                "title": "Files",
+                "client_message_id": "first",
+                "selections": SELECTION,
+            }
+            first = await runtime.create_and_start_session(
+                AA, "", attachments=files, **params
+            )
+            assert first.ok
+            h.native = first.result["externalSessionId"]
+            await h.wait_for("idle")
+            prompts = json.dumps(h.model.messages, ensure_ascii=False)
+            assert "合成文本 42" in prompts and "文件 名.txt" in prompts
+            assert "data:image/png;base64," + png in prompts
+            assert "data:image/jpeg;base64," + jpg in prompts
+            history = (
+                await runtime._client.message(h.native, first.result["nativeMessageId"])
+            )["data"]
+            assert history["text"] == "" and [
+                item["name"] for item in history["files"]
+            ] == [x[0] for x in data]
+            before = list(h.writes)
+            replay = await runtime.create_and_start_session(
+                AA,
+                "",
+                attachments=tuple(
+                    replace(f, file_id=f"file_replay_{i}") for i, f in enumerate(files)
+                ),
+                runtime_options={"reconcileOnly": True},
+                **params,
+            )
+            assert replay.ok and h.writes == before and downloader.await_count == 3
+            h.model.pause()
+            assert (await h.send("hold for file")).ok
+            await h.wait_for("running")
+            assert await asyncio.to_thread(h.model.entered.wait, 5)
+            steer = await runtime.steer_turn(
+                AA, h.native, "", attachments=files[2:], client_message_id="file-steer"
+            )
+            assert steer.ok
+            h.model.release.set()
+            await h.wait_for("idle")
+            assert downloader.await_count == 4
+            before = list(h.writes)
+            runtime = await h.attach()
+            await h.wait_for("idle")
+            retry = await runtime.steer_turn(
+                AA, h.native, "", attachments=files[2:], client_message_id="file-steer"
+            )
+            assert retry.ok and h.writes == before
+            assert retry.result["nativeMessageId"] == steer.result["nativeMessageId"]
+            assert (await h.send("continue after files")).ok
+            await h.wait_for("idle")
+            async with asyncio.timeout(12):
+                while True:
+                    echoes = {
+                        item["source"].get("clientMessageId"): item
+                        for event in h.sent
+                        if event["method"] == "timeline.sync"
+                        for item in event["params"]["items"]
+                        if item.get("role") == "user"
+                    }
+                    if {"first", "hold for file", "file-steer"} <= echoes.keys():
+                        break
+                    await asyncio.sleep(0.1)
+            assert echoes["first"]["content"]["text"] == ""
+            assert (
+                echoes["file-steer"]["content"]["attachments"][0]["fileId"] == "file_2"
+            )
+            assert png not in repr(h.sent) and jpg not in repr(h.sent)
+            assert "合成文本 42" not in repr(h.sent)
 
     asyncio.run(run())

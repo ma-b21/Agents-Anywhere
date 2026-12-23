@@ -146,6 +146,15 @@ def canonical_timeline_item(
         **({"gap": gap} if partial else {}),
     }
     status = _STATUS[item.status]
+    # Only the scoped AA admission log can bind an optimistic message. Do
+    # not pass through a client ID supplied by a native event or projection.
+    client_id = (
+        identity.controls.client_id(
+            source.generation, native_session_id, native_message
+        )
+        if item.role == "user" and item.type == kind == "message"
+        else None
+    )
     result = replace(
         item,
         status=status,
@@ -157,6 +166,7 @@ def canonical_timeline_item(
             "sessionId": native_session_id,
             "itemId": native_message,
             "itemType": kind,
+            **({"clientMessageId": client_id} if client_id is not None else {}),
             "derivedKey": json.dumps(
                 [kind, key], ensure_ascii=False, separators=(",", ":")
             ),

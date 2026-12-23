@@ -23,6 +23,10 @@ async def download_attachment(
     http_client_factory: HttpClientFactory,
 ) -> tuple[bytes, str, str]:
     """Pull a user-uploaded attachment by session_id and file_id."""
+    if session_id.startswith("opencode-"):
+        return await _bounded_opencode_attachment(
+            server_url, session_id, file_id, access_token_provider, http_client_factory
+        )
     access_token = await access_token_provider()
     timeout = httpx.Timeout(300.0, connect=30.0)
     async with http_client_factory(timeout) as client:
@@ -66,6 +70,33 @@ async def download_attachment(
             media_type,
         )
         return response.content, name, media_type
+
+
+async def _bounded_opencode_attachment(
+    server_url, session_id, file_id, access_token_provider, http_client_factory
+):
+    """Inline OpenCode prompts are bounded even if the HTTP response lies."""
+    from connector.runtimes.opencode.attachments import MAX_BYTES
+
+    url = api_v2_url(server_url, f"/connector/sessions/{session_id}/attachments/{file_id}/content")
+    async with http_client_factory(httpx.Timeout(20.0)) as client:
+        for retry in (False, True):
+            token = await access_token_provider(force=True) if retry else await access_token_provider()
+            async with client.stream(
+                "GET", url, headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"},
+                follow_redirects=False,
+            ) as response:
+                if response.status_code == 401:
+                    continue
+                if response.status_code != 200 or response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise ConnectorNetworkError("OpenCode attachment download failed")
+                data = bytearray()
+                async for chunk in response.aiter_bytes(65536):
+                    if len(data) + len(chunk) > MAX_BYTES:
+                        raise ConnectorNetworkError("OpenCode attachment exceeds transfer limit")
+                    data.extend(chunk)
+                return bytes(data), file_id, response.headers.get("Content-Type", "")
+    raise ConnectorAuthenticationError("connector credential no longer valid")
 
 
 async def upload_prepared_download(

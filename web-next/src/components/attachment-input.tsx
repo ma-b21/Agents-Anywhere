@@ -16,7 +16,7 @@ import {
 import { dashboardApi } from "@/features/dashboard/api"
 import type { UploadedAttachment } from "@/features/dashboard/types"
 import { cn } from "@/lib/utils"
-import { attachmentMimeAllowed } from "@/components/session/capabilities"
+import { attachmentMimeAllowed, attachmentSizesAllowed } from "@/components/session/capabilities"
 import { useTranslations } from "next-intl"
 
 const MAX_ATTACHMENT_FILES = 5
@@ -58,6 +58,7 @@ type AttachmentPreviewListProps = {
 }
 
 type UseAttachmentsOptions = {
+  maxTotalBytes?: number
   enabled?: boolean
   allowedMimeTypes?: readonly string[]
   sessionId?: string
@@ -131,7 +132,8 @@ function formatBytes(size: number): string {
 }
 
 export function useAttachments(options: UseAttachmentsOptions = {}) {
-  const { sessionId, token, enabled = true, allowedMimeTypes } = options
+  const { sessionId, token, enabled = true, allowedMimeTypes, maxTotalBytes } = options
+  const [invalidSize, setInvalidSize] = useState(false)
   const t = useTranslations("dashboard.new")
   const [rejectedTypes, setRejectedTypes] = useState(false)
   const [attachments, setAttachments] = useState<AttachedFile[]>([])
@@ -147,6 +149,7 @@ export function useAttachments(options: UseAttachmentsOptions = {}) {
   const clear = useCallback((options: ClearAttachmentsOptions = {}) => {
     const revoke = options.revokePreviews ?? true
     setRejectedTypes(false)
+    setInvalidSize(false)
     setAttachments((prev) => {
       if (revoke) revokePreviews(prev)
       attachmentsRef.current = []
@@ -194,14 +197,21 @@ export function useAttachments(options: UseAttachmentsOptions = {}) {
     const accepted = files.filter((file) => enabled && attachmentMimeAllowed(file.mediaType, allowedMimeTypes))
     for (const file of files) if (!accepted.includes(file)) revokePreview(file)
     setRejectedTypes(accepted.length !== files.length)
+    const fits = attachmentSizesAllowed([...attachmentsRef.current, ...accepted], maxTotalBytes)
+    setInvalidSize(!fits)
+    if (!fits) {
+      revokePreviews(accepted)
+      return
+    }
     const uploadImmediately = Boolean(sessionId && token)
     const result = mergeFiles(attachmentsRef.current, accepted, uploadImmediately)
     attachmentsRef.current = result.next
     setAttachments(result.next)
     if (uploadImmediately) result.accepted.forEach(upload)
-  }, [sessionId, token, upload, enabled, allowedMimeTypes])
+  }, [sessionId, token, upload, enabled, allowedMimeTypes, maxTotalBytes])
 
   const remove = useCallback((id: string) => {
+    setInvalidSize(false)
     setAttachments((prev) => {
       const target = prev.find((file) => file.id === id)
       if (target) revokePreview(target)
@@ -259,8 +269,11 @@ export function useAttachments(options: UseAttachmentsOptions = {}) {
     [add],
   )
 
-  const attachmentsAllowed = attachments.every((file) => enabled && attachmentMimeAllowed(file.mediaType, allowedMimeTypes))
-  const attachmentError = rejectedTypes || !attachmentsAllowed
+  const fits = attachmentSizesAllowed(attachments, maxTotalBytes)
+  const attachmentsAllowed = fits && attachments.every((file) => enabled && attachmentMimeAllowed(file.mediaType, allowedMimeTypes))
+  const attachmentError = maxTotalBytes && (invalidSize || !fits)
+    ? t("attachmentSizeLimit", { size: formatBytes(maxTotalBytes) })
+    : rejectedTypes || !attachmentsAllowed
     ? !enabled || allowedMimeTypes?.length === 0
       ? t("attachmentsUnsupported")
       : t("attachmentTypesUnsupported", { types: allowedMimeTypes?.join(", ") ?? "" })
