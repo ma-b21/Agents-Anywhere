@@ -8,6 +8,14 @@ import java.util.Base64
 class SessionsApi(
     private val client: ApiClient = ApiClient(),
 ) {
+    fun openCodeCatalog(
+        serverUrl: String,
+        authorizationToken: String,
+        query: OpenCodeCatalogQuery,
+    ): List<OpenCodeChoice> = query.parse(
+        client.getJson(serverUrl = serverUrl, path = query.path(), authorizationToken = authorizationToken),
+    )
+
     fun listProjects(
         serverUrl: String,
         authorizationToken: String,
@@ -473,10 +481,12 @@ class SessionsApi(
         content: String,
         clientMessageId: String,
         attachments: List<RemoteAttachmentRef> = emptyList(),
+        selections: Map<String, String> = emptyMap(),
     ): RemoteRpcResponse {
         val body = JSONObject()
             .put("content", content)
             .put("clientMessageId", clientMessageId)
+        if (selections.isNotEmpty()) body.put("selections", JSONObject(selections))
         if (attachments.isNotEmpty()) {
             body.put(
                 "attachments",
@@ -753,8 +763,10 @@ class SessionsApi(
     }
 
     private fun JSONObject.toRemoteSessionCreateResponse(): RemoteSessionCreateResponse {
+        val session = getJSONObject("session").toRemoteSession()
         return RemoteSessionCreateResponse(
-            session = getJSONObject("session").toRemoteSession(),
+            session = session,
+            delivery = if (session.runtimeType == "opencode") openCodeDelivery(optJSONObject("connectorResult")) else null,
         )
     }
 

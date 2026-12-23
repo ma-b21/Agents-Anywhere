@@ -95,6 +95,7 @@ fun DeviceDetailScreen(
     onPrepareDeviceSetup: suspend (String) -> Result<DeviceSetupCredential>,
     onClaimDevicePairCode: suspend (DeviceSetupCredential, String) -> Result<AgentDevice>,
     onListDeviceRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
+    onConfigureOpenCode: com.agentsanywhere.app.feature.devices.ConfigureOpenCode,
     onSetDeviceRuntimeActive: suspend (String, String, Boolean) -> Result<DeviceRuntime>,
     onDeleteDeviceRuntimeConfig: suspend (String, String) -> Result<DeviceRuntime>,
     onBulkSetSessionsArchived: suspend (List<String>, Boolean) -> Result<SessionBatchUpdate>,
@@ -336,6 +337,28 @@ fun DeviceDetailScreen(
                                 confirmAction = DeviceConfirmAction.DeleteRuntimeConfig(runtime)
                             },
                         )
+                    }
+                    item("opencode") {
+                        val connector = detail.device.id
+                        val instance = runtimeState.runtimes.firstOrNull { it.type == "opencode" }
+                        OpenCodeDeviceSettings(
+                            runtime = instance,
+                            enabled = detail.device.online && !runtimeState.loading &&
+                                runtimeState.pendingRuntimeId == null && runtimeState.connectorId == connector,
+                        ) { values ->
+                            if (runtimeState.pendingRuntimeId == null) {
+                                runtimeState = runtimeState.copy(pendingRuntimeId = instance?.id ?: "opencode")
+                                scope.launch {
+                                    val updated = onConfigureOpenCode(connector, instance?.id, values)
+                                    if (runtimeState.connectorId != connector) return@launch
+                                    updated.onSuccess {
+                                        runtimeState = runtimeState.replace(it).copy(pendingRuntimeId = null)
+                                    }.onFailure {
+                                        refreshRuntimesAfterFailure(connector, context.getString(R.string.device_runtime_update_failed))
+                                    }
+                                }
+                            }
+                        }
                     }
                     item("sessions") {
                         SessionsSection(

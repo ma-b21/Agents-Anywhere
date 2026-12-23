@@ -46,6 +46,7 @@ sealed interface NewSessionCreateOutcome {
     data class Created(
         val session: AgentSession,
         val recoveredAfterNetworkFailure: Boolean = false,
+        val delivery: com.agentsanywhere.app.api.OpenCodeDelivery? = null,
         val refreshedState: SessionsState? = null,
     ) : NewSessionCreateOutcome
 

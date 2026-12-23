@@ -677,6 +677,7 @@ fun AgentsAnywhereApp(
                 devicesController.listDeviceRuntimes(connectorId)
             }
         },
+        onConfigureOpenCode = devicesController::configureOpenCode,
         onSetDeviceRuntimeActive = { connectorId, runtime, active ->
             if (!hasAuthSession) {
                 Result.failure(IllegalStateException("Sign in again to update this runtime."))
@@ -889,6 +890,7 @@ fun AgentsAnywhereApp(
         onLoadNewSessionRuntimeCapabilities = { connectorId, runtime ->
             sessionsController.loadNewSessionRuntimeCapabilities(connectorId, runtime)
         },
+        onLoadOpenCodeCatalog = sessionsController::loadOpenCodeCatalog,
         onLoadNewSessionModelCatalog = { connectorId, runtime ->
             sessionsController.loadNewSessionModelCatalog(connectorId, runtime)
         },
@@ -944,6 +946,7 @@ private val NewSessionDraftSaver = listSaver<NewSessionDraft?, Any>(
                 draft.attachmentsEnabled,
                 draft.localSessionId,
                 draft.projectId,
+                draft.selections.agent.orEmpty(),
             )
         }
     },
@@ -963,6 +966,7 @@ private val NewSessionDraftSaver = listSaver<NewSessionDraft?, Any>(
                 selections = com.agentsanywhere.app.feature.sessions.NewSessionSelections(
                     model = (values[7] as String).takeIf(String::isNotBlank),
                     permission = (values[8] as String).takeIf(String::isNotBlank),
+                    agent = (values.getOrNull(15) as? String)?.takeIf(String::isNotBlank),
                 ),
                 runtimeId = (values.getOrNull(9) as? String)?.takeIf(String::isNotBlank)
                     ?: values[1] as String,

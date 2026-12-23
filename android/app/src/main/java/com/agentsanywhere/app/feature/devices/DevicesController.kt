@@ -183,6 +183,32 @@ class DevicesController(
         }
     }
 
+    suspend fun configureOpenCode(
+        connectorId: String,
+        runtimeId: String?,
+        config: Map<String, Any?>,
+    ): Result<DeviceRuntime> {
+        val auth = authSession() ?: return Result.failure(IllegalStateException("Sign in again."))
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val runtimes = devicesApi.listDeviceRuntimes(auth.serverUrl, auth.accessToken, connectorId).runtimes
+                val current = runtimes.firstOrNull { it.runtimeType == "opencode" }
+                require(current?.runtimeId == runtimeId) { "OpenCode configuration changed. Refresh the device." }
+                if (runtimeId == null) {
+                    devicesApi.addOpenCode(auth.serverUrl, auth.accessToken, connectorId, config).toDeviceRuntime()
+                } else {
+                    val saved = devicesApi.putDeviceRuntimeConfig(
+                        auth.serverUrl, auth.accessToken, connectorId, runtimeId, config,
+                    ).toDeviceRuntime()
+                    if (saved.status == DeviceRuntimeStatus.Running || saved.sourceChallenge() != null) saved
+                    else devicesApi.setDeviceRuntimeActive(
+                        auth.serverUrl, auth.accessToken, connectorId, runtimeId, true,
+                    ).toDeviceRuntime()
+                }
+            }
+        }
+    }
+
     suspend fun saveDeviceRuntimeConfig(
         connectorId: String,
         runtimeId: String,

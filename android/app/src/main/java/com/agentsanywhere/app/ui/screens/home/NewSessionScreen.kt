@@ -50,6 +50,11 @@ import com.agentsanywhere.app.feature.sessions.NewSessionPathEntry
 import com.agentsanywhere.app.feature.sessions.NewSessionPermissionCatalog
 import com.agentsanywhere.app.feature.sessions.NewSessionPreferenceStore
 import com.agentsanywhere.app.feature.sessions.NewSessionRuntimeCapabilities
+import com.agentsanywhere.app.api.OpenCodeCatalogLoader
+import com.agentsanywhere.app.api.OpenCodeScope
+import com.agentsanywhere.app.feature.sessions.NewSessionSelections
+import com.agentsanywhere.app.ui.screens.sessiondetail.OpenCodeChoiceBar
+import com.agentsanywhere.app.ui.screens.sessiondetail.OpenCodeChoicesDialog
 import com.agentsanywhere.app.feature.sessions.NewSessionRuntimeSelectionState
 import com.agentsanywhere.app.feature.sessions.SessionsState
 import com.agentsanywhere.app.model.AgentProject
@@ -85,6 +90,7 @@ fun NewSessionScreen(
     onListDirectory: suspend (String, String, String) -> Result<NewSessionDirectory>,
     onListRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
     onLoadRuntimeCapabilities: suspend (String, String) -> Result<NewSessionRuntimeCapabilities>,
+    onLoadOpenCodeCatalog: OpenCodeCatalogLoader,
     onLoadModelCatalog: suspend (String, String) -> Result<NewSessionModelCatalog>,
     onLoadPermissionCatalog: suspend (String, String) -> Result<NewSessionPermissionCatalog>,
     onPrepareSession: (NewSessionDraft) -> Unit,
@@ -632,6 +638,11 @@ fun NewSessionScreen(
             )
         }
     }
+    val openCodeScope = if (selectedRuntime?.type == "opencode" && workspaceReady && selectedDevice != null) {
+        OpenCodeScope(selectedDevice.id, selectedRuntime.id, cwd = effectiveWorkspacePath.trim())
+    } else null
+    var openCodeChoices by remember(openCodeScope) { mutableStateOf(NewSessionSelections()) }
+    var showOpenCodeChoices by remember(openCodeScope) { mutableStateOf(false) }
     val canStart = setupState == null && selectedDevice != null &&
         runtimeSelection.connectorId == selectedDevice.id &&
         selectedRuntime != null &&
@@ -673,7 +684,7 @@ fun NewSessionScreen(
                 runtimeId = runtime.id,
                 runtimeType = runtime.type,
                 runtimeName = runtime.name,
-                selections = runtimeSelection.selections,
+                selections = if (runtime.type == "opencode") openCodeChoices else runtimeSelection.selections,
                 attachmentsEnabled = runtimeSelection.canUseAttachments,
             ),
         )
@@ -1011,6 +1022,18 @@ fun NewSessionScreen(
                         .padding(start = 18.dp, end = 18.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                if (openCodeScope != null && !creatingProject) {
+                    OpenCodeChoiceBar(openCodeChoices.agent, openCodeChoices.model, canStart) {
+                        showOpenCodeChoices = true
+                    }
+                    if (showOpenCodeChoices) {
+                        OpenCodeChoicesDialog(openCodeScope, openCodeChoices.agent, openCodeChoices.model,
+                            canStart, onLoadOpenCodeCatalog, { showOpenCodeChoices = false }) { kind, id ->
+                            openCodeChoices = if (kind == "agent") openCodeChoices.copy(agent = id)
+                            else openCodeChoices.copy(model = id)
+                        }
+                    }
+                }
                 val runtimeError = when {
                     checkingDevices || checkingAgents || inventory.loading -> null
                     onlineDevices.isEmpty() -> stringResource(R.string.new_session_no_online_agent)
@@ -1025,6 +1048,8 @@ fun NewSessionScreen(
                     selectedRuntime?.detailMessage != null -> selectedRuntime.detailMessage
                     runtimeSelection.capabilities.errorMessage != null ->
                         stringResource(R.string.new_session_capabilities_failed)
+                    selectedRuntime?.type == "opencode" && !catalogsLoading && !runtimeSelection.readyForCreate ->
+                        stringResource(R.string.opencode_readonly)
                     runtimeSelection.modelCatalog.errorMessage != null ->
                         stringResource(R.string.new_session_model_catalog_failed)
                     runtimeSelection.permissionCatalog.errorMessage != null ->

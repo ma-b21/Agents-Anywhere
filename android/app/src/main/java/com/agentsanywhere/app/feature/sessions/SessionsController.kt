@@ -185,11 +185,15 @@ class SessionsController(
                 )
                 NewSessionCreateOutcome.Created(
                     session = response.session.toAgentSession(devices.associateBy { it.id }),
+                    delivery = response.delivery,
                 )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (error.mayHaveUnknownCreateOutcome()) {
+                if (draft.runtimeType == "opencode" && error.mayHaveUnknownCreateOutcome()) {
+                    // Keep the saved clientMessageId. Title/time heuristics cannot identify this native session.
+                    NewSessionCreateOutcome.Failed(error.asCreateFailure(), outcomeUnknown = true)
+                } else if (error.mayHaveUnknownCreateOutcome()) {
                     reconcileCreateAfterNetworkFailure(
                         draft = resolved,
                         serverUrl = serverUrl,
@@ -319,6 +323,16 @@ class SessionsController(
                     runtimeId = runtimeId,
                 ).toNewSessionRuntimeCapabilities()
             }.wrapNewSessionFailure("Could not load runtime capabilities.")
+        }
+    }
+
+    suspend fun loadOpenCodeCatalog(
+        query: com.agentsanywhere.app.api.OpenCodeCatalogQuery,
+    ): Result<List<com.agentsanywhere.app.api.OpenCodeChoice>> {
+        val auth = newSessionAuth() ?: return Result.failure(IllegalStateException("Sign in again."))
+        return withContext(Dispatchers.IO) {
+            runCatching { sessionsApi.openCodeCatalog(auth.serverUrl, auth.accessToken, query) }
+                .wrapNewSessionFailure("Could not load the OpenCode catalog.")
         }
     }
 

@@ -277,6 +277,7 @@ class ApiClient(
                     .apply {
                         if (!authorizationToken.isNullOrBlank()) {
                             header("Authorization", "Bearer $authorizationToken")
+                            header("X-AA-Client-Features", "opencode-ui-v1")
                         }
                     }
                     .build()

@@ -60,6 +60,7 @@ import com.agentsanywhere.app.feature.sessiondetail.buildPayload
 import com.agentsanywhere.app.feature.sessiondetail.coerceInput
 import com.agentsanywhere.app.feature.sessiondetail.initialDrafts
 import com.agentsanywhere.app.feature.sessiondetail.inputRequestForm
+import com.agentsanywhere.app.feature.sessiondetail.parseOpenCodeForm
 import com.agentsanywhere.app.feature.sessiondetail.inputFields
 import com.agentsanywhere.app.feature.sessiondetail.isComplete
 import com.agentsanywhere.app.ui.designsystem.LocalAAColors
@@ -168,6 +169,23 @@ internal fun RuntimeNoticeCard(
         ?.inputFields()
         .orEmpty()
     val disabled = actionsDisabled || busy || notice.status in setOf("response_accepted", "resolving")
+    val submitAction = notice.actions.singleOrNull { it.actionId == "submit" }
+    val typedFields = remember(notice.noticeId, submitAction?.input?.uiSchema) {
+        if (notice.interactionType == "input_request" && notice.actions.size == 1)
+            parseOpenCodeForm(submitAction?.input?.uiSchema)
+        else null
+    }
+    if (typedFields != null && submitAction != null && !notificationOnly) {
+        OpenCodeTypedFormView(notice.noticeId, notice.title, typedFields, disabled, errorMessage, modifier) {
+            onRespond(submitAction, it)
+        }
+        return
+    }
+    if (!notificationOnly && inputRequestForm == null &&
+        notice.actions.any { it.input.uiSchema?.get("component") == "typedForm" }) {
+        Text(notice.title + "\n" + stringResource(R.string.opencode_native_only), modifier = modifier)
+        return
+    }
     val orderedActions = notice.actions.sortedBy { action ->
         when (action.actionId) {
             "reject", "cancel", "dismiss" -> 0
@@ -176,7 +194,7 @@ internal fun RuntimeNoticeCard(
             else -> if (action.style == "primary") 2 else 1
         }
     }
-    val useHeaderIconActions = composerAdjacent &&
+    val useHeaderIconActions = composerAdjacent && orderedActions.none { it.actionId == "once" } &&
         inputRequestForm == null &&
         orderedActions.isNotEmpty() &&
         orderedActions.size <= 3 &&
@@ -503,6 +521,7 @@ private fun RuntimeNoticeActionButton(
 
 @Composable
 private fun localizedNoticeActionLabel(action: RuntimeNoticeAction): String = when (action.actionId) {
+    "once" -> stringResource(R.string.opencode_once)
     "approve" -> stringResource(R.string.session_approval_approve)
     "approve_for_session" -> stringResource(R.string.session_approval_approve_session)
     "reject" -> stringResource(R.string.session_approval_deny)
@@ -737,7 +756,7 @@ internal fun BlockingRuntimeNoticeStack(
     val backing = notices.drop(1).take(3).asReversed()
     val inputRequest = active.inputRequestForm()
     val maxCardHeight = LocalConfiguration.current.screenHeightDp.dp *
-        if (inputRequest != null) 0.58f else 0.38f
+        if (inputRequest != null || active.interactionType == "input_request") 0.58f else 0.38f
     Box(
         modifier = modifier
             .fillMaxWidth()

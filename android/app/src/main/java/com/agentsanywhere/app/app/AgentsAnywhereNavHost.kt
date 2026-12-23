@@ -118,6 +118,7 @@ internal fun AgentsAnywhereNavHost(
     onClearDevicePairing: (String) -> Unit,
     onDevicePairingComplete: () -> Unit,
     onListDeviceRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
+    onConfigureOpenCode: com.agentsanywhere.app.feature.devices.ConfigureOpenCode,
     onSetDeviceRuntimeActive: suspend (String, String, Boolean) -> Result<DeviceRuntime>,
     onDeleteDeviceRuntimeConfig: suspend (String, String) -> Result<DeviceRuntime>,
     onBulkSetSessionsArchived: suspend (List<String>, Boolean) -> Result<SessionBatchUpdate>,
@@ -139,6 +140,7 @@ internal fun AgentsAnywhereNavHost(
     onListDirectory: suspend (String, String, String) -> Result<NewSessionDirectory>,
     onListNewSessionRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
     onLoadNewSessionRuntimeCapabilities: suspend (String, String) -> Result<NewSessionRuntimeCapabilities>,
+    onLoadOpenCodeCatalog: com.agentsanywhere.app.api.OpenCodeCatalogLoader,
     onLoadNewSessionModelCatalog: suspend (String, String) -> Result<NewSessionModelCatalog>,
     onLoadNewSessionPermissionCatalog: suspend (String, String) -> Result<NewSessionPermissionCatalog>,
     onSessionChanged: (AgentSession) -> Unit,
@@ -249,6 +251,7 @@ internal fun AgentsAnywhereNavHost(
                     onListDirectory = onListDirectory,
                     onListRuntimes = onListNewSessionRuntimes,
                     onLoadRuntimeCapabilities = onLoadNewSessionRuntimeCapabilities,
+                    onLoadOpenCodeCatalog = onLoadOpenCodeCatalog,
                     onLoadModelCatalog = onLoadNewSessionModelCatalog,
                     onLoadPermissionCatalog = onLoadNewSessionPermissionCatalog,
                     onPrepareSession = onPrepareSession,
@@ -270,6 +273,7 @@ internal fun AgentsAnywhereNavHost(
                     preparedSession = preparedSessionDraft,
                     onCreatePreparedSession = onCreateSession,
                     onPreparedSessionCreated = onPreparedSessionCreated,
+                    onLoadOpenCodeCatalog = onLoadOpenCodeCatalog,
                     onLoadPreparedModelCatalog = onLoadNewSessionModelCatalog,
                     onLoadPreparedPermissionCatalog = onLoadNewSessionPermissionCatalog,
                     devices = sessionsState.devices,
@@ -291,6 +295,9 @@ internal fun AgentsAnywhereNavHost(
                     onPrepareDeviceSetup = onPrepareDeviceSetup,
                     onClaimDevicePairCode = onClaimDevicePairCode,
                     onListDeviceRuntimes = onListDeviceRuntimes,
+                    onConfigureOpenCode = { connector, runtime, config ->
+                        onConfigureOpenCode(connector, runtime, config).onSuccess { deviceAgentPreviewRefreshKey += 1L }
+                    },
                     onSetDeviceRuntimeActive = { connectorId, runtime, active ->
                         onSetDeviceRuntimeActive(connectorId, runtime, active).onSuccess {
                             deviceAgentPreviewRefreshKey += 1L

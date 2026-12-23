@@ -74,6 +74,7 @@ data class RemoteInlineAttachmentRef(
 
 data class RemoteSessionCreateResponse(
     val session: RemoteSession,
+    val delivery: OpenCodeDelivery? = null,
 )
 
 data class RemoteSessionShareResponse(

@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -120,6 +121,13 @@ import com.agentsanywhere.app.feature.sessions.NewSessionCreateOutcome
 import com.agentsanywhere.app.feature.sessions.NewSessionCreateDraft
 import com.agentsanywhere.app.feature.sessions.NewSessionAttachmentPart
 import com.agentsanywhere.app.feature.sessions.NewSessionDraft
+import com.agentsanywhere.app.api.OpenCodeCatalogLoader
+import com.agentsanywhere.app.api.OpenCodeDelivery
+import com.agentsanywhere.app.api.OpenCodeScope
+import com.agentsanywhere.app.feature.sessiondetail.EffectiveCapabilities
+import com.agentsanywhere.app.feature.sessiondetail.OpenCodeInput
+import com.agentsanywhere.app.feature.sessiondetail.openCodeInput
+import com.agentsanywhere.app.feature.sessiondetail.openCodeActions
 import com.agentsanywhere.app.feature.sessions.NewSessionSelections
 import com.agentsanywhere.app.feature.sessions.firstMessageRequest
 import com.agentsanywhere.app.feature.sessions.NewSessionModelCatalog
@@ -160,6 +168,7 @@ fun SessionDetailScreen(
         NewSessionCreateOutcome.Failed(IllegalStateException("Prepared session creation is unavailable."))
     },
     onPreparedSessionCreated: (AgentSession) -> Unit = {},
+    onLoadOpenCodeCatalog: OpenCodeCatalogLoader,
     onLoadPreparedModelCatalog: suspend (String, String) -> Result<NewSessionModelCatalog> = { _, _ ->
         Result.failure(IllegalStateException("Model catalog is unavailable."))
     },
@@ -195,7 +204,8 @@ fun SessionDetailScreen(
         )
     }
     var draft by remember(composerDraftSessionId) { mutableStateOf(restoredComposerDraft.text) }
-    var showRuntimeSettings by remember(sessionId) { mutableStateOf(false) }
+    var openCodeRefresh by remember(sessionId) { mutableStateOf(0) }
+    var showRuntimeSettings by remember(sessionId, preparedSession?.localSessionId) { mutableStateOf(false) }
     var noticeResponseErrors by remember(sessionId) { mutableStateOf(emptyMap<String, String>()) }
     var forceLatestRequest by remember(sessionId) { mutableStateOf(0) }
     var streamLatestRequest by remember(sessionId) { mutableStateOf(0) }
@@ -203,7 +213,9 @@ fun SessionDetailScreen(
     var retryClientMessageId by remember(composerDraftSessionId) { mutableStateOf(restoredComposerDraft.clientMessageId) }
     var retryMessageAction by remember(composerDraftSessionId) { mutableStateOf(restoredComposerDraft.retryAction) }
     var preparedSessionCreating by remember(preparedSession) { mutableStateOf(false) }
-    var preparedSelections by remember(preparedSession) { mutableStateOf(preparedSession?.selections ?: NewSessionSelections()) }
+    var preparedSelections by remember(preparedSession) {
+        mutableStateOf(restoredComposerDraft.openCodeSelections ?: preparedSession?.selections ?: NewSessionSelections())
+    }
     var preparedModelOptions by remember(preparedSession) { mutableStateOf(emptyList<com.agentsanywhere.app.feature.sessiondetail.RuntimeSelectionOption>()) }
     var preparedPermissionCatalog by remember(preparedSession) { mutableStateOf<NewSessionPermissionCatalog?>(null) }
     var preparedModelLoading by remember(preparedSession) { mutableStateOf(false) }
@@ -259,6 +271,24 @@ fun SessionDetailScreen(
             ),
         )
     }
+
+    val isPreparedSession = preparedSession != null
+    val connectorOnline = if (isPreparedSession) true else state.session?.connectorOnline == true
+    val takeoverEnabled = if (isPreparedSession) true else state.session?.takeover == true
+    val runtimeId = preparedSession?.runtimeId ?: state.session?.runtimeId ?: state.runtime.runtimeId
+    val runtimeType = preparedSession?.runtimeType ?: state.session?.runtimeType ?: state.runtime.runtimeType
+    val openCode = runtimeType == "opencode"
+    val openCodeScope = if (!openCode) null else if (preparedSession != null) {
+        OpenCodeScope(preparedSession.connectorId, preparedSession.runtimeId, cwd = preparedSession.cwd)
+    } else state.session?.takeIf { it.id == sessionId }?.let {
+        OpenCodeScope(it.connectorId, it.runtimeId, sessionId = it.id)
+    }
+    val runtimeStatus = state.effectiveRuntimeStatus()
+    var liveOpenCode by remember(sessionId, runtimeId, openCode, appVisible, state.initialized, connectorOnline, takeoverEnabled,
+        runtimeStatus, state.runtime.metadata["processActive"], state.realtime.connected, openCodeRefresh, previewLifecycle) {
+        mutableStateOf<EffectiveCapabilities?>(null)
+    }
+    val actionFacts = if (openCode) liveOpenCode ?: EffectiveCapabilities() else state.capabilities
 
     fun publishSession(next: SessionDetailState) {
         val frame = previewLifecycle.synchronizeScope(next)
@@ -452,10 +482,14 @@ fun SessionDetailScreen(
         clientMessageId: String? = retryClientMessageId,
         retryAction: RuntimeMessageAction? = retryMessageAction,
     ) {
-        composerDraftStore.save(composerDraftSessionId, nextDraft, nextAttachments, clientMessageId, retryAction)
+        composerDraftStore.save(
+            composerDraftSessionId, nextDraft, nextAttachments, clientMessageId, retryAction,
+            openCodeSelections = preparedSelections.takeIf { openCode && isPreparedSession },
+        )
     }
 
     fun setComposerDraft(nextDraft: String) {
+        if (openCode && preparedSessionCreating) return
         draftRevision += 1
         draft = nextDraft
         retryClientMessageId = null
@@ -464,6 +498,7 @@ fun SessionDetailScreen(
     }
 
     fun setComposerAttachments(nextAttachments: List<PendingAttachment>) {
+        if (openCode && preparedSessionCreating) return
         draftRevision += 1
         attachments = nextAttachments
         retryClientMessageId = null
@@ -732,7 +767,7 @@ fun SessionDetailScreen(
     }
 
     fun sendText(text: String) {
-        if (messageInFlight || state.sending || state.interrupting || state.commandExecuting) return
+        if (messageInFlight || state.sending || state.interrupting || state.commandExecuting || state.selectionUpdating) return
         val pending = preparedSession
         if (pending != null) {
             if (preparedSessionCreating) return
@@ -770,7 +805,11 @@ fun SessionDetailScreen(
                     attachments = optimisticAttachments,
                     retryAction = RuntimeMessageAction.Send,
                 )
-                clearComposerDraft()
+                if (openCode) {
+                    saveComposerDraft(message, pendingAttachments, clientMessageId, RuntimeMessageAction.Send)
+                    draft = ""
+                    attachments = emptyList()
+                } else clearComposerDraft()
                 when (
                     val outcome = onCreatePreparedSession(
                         pending.firstMessageRequest(
@@ -782,11 +821,18 @@ fun SessionDetailScreen(
                     )
                 ) {
                     is NewSessionCreateOutcome.Created -> {
+                        val warning = when (outcome.delivery) {
+                            OpenCodeDelivery.Unknown -> context.getString(R.string.opencode_unknown)
+                            OpenCodeDelivery.Rejected -> context.getString(R.string.opencode_rejected)
+                            else -> null
+                        }
+                        if (warning != null) showError(warning)
                         state = controller.markOptimisticMessage(
                             sessionId = localSessionId,
                             state = state,
                             clientMessageId = clientMessageId,
-                            status = "running",
+                            status = if (warning == null) "running" else "failed",
+                            errorMessage = warning,
                         )
                         controller.bindOptimisticSession(localSessionId, outcome.session.id)
                         clearComposerDraft()
@@ -799,7 +845,9 @@ fun SessionDetailScreen(
                         retryClientMessageId = clientMessageId
                         retryMessageAction = RuntimeMessageAction.Send
                         saveComposerDraft(message, pendingAttachments, clientMessageId, RuntimeMessageAction.Send)
-                        val rawMessage = outcome.error.message
+                        val rawMessage = if (pending.runtimeType == "opencode" && outcome.outcomeUnknown) {
+                            context.getString(R.string.opencode_unknown)
+                        } else outcome.error.message
                         val errorMessage = rawMessage
                             ?.takeUnless(::isInternalRuntimeError)
                             ?: context.getString(R.string.new_session_create_failed)
@@ -819,12 +867,12 @@ fun SessionDetailScreen(
         }
         val id = sessionId ?: return
         if (state.session?.takeover != true || state.session?.connectorOnline != true ||
-            !state.capabilities.isLoaded || state.capabilities.errorMessage != null ||
+            !actionFacts.isLoaded || actionFacts.errorMessage != null ||
             state.notices.notices.any { it.openInteraction && it.blocksSession(id) }
         ) return
         val runtimeId = state.session?.runtimeId ?: state.runtime.runtimeId
         val runtimeType = state.session?.runtimeType ?: state.runtime.runtimeType
-        val messageAction = state.capabilities.messageAction(
+        val messageAction = actionFacts.messageAction(
             runtimeId, state.effectiveRuntimeStatus(), runtimeType, retryMessageAction,
         )
         if (messageAction == null) {
@@ -834,12 +882,12 @@ fun SessionDetailScreen(
         val clientMessageId = retryClientMessageId ?: "opt_${UUID.randomUUID()}"
         val requestAction = retryMessageAction ?: messageAction
         val actionAllowed = when (requestAction) {
-            RuntimeMessageAction.Send -> state.capabilities.isUsable(
+            RuntimeMessageAction.Send -> actionFacts.isUsable(
                 SESSION_SEND_MESSAGE_CAPABILITY,
                 runtimeId,
                 runtimeType,
             )
-            RuntimeMessageAction.Steer -> state.capabilities.isUsable(
+            RuntimeMessageAction.Steer -> actionFacts.isUsable(
                 SESSION_STEER_CAPABILITY,
                 runtimeId,
                 runtimeType,
@@ -937,10 +985,15 @@ fun SessionDetailScreen(
     }
 
     fun sendDraft() {
-        if (messageInFlight || state.sending || state.interrupting || state.commandExecuting) return
+        if (messageInFlight || state.sending || state.interrupting || state.commandExecuting || state.selectionUpdating) return
         val text = draft.trim()
         if (text.isEmpty() && attachments.isEmpty()) return
-        if (preparedSession == null && text.startsWith('/')) {
+        val nativeInput = if (openCode) openCodeInput(text, isPreparedSession, attachments.isNotEmpty()) else null
+        if (nativeInput == OpenCodeInput.UnsupportedCommand) {
+            showError(context.getString(R.string.opencode_command_requires_session))
+            return
+        }
+        if (nativeInput == OpenCodeInput.Command || (!openCode && preparedSession == null && text.startsWith('/'))) {
             if (!sessionCommandsAllowed(state.effectiveRuntimeStatus())) return
             val id = sessionId ?: return
             val raw = text.removePrefix("/").trim()
@@ -1004,6 +1057,7 @@ fun SessionDetailScreen(
     fun interrupt() {
         val id = sessionId ?: return
         if (state.interrupting || messageInFlight) return
+        if (openCode && !actionFacts.isUsable(SESSION_INTERRUPT_CAPABILITY, runtimeId, runtimeType)) return
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         state = state.copy(interrupting = true, actionError = null)
         scope.launch {
@@ -1148,13 +1202,24 @@ fun SessionDetailScreen(
             takeoverConfirm = true
             return
         }
-        val selections = state.runtime.selections.toMutableMap().apply { put(scopeName, selectionId) }
-        optimisticSelections = optimisticSelections + (scopeName to selectionId)
+        val native = state.session?.runtimeType == "opencode"
+        if (native && (messageInFlight || state.sending || !actionFacts.isUsable(
+                SESSION_MODEL_CATALOG_CAPABILITY, state.session?.runtimeId, "opencode",
+            ))) return
+        val selections = if (native) mapOf(scopeName to selectionId)
+        else state.runtime.selections.toMutableMap().apply { put(scopeName, selectionId) }
+        if (!native) optimisticSelections = optimisticSelections + (scopeName to selectionId)
         state = state.copy(selectionUpdating = true, actionError = null)
         scope.launch {
             controller.updateSelections(id, selections)
                 .onSuccess { observed ->
                     if (sessionId != id) return@onSuccess
+                    if (native && (observed == null || observed.updatedSeq < state.runtime.updatedSeq ||
+                            observed.selections[scopeName] != selectionId)) {
+                        state = state.copy(selectionUpdating = false)
+                        openCodeRefresh++
+                        return@onSuccess
+                    }
                     val confirmedSelections = state.runtime.selections.toMutableMap().apply {
                         put(scopeName, selectionId)
                     }
@@ -1172,6 +1237,7 @@ fun SessionDetailScreen(
                 }
                 .onFailure { error ->
                     if (sessionId != id) return@onFailure
+                    if (native) openCodeRefresh++
                     val message = error.message ?: context.getString(R.string.session_selection_update_failed)
                     optimisticSelections = optimisticSelections - scopeName
                     state = state.copy(selectionUpdating = false, actionError = message)
@@ -1211,6 +1277,7 @@ fun SessionDetailScreen(
     ) {
         val id = sessionId ?: return
         if (state.respondingNoticeIds.isNotEmpty()) return
+        if (openCode && !actionFacts.isUsable(SESSION_NOTICE_RESPONSE_CAPABILITY, runtimeId, runtimeType)) return
         state = state.copy(
             respondingNoticeIds = state.respondingNoticeIds + notice.noticeId,
             actionError = null,
@@ -1218,6 +1285,7 @@ fun SessionDetailScreen(
         noticeResponseErrors = noticeResponseErrors - notice.noticeId
         scope.launch {
             controller.respondNotice(id, notice.noticeId, action.actionId, input)
+                .also { if (state.session?.runtimeType == "opencode" && sessionId == id) openCodeRefresh++ }
                 .onSuccess {
                     state = state.copy(
                         notices = state.notices.copy(
@@ -1442,15 +1510,10 @@ fun SessionDetailScreen(
         }
     }
 
-    val isPreparedSession = preparedSession != null
-    val connectorOnline = if (isPreparedSession) true else state.session?.connectorOnline == true
-    val takeoverEnabled = if (isPreparedSession) true else state.session?.takeover == true
-    val runtimeId = state.session?.runtimeId ?: state.runtime.runtimeId
-    val runtimeType = state.session?.runtimeType ?: state.runtime.runtimeType
-    val canUseSendMessage = state.capabilities.isUsable(SESSION_SEND_MESSAGE_CAPABILITY, runtimeId, runtimeType)
-    val canUseSteer = state.capabilities.isUsable(SESSION_STEER_CAPABILITY, runtimeId, runtimeType)
-    val canUseInterrupt = state.capabilities.isUsable(SESSION_INTERRUPT_CAPABILITY, runtimeId, runtimeType)
-    val canRespondToNotice = state.capabilities.isUsable(
+    val canUseSendMessage = actionFacts.isUsable(SESSION_SEND_MESSAGE_CAPABILITY, runtimeId, runtimeType)
+    val canUseSteer = actionFacts.isUsable(SESSION_STEER_CAPABILITY, runtimeId, runtimeType)
+    val canUseInterrupt = actionFacts.isUsable(SESSION_INTERRUPT_CAPABILITY, runtimeId, runtimeType)
+    val canRespondToNotice = actionFacts.isUsable(
         SESSION_NOTICE_RESPONSE_CAPABILITY,
         runtimeId,
         runtimeType,
@@ -1458,12 +1521,41 @@ fun SessionDetailScreen(
     val canUseAttachments = if (isPreparedSession) {
         preparedSession?.attachmentsEnabled == true
     } else {
-        state.capabilities.isUsable(SESSION_ATTACHMENT_CAPABILITY, runtimeId, runtimeType)
+        actionFacts.isUsable(SESSION_ATTACHMENT_CAPABILITY, runtimeId, runtimeType)
     }
-    val canUseCommands = state.capabilities.isUsable(SESSION_COMMANDS_CAPABILITY, runtimeId, runtimeType) ||
-        state.capabilities.isUsable(SESSION_COMMAND_EXECUTE_CAPABILITY, runtimeId, runtimeType)
-    val capabilityFactsFresh = state.capabilities.isLoaded && state.capabilities.errorMessage == null
-    val runtimeStatus = state.effectiveRuntimeStatus()
+    val canUseCommands = actionFacts.isUsable(SESSION_COMMANDS_CAPABILITY, runtimeId, runtimeType) ||
+        actionFacts.isUsable(SESSION_COMMAND_EXECUTE_CAPABILITY, runtimeId, runtimeType)
+    val capabilityFactsFresh = actionFacts.isLoaded && actionFacts.errorMessage == null
+    LaunchedEffect(sessionId, runtimeId, openCode, appVisible, state.initialized, connectorOnline, takeoverEnabled,
+        runtimeStatus, state.runtime.metadata["processActive"], state.realtime.connected, openCodeRefresh, previewLifecycle) {
+        val id = sessionId ?: return@LaunchedEffect
+        val instance = runtimeId ?: return@LaunchedEffect
+        if (!openCode || !appVisible || !state.initialized || !connectorOnline || isPreparedSession) return@LaunchedEffect
+        if (runtimeStatus in listOf(SessionRuntimeStatus.Waiting, SessionRuntimeStatus.Stopping)) return@LaunchedEffect
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(400L * attempt)
+            val request = previewLifecycle.captureRequest() ?: return@LaunchedEffect
+            val before = state
+            // The live capability revision is independent of the last cached snapshot.
+            val refreshed = try {
+                controller.refreshRuntimeLiveDomains(id, before.copy(capabilities = EffectiveCapabilities()))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return@repeat
+            }
+            if (!isActive || !previewLifecycle.accepts(request) || state.session?.id != id) return@LaunchedEffect
+            publishSession(controller.mergeRuntimeLiveState(state, before, refreshed))
+            if (!takeoverEnabled) return@LaunchedEffect
+            val confirmed = refreshed.openCodeActions(id, instance, runtimeStatus)
+            if (confirmed != null) {
+                liveOpenCode = confirmed
+                return@LaunchedEffect
+            }
+        }
+        // A completed but unavailable read exposes the retry affordance.
+        liveOpenCode = EffectiveCapabilities()
+    }
     val openInteractions = remember(state.notices.notices) {
         state.notices.notices
             .filter(RuntimeNotice::openInteraction)
@@ -1473,11 +1565,13 @@ fun SessionDetailScreen(
         val id = sessionId.orEmpty()
         openInteractions.filter { it.blocksSession(id) }
     }
-    val messageAction = state.capabilities.messageAction(runtimeId, runtimeStatus, runtimeType, retryMessageAction)
-    val commandRequested = takeoverEnabled && draft.trimStart().startsWith('/') && attachments.isEmpty()
+    val messageAction = actionFacts.messageAction(runtimeId, runtimeStatus, runtimeType, retryMessageAction)
+    val nativeInput = if (openCode) openCodeInput(draft, isPreparedSession, attachments.isNotEmpty()) else null
+    val commandRequested = takeoverEnabled && (nativeInput == OpenCodeInput.Command ||
+        (!openCode && draft.trimStart().startsWith('/') && attachments.isEmpty()))
     val commandQuery = draft.trimStart().removePrefix("/").trim()
     val inputEnabled = if (isPreparedSession) {
-        true
+        !(openCode && preparedSessionCreating)
     } else {
         sessionComposerEnabled(
             takeoverEnabled = takeoverEnabled,
@@ -1489,7 +1583,7 @@ fun SessionDetailScreen(
     }
     val commandMode = commandRequested && inputEnabled
     val attachmentsReady = attachments.all { it.uploadState == AttachmentUploadState.Uploaded }
-    val canSend = inputEnabled &&
+    val canSend = inputEnabled && !state.selectionUpdating && nativeInput != OpenCodeInput.UnsupportedCommand &&
         connectorOnline &&
         !messageInFlight &&
         !state.interrupting &&
@@ -1551,10 +1645,10 @@ fun SessionDetailScreen(
         if (isPreparedSession) preparedSelections.permission
         else optimisticSelections["permission"] ?: state.runtime.selections["permission"],
     )
-    val modelCapability = state.capabilities.find(SESSION_MODEL_CATALOG_CAPABILITY, runtimeId, runtimeType)
-    val permissionCapability = state.capabilities.find(SESSION_PERMISSION_CATALOG_CAPABILITY, runtimeId, runtimeType)
-    val commandCapability = state.capabilities.find(SESSION_COMMANDS_CAPABILITY, runtimeId, runtimeType)
-        ?: state.capabilities.find(SESSION_COMMAND_EXECUTE_CAPABILITY, runtimeId, runtimeType)
+    val modelCapability = actionFacts.find(SESSION_MODEL_CATALOG_CAPABILITY, runtimeId, runtimeType)
+    val permissionCapability = actionFacts.find(SESSION_PERMISSION_CATALOG_CAPABILITY, runtimeId, runtimeType)
+    val commandCapability = actionFacts.find(SESSION_COMMANDS_CAPABILITY, runtimeId, runtimeType)
+        ?: actionFacts.find(SESSION_COMMAND_EXECUTE_CAPABILITY, runtimeId, runtimeType)
     LaunchedEffect(
         sessionId,
         state.runtime.selections["model"],
@@ -1563,12 +1657,13 @@ fun SessionDetailScreen(
         state.catalogs.modelLoading,
         state.catalogs.modelErrorMessage,
     ) {
+        if (openCode) return@LaunchedEffect
         val selection = state.runtime.selections["model"]?.takeIf(String::isNotBlank)
         val catalogMissing = state.catalogs.model == null && modelCapability?.supported == true
         val selectionMissing = selection != null && state.catalogs.model != null &&
             modelOptions.none { it.enabled && it.selectionId == selection }
         val refreshKey = when {
-            catalogMissing -> "catalog:${state.capabilities.revision}"
+            catalogMissing -> "catalog:${actionFacts.revision}"
             selectionMissing -> "selection:$selection:${state.catalogs.model?.revision}"
             else -> null
         }
@@ -1593,7 +1688,7 @@ fun SessionDetailScreen(
         val selectionMissing = selection != null && state.catalogs.permission != null &&
             permissionOptions.none { it.enabled && it.selectionId == selection }
         val refreshKey = when {
-            catalogMissing -> "catalog:${state.capabilities.revision}"
+            catalogMissing -> "catalog:${actionFacts.revision}"
             selectionMissing -> "selection:$selection:${state.catalogs.permission?.revision}"
             else -> null
         }
@@ -1766,6 +1861,23 @@ fun SessionDetailScreen(
                             Column(
                                 modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                             ) {
+                                if (openCodeScope != null) {
+                                    OpenCodeChoiceBar(
+                                        if (isPreparedSession) preparedSelections.agent else state.runtime.selections["agent"],
+                                        if (isPreparedSession) preparedSelections.model else state.runtime.selections["model"],
+                                        enabled = !state.selectionUpdating && !preparedSessionCreating &&
+                                            (!isPreparedSession || retryClientMessageId == null),
+                                    ) { showRuntimeSettings = true }
+                                    if (nativeInput == OpenCodeInput.UnsupportedCommand) {
+                                        Text(stringResource(R.string.opencode_command_requires_session))
+                                    } else if ((state.runtime.metadata["inboxCount"] as? Number)?.toInt()?.let { it > 0 } == true) {
+                                        Text(stringResource(R.string.opencode_pending))
+                                    }
+                                    if (!isPreparedSession && takeoverEnabled && connectorOnline &&
+                                        liveOpenCode != null && !capabilityFactsFresh) {
+                                        TextButton(onClick = { openCodeRefresh++ }) { Text(stringResource(R.string.opencode_readonly)) }
+                                    }
+                                }
                                 BlockingRuntimeNoticeStack(
                                     notices = blockingNotices,
                                     respondingNoticeIds = state.respondingNoticeIds,
@@ -1834,10 +1946,10 @@ fun SessionDetailScreen(
                             darkMode = darkMode,
                             onLeftClick = {
                                 showRuntimeSettings = true
-                                if (state.catalogs.model == null && !state.catalogs.modelLoading) {
+                                if (!openCode && state.catalogs.model == null && !state.catalogs.modelLoading) {
                                     loadModelCatalog()
                                 }
-                                if (state.catalogs.permission == null && !state.catalogs.permissionLoading) {
+                                if (!openCode && state.catalogs.permission == null && !state.catalogs.permissionLoading) {
                                     loadPermissionCatalog()
                                 }
                             },
@@ -1910,7 +2022,25 @@ fun SessionDetailScreen(
         )
     }
 
-    if (showRuntimeSettings) {
+    if (showRuntimeSettings && openCodeScope != null) {
+        OpenCodeChoicesDialog(
+            scope = openCodeScope,
+            agent = if (isPreparedSession) preparedSelections.agent else state.runtime.selections["agent"],
+            model = if (isPreparedSession) preparedSelections.model else state.runtime.selections["model"],
+            enabled = !messageInFlight && !state.sending && !state.selectionUpdating && !preparedSessionCreating &&
+                (!isPreparedSession || retryClientMessageId == null) &&
+                (isPreparedSession || (connectorOnline && takeoverEnabled && modelCapability?.usable == true &&
+                    runtimeStatus in listOf(SessionRuntimeStatus.Idle, SessionRuntimeStatus.Error))),
+            load = onLoadOpenCodeCatalog,
+            dismiss = { showRuntimeSettings = false },
+        ) { kind, selection ->
+            if (isPreparedSession) {
+                preparedSelections = if (kind == "agent") preparedSelections.copy(agent = selection)
+                else preparedSelections.copy(model = selection)
+                saveComposerDraft(draft, attachments)
+            } else updateSelection(kind, selection)
+        }
+    } else if (showRuntimeSettings && !openCode) {
         SessionRuntimeSettingsSheet(
             runtimeLabel = state.session?.runtimeContextLabel.orEmpty(),
             modelOptions = modelOptions,

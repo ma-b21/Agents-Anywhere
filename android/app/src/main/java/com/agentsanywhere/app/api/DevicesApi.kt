@@ -114,6 +114,32 @@ class DevicesApi(
         ).toRemoteDeviceRuntimeList(deviceId)
     }
 
+    fun addOpenCode(
+        serverUrl: String,
+        authorizationToken: String,
+        connectorId: String,
+        config: Map<String, Any?>,
+    ): RemoteDeviceRuntime {
+        val base = "/connectors/${connectorId.urlEncode()}"
+        val discovery = client.postJson(
+            serverUrl = serverUrl,
+            path = "$base/runtime-types/discover",
+            body = JSONObject(),
+            authorizationToken = authorizationToken,
+        )
+        val types = discovery.getJSONArray("runtimeTypes")
+        val found = (0 until types.length()).map { types.getJSONObject(it) }
+            .firstOrNull { it.opt("runtimeType") == "opencode" && it.opt("present") == true }
+        requireNotNull(found) { "OpenCode was not reported by this Connector." }
+        return client.postJson(
+            serverUrl = serverUrl,
+            path = "$base/runtimes",
+            body = JSONObject().put("runtimeType", "opencode").put("name", "OpenCode")
+                .put("config", config.toJsonObject()).put("active", true),
+            authorizationToken = authorizationToken,
+        ).toRemoteDeviceRuntime(connectorId)
+    }
+
     fun putDeviceRuntimeConfig(
         serverUrl: String,
         authorizationToken: String,

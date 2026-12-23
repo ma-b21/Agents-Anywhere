@@ -438,7 +438,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 
 ### P5：Android
 
-- [ ] DTO/发现配置/新建Agent/模型、会话选择回显、typedForm、Composer状态和失败恢复。
+- [x] DTO/发现配置/新建Agent/模型、会话选择回显、typedForm、Composer状态和失败恢复。
 - [ ] 单测Reducer、0/false/optional/条件值、notice阻塞、过期异步目录响应、steer pending去重。
 - [ ] assembleDebug与真机smoke（需要用户或可用设备）；验证锁屏/后台/断网返回与多端作答。
 - 完成条件：从发现到创建/plan/发送/steer/停止/审批问答/失败继续均在手机完成；Codex不回归。
@@ -1372,7 +1372,7 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 2. [x] P0b/P3 原生闭环。用独立 XDG/DB/工作目录、桌面内置 CLI、本机模型替身，验证首次发现/再附着、首条 plan、queue/steer/停止、失败后继续、重复与恢复。先验证协议，再依据实际结果修正实现。
 3. [x] P4 核心。项目作用域模型、variant、Agent 目录及选择随消息透传，权限、问答和 typedForm，保持旧端写门禁。
 4. [x] P6 Windows 核心。首次来源确认、创建、接管/撤销、发送/Steer/停止、目录与交互，验证 Windows 操作闭环及可用构建。
-5. [ ] P5 Android、P7 Web 逐端按同一语义完成。再收口 P4c/d 附件、命令与跨端适配，最后 P8 联合验收、兼容性、性能、升级与回滚。
+5. [ ] P5 Android 核心已完成（13.73），继续 P7 Web。再收口 P4c/d 附件、命令与跨端适配，最后 P8 联合验收、兼容性、性能、升级与回滚。
 
 每个阶段先测试，再由独立子代理只读审阅，解决问题后记录证据并本地提交。继续保留付费模型、用户主力配置、真机与部署的授权边界。
 
@@ -1410,3 +1410,10 @@ interactionResponse继续携带原生表单ID、action ID与有类型answer；Co
 - 提供权限单次允许、拒绝、typedForm 输入、条件清理与原生降级。审阅发现并修正成功结果无 ok 字段误报、同状态原生进程及队列更新被忽略、旧能力误当作可用、自定义答案前缀截断。Server 与 Windows 只为 OpenCode 增加 processActive、inboxCount、blockingPending 比较。同时处理斜杠开头的多段文件路径。两位独立审阅者复测通过。
 - Windows renderer 587/587、主进程与打包 167/167、Server OpenCode 370/370，通过 tsc、协议生成检查、隔离 Next 静态构建与 NSIS x64 构建。已检查安装资源中的 Connector、uv、OpenCode 2.2.6、许可文件、ASAR 入口和特性头。原工作区 Markdown 路径改动未纳入提交或安装包。
 - 阶段产物 `desktop-workbench/release/Agents Anywhere OpenCode P6 x64 2.0.0.exe`，398438125 字节，SHA-256 `b8de9b7dfeb18efe8094780af8734d07cc57b71d4bd96e20648356d3bc9334d7`。无签名，未在用户环境安装、覆盖升级或接入现有账号。长历史输入、真机多端及附件/命令后的最终包留待后续验收。
+
+### 13.73 P5 Android 核心适配（2026-12-24）
+
+- 设备页支持发现、配置、启动及核对来源。新建按 Connector、实例和目录选 Agent、模型与 variant。首发前保存选择与消息 ID，避免超时、旋转后带着新选择重投同一 ID。既有会话以 PATCH 确认结果为准，迟到回包不覆盖较新的会话状态。仅认证请求声明 OpenCode 客户端能力。
+- 运行中追加、停止、权限与问答根据当前会话的实时能力开放。状态、接管、重连及回前台时重新获取状态、能力和卡片。最多尝试三次，失败可手动刷新。条件隐藏移除旧值，0、false、精确整数、自定义选项、可选项与总字节数均有校验。多段 Unix 路径正常发送，首条或带附件的斜杠命令明确拦截。附件和原生命令按 P4c/d 继续。
+- 复审修复未创建会话的未知命令误投、首发时编辑导致的身份丢失、旧选择覆盖、能力或卡片超时无重试入口、整数静默取整。两位独立审阅者均已通过。项目全部 JVM 测试 187 项通过，含本机回环模拟的请求头、目录、Steer、选择、作答，另含旧登录和 Composer 回归。
+- 本机没有 Android SDK。使用 D 盘隔离的 Gradle 8.10.2 解析项目依赖、AAPT2 8.7.3 编译链接资源和生成 R，按项目配置生成本地调试 BuildConfig。以 Robolectric Android 15 框架包、Kotlin 与 Compose 编译器 2.2.0、JDK 17 完成全部 175 个 Kotlin 和 5 个 Java 主源文件及单测编译。框架包的 android.annotation 空值差异按警告报告。尚未完成 SDK 36 assembleDebug、APK 安装、真机前后台或多端联调。

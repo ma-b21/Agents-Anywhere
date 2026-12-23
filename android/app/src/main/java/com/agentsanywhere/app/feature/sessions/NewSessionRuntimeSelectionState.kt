@@ -25,8 +25,10 @@ data class NewSessionRuntimeScope(
 data class NewSessionSelections(
     val model: String? = null,
     val permission: String? = null,
+    val agent: String? = null,
 ) {
     fun toMap(): Map<String, String> = buildMap {
+        agent?.takeIf(String::isNotBlank)?.let { put("agent", it) }
         model?.takeIf(String::isNotBlank)?.let { put("model", it) }
         permission?.takeIf(String::isNotBlank)?.let { put("permission", it) }
     }
@@ -228,7 +230,7 @@ data class NewSessionRuntimeSelectionState(
         }
 
     val canUseModelCatalog: Boolean
-        get() = modelCapability?.usable == true
+        get() = selectedRuntime?.type != "opencode" && modelCapability?.usable == true
 
     val canUsePermissionCatalog: Boolean
         get() = permissionCapability?.usable == true
@@ -245,6 +247,13 @@ data class NewSessionRuntimeSelectionState(
                 return false
             }
             if (!capabilities.fresh) return false
+            if (runtime.type == "opencode") {
+                val facts = capabilities.data ?: return false
+                return facts.connectorId == connectorId && facts.capabilities.any {
+                    it.capabilityId == "session.send_message" && it.scope == "runtime" &&
+                        it.runtimeId == runtime.id && it.runtime == runtime.type && it.sessionId == null && it.usable
+                }
+            }
             if (canUseModelCatalog) {
                 if (!modelCatalog.fresh) return false
                 val hasModels = modelCatalog.data?.models?.isNotEmpty() == true
@@ -329,6 +338,7 @@ data class NewSessionRuntimeSelectionState(
         if (requestKey != key) return this
         val runtimeType = selectedRuntime?.type
         val modelCapability = value.find(MODEL_CATALOG_CAPABILITY, key.runtimeId, runtimeType)
+            ?.takeUnless { runtimeType == "opencode" }
         val permissionCapability = value.find(PERMISSION_CATALOG_CAPABILITY, key.runtimeId, runtimeType)
         return copy(
             capabilities = capabilities.succeed(value),

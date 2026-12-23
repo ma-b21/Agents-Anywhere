@@ -3,6 +3,7 @@ package com.agentsanywhere.app.ui.screens.sessiondetail
 import android.content.Context
 import android.net.Uri
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeMessageAction
+import com.agentsanywhere.app.feature.sessions.NewSessionSelections
 import com.agentsanywhere.app.feature.sessiondetail.TimelineAttachment
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +13,7 @@ internal data class SessionComposerDraft(
     val attachments: List<PendingAttachment> = emptyList(),
     val clientMessageId: String? = null,
     val retryAction: RuntimeMessageAction? = null,
+    val openCodeSelections: NewSessionSelections? = null,
 )
 
 class SessionComposerDraftStore(
@@ -47,6 +49,7 @@ class SessionComposerDraftStore(
             normalized.attachments,
             normalized.clientMessageId,
             normalized.retryAction,
+            normalized.openCodeSelections,
         )
         return normalized
     }
@@ -57,6 +60,7 @@ class SessionComposerDraftStore(
         attachments: List<PendingAttachment>,
         clientMessageId: String? = null,
         retryAction: RuntimeMessageAction? = null,
+        openCodeSelections: NewSessionSelections? = null,
     ) {
         if (sessionId == null) return
         if (text.isBlank() && attachments.isEmpty()) {
@@ -67,6 +71,7 @@ class SessionComposerDraftStore(
                 attachments = attachments,
                 clientMessageId = clientMessageId?.takeIf(String::isNotBlank),
                 retryAction = retryAction,
+                openCodeSelections = openCodeSelections,
             )
             drafts[sessionId] = draft
             preferences?.edit()?.putString(sessionId, encodeDraft(draft))?.apply()
@@ -84,6 +89,7 @@ class SessionComposerDraftStore(
             .put("text", draft.text)
             .put("clientMessageId", draft.clientMessageId)
             .put("retryAction", draft.retryAction?.name)
+            .put("openCodeSelections", draft.openCodeSelections?.let { JSONObject(it.toMap()) })
             .put(
                 "attachments",
                 JSONArray(
@@ -141,6 +147,9 @@ class SessionComposerDraftStore(
                     remote = remote,
                     errorMessage = attachment.optString("errorMessage", "").takeIf(String::isNotBlank),
                 )
+            },
+            openCodeSelections = source.optJSONObject("openCodeSelections")?.let {
+                NewSessionSelections(agent = it.opt("agent") as? String, model = it.opt("model") as? String)
             },
             clientMessageId = source.optString("clientMessageId", "").takeIf(String::isNotBlank),
             retryAction = source.optString("retryAction", "")
