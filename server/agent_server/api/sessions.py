@@ -6,7 +6,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import (
     APIRouter,
@@ -50,6 +50,8 @@ from agent_server.core.models import (
     BulkArchiveResponse,
     InteractionRespondRequest,
     MessageCreateRequest,
+    MessageEditRequest,
+    MessageEditStopRequest,
     NoticeIn,
     NoticeSnapshot,
     RpcError,
@@ -1580,6 +1582,48 @@ async def send_message(
             manager,
             runtime_state_cache,
             session_id,
+        )
+        return result
+    except SessionRunError as exc:
+        await _best_effort_publish_session_protocol_update(
+            db,
+            broker,
+            manager,
+            runtime_state_cache,
+            session_id,
+            user_id=user_id,
+        )
+        _raise_session_run_error(exc)
+
+
+@router.post(
+    "/{session_id}/runtime/messages/edit-last",
+    response_model=RpcResponsePayload,
+    dependencies=[Depends(require_session_write_client_features)],
+)
+async def edit_last_message(
+    session_id: str,
+    payload: MessageEditRequest | MessageEditStopRequest,
+    user_id: Annotated[str, Depends(current_user_id)],
+    run_service: Annotated[SessionRunService, Depends(get_session_run_service)],
+    db: Annotated[Store, Depends(get_store)],
+    broker: Annotated[TimelineBroker, Depends(get_timeline_broker)],
+    manager: Annotated[ConnectorRpcManager, Depends(get_rpc)],
+    runtime_state_cache: Annotated[
+        SessionRuntimeStateCache, Depends(get_session_runtime_state_cache)
+    ],
+) -> RpcResponsePayload:
+    try:
+        if isinstance(payload, MessageEditStopRequest):
+            result = await run_service.interrupt_session(
+                session_id, user_id=user_id, edit_target=payload.targetItemId
+            )
+        else:
+            result = await run_service.send_message(
+                session_id, payload, user_id=user_id
+            )
+        await _publish_session_protocol_update(
+            db, broker, manager, runtime_state_cache, session_id
         )
         return result
     except SessionRunError as exc:

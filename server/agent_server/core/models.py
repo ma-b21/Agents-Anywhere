@@ -1161,6 +1161,19 @@ class MessageCreateRequest(BaseModel):
     clientMessageId: str | None = None
 
 
+class MessageEditRequest(MessageCreateRequest):
+    action: Literal["resend"]
+    targetItemId: str = Field(min_length=1, max_length=1024)
+    clientMessageId: str = Field(min_length=1, max_length=512)
+
+
+class MessageEditStopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["stop"]
+    targetItemId: str = Field(min_length=1, max_length=1024)
+
+
 class SessionCommandRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

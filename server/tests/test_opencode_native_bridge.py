@@ -305,6 +305,102 @@ def connected_session(tmp_path, monkeypatch):
             checked(api.put(route + "/active", headers=headers, json={"active": False}))
 
 
+def test_native_edit_across_clients(tmp_path, monkeypatch):
+    with connected_session(tmp_path, monkeypatch) as bridge:
+        api, first, call, scope = bridge.api, bridge.headers, bridge.call, bridge.scope
+        second = {**auth_headers(api), **FEATURES}
+        route = scope + "/runtime/messages/edit-last"
+
+        def users(headers):
+            items = checked(
+                api.get(
+                    scope + "/timeline",
+                    headers=headers,
+                    params={"mode": "latest", "limit": 100},
+                )
+            )["items"]
+            return [item for item in items if item["role"] == "user"]
+
+        def capability():
+            caps = checked(api.get(scope + "/runtime/capabilities", headers=second))[
+                "capabilitySet"
+            ]
+            return next(
+                cap
+                for cap in caps["capabilities"]
+                if cap["capabilityId"] == "session.send_message"
+            )
+
+        assert capability()["metadata"]["editLastMessage"] is True
+        original = until(lambda: users(first))[0]
+        assert original["source"]["itemType"] == "message"
+        attachment = checked(
+            api.post(
+                scope + "/attachments",
+                headers=first,
+                files={"files": ("附件.txt", b"edit file", "text/plain")},
+            )
+        )["attachments"][0]
+        files = [{"fileId": attachment["fileId"]}]
+        call("pause")
+        checked(
+            api.post(
+                scope + "/runtime/messages",
+                headers=first,
+                json={
+                    "content": "typo",
+                    "clientMessageId": "bridge-typo",
+                    "attachments": files,
+                },
+            )
+        )
+        assert call("entered")
+        bridge.wait_state("running")
+        target = until(lambda: users(second), lambda rows: len(rows) == 2)[-1]
+        assert target["content"]["attachments"][0]["fileId"] == attachment["fileId"]
+        assert capability()["metadata"]["editLastMessage"] is True
+        stop = {"action": "stop", "targetItemId": target["id"]}
+        assert checked(api.post(route, headers=second, json=stop))["result"][
+            "interrupted"
+        ]
+        call("release")
+        bridge.wait_state("idle")
+        assert [r["id"] for r in users(first)] == [original["id"], target["id"]]
+
+        resend = {
+            "action": "resend",
+            "targetItemId": target["id"],
+            "content": "corrected",
+            "clientMessageId": "bridge-corrected",
+            "attachments": files,
+        }
+        assert checked(api.post(route, headers=second, json=resend))["result"][
+            "accepted"
+        ]
+        bridge.wait_state("idle")
+        for client in (first, second):
+            rows = until(
+                partial(users, client),
+                lambda rows: (
+                    [row["content"]["text"] for row in rows]
+                    == ["hello from AA", "corrected"]
+                ),
+            )
+            assert rows[0]["id"] == original["id"]
+            assert (
+                rows[1]["content"]["attachments"][0]["fileId"] == attachment["fileId"]
+            )
+        before = call("writes")
+        stale = api.post(
+            route, headers=first, json={**resend, "clientMessageId": "stale-id"}
+        )
+        assert stale.status_code == 409 and call("writes") == before
+        assert [
+            text
+            for _, text in call("history", session=bridge.session["externalSessionId"])
+        ] == ["hello from AA", "corrected"]
+
+
 def test_native_discovery_source_and_remote_session(tmp_path, monkeypatch):
     with connected_session(tmp_path, monkeypatch) as bridge:
         api, headers, call = bridge.api, bridge.headers, bridge.call

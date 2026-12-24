@@ -21,6 +21,7 @@ from agent_server.core.capabilities import (
 from agent_server.core.models import (
     InlineAttachmentRef,
     MessageCreateRequest,
+    MessageEditRequest,
     RpcResponsePayload,
     SessionCreateAndStartRequest,
     SessionCreateRequest,
@@ -621,10 +622,23 @@ class SessionRunService:
         if session.archived:
             raise SessionRunConflictError(_session_source_error_detail(session))
         if not session.takeover:
-            raise SessionRunConflictError("session is read-only until takeover is enabled")
+            raise SessionRunConflictError(
+                "session is read-only until takeover is enabled"
+            )
+        editing = isinstance(payload, MessageEditRequest)
+        if editing:
+            _validate_edit_target(session, payload.targetItemId)
+            if (
+                payload.selections
+                or not payload.clientMessageId.strip()
+                or not (payload.content.strip() or payload.attachments)
+            ):
+                raise SessionRunInvalidConfigError("Invalid replacement message")
         if session.runtime == "opencode":
             _require_opencode_id(payload.clientMessageId)
-            _require_opencode_content(payload.content, has_files=bool(payload.attachments))
+            _require_opencode_content(
+                payload.content, has_files=bool(payload.attachments)
+            )
             _require_opencode_selections(payload.selections)
         elif payload.selections:
             raise SessionRunInvalidConfigError("Inline selections require OpenCode")
@@ -638,6 +652,7 @@ class SessionRunService:
             session,
             SESSION_SEND_MESSAGE,
             user_id=user_id,
+            require_edit=editing,
         )
         params: dict[str, Any] = {
             "sessionId": session_id,
@@ -645,6 +660,8 @@ class SessionRunService:
             "runtimeId": _session_runtime_id(session),
             "content": payload.content,
         }
+        if isinstance(payload, MessageEditRequest):
+            params["targetItemId"] = payload.targetItemId
         if payload.selections:
             params["selections"] = dict(payload.selections)
         if session.cwd:
@@ -664,14 +681,22 @@ class SessionRunService:
                 session,
                 RUNTIME_ATTACHMENT,
                 user_id=user_id,
-                attachment_media_types=[item["mediaType"] for item in attachment_payloads],
+                attachment_media_types=[
+                    item["mediaType"] for item in attachment_payloads
+                ],
             )
             if session.runtime == "opencode":
                 _check_opencode_uploads(attachment_payloads)
             params["attachments"] = attachment_payloads
-            params["timelineAttachments"] = [_timeline_attachment_payload(item) for item in attachment_payloads]
+            params["timelineAttachments"] = [
+                _timeline_attachment_payload(item) for item in attachment_payloads
+            ]
 
-        if session.runtime != "opencode":
+        # Edit admission can lose a race with a new prompt after the status read.
+        # Let the Connector's running/idle events own the run record in this
+        # case. A rejected edit must never replace or clear the newer run.
+        track_request = session.runtime != "opencode" and not editing
+        if track_request:
             await self._store.start_active_run(
                 session_id=session_id,
                 runtime=session.runtime,
@@ -682,27 +707,36 @@ class SessionRunService:
         try:
             result = await self._manager.request(
                 session.connectorId,
-                "session.send_message",
+                "session.edit_last" if editing else "session.send_message",
                 params,
             )
+        except TimeoutError as exc:
+            raise SessionRunTimeoutError(
+                "Message result unknown. Check the session before retrying."
+            ) from exc
         except ConnectorOfflineError as exc:
-            if session.runtime != "opencode":
+            if track_request:
                 await self._store.clear_active_run(session_id)
             raise SessionRunConflictError(str(exc)) from exc
         except ConnectorRpcError as exc:
-            if session.runtime != "opencode":
+            if track_request:
                 await self._store.clear_active_run(session_id)
+            if editing:
+                raise _edit_rpc_error(exc) from exc
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
         if session.runtime == "opencode":
             await self._require_opencode_ack(session, result)
         elif isinstance(result, dict) and result.get("ok") is False:
-            await self._store.clear_active_run(session_id)
+            if track_request:
+                await self._store.clear_active_run(session_id)
             await self._persist_operation_source_state(session, result)
             code = result.get("code")
             message = result.get("message")
             raise SessionRunConflictError(
                 {
-                    "code": code if isinstance(code, str) else "runtime_operation_failed",
+                    "code": code
+                    if isinstance(code, str)
+                    else "runtime_operation_failed",
                     "message": (
                         message
                         if isinstance(message, str)
@@ -710,6 +744,11 @@ class SessionRunService:
                     ),
                 }
             )
+        elif editing and (
+            not isinstance(result, dict)
+            or result.get("externalSessionId") != session.externalSessionId
+        ):
+            raise SessionRunUpstreamError("Could not confirm the edited Codex session")
         return RpcResponsePayload(ok=True, result=result)
 
     async def _require_opencode_ack(
@@ -1076,6 +1115,7 @@ class SessionRunService:
         *,
         user_id: str,
         attachment_media_types: list[str] | None = None,
+        require_edit: bool = False,
     ) -> None:
         try:
             capability_set = await read_session_capability_facts(
@@ -1112,6 +1152,12 @@ class SessionRunService:
                 f"session capability is unavailable: {capability_id}"
             )
 
+        if require_edit and not any(
+            item.capabilityId == SESSION_SEND_MESSAGE and item.supported and item.allowed
+            and _capability_metadata(item).get("editLastMessage") is True
+            for item in effective.capabilities
+        ):
+            raise SessionRunConflictError("This connector does not support editing the last message")
         if attachment_media_types:
             _validate_attachment_mime_types(_capability_metadata(capability), attachment_media_types)
 
@@ -1234,8 +1280,11 @@ class SessionRunService:
         session_id: str,
         *,
         user_id: str,
+        edit_target: str | None = None,
     ) -> RpcResponsePayload:
-        return await self._interrupt_session(session_id, user_id=user_id, require_takeover=True)
+        return await self._interrupt_session(
+            session_id, user_id=user_id, require_takeover=True, edit_target=edit_target
+        )
 
     async def interrupt_session_internal(
         self,
@@ -1251,6 +1300,7 @@ class SessionRunService:
         *,
         user_id: str,
         require_takeover: bool,
+        edit_target: str | None = None,
     ) -> RpcResponsePayload:
         try:
             session = await self._store.get_session(session_id, user_id=user_id)
@@ -1258,11 +1308,14 @@ class SessionRunService:
             raise SessionRunNotFoundError("session not found") from None
         if require_takeover and not session.takeover:
             raise SessionRunConflictError("session is read-only until takeover is enabled")
+        if edit_target is not None:
+            _validate_edit_target(session, edit_target)
         if require_takeover:
             await self._require_session_capability(
                 session,
                 SESSION_INTERRUPT,
                 user_id=user_id,
+                require_edit=edit_target is not None,
             )
         await self._ensure_session_runtime_running(session, user_id=user_id)
         params: dict[str, Any] = {
@@ -1270,21 +1323,48 @@ class SessionRunService:
             "runtime": session.runtime,
             "runtimeId": _session_runtime_id(session),
         }
+        if edit_target is not None:
+            params.update(targetItemId=edit_target, externalSessionId=session.externalSessionId)
         try:
             result = await self._manager.request(
                 session.connectorId,
-                "session.interrupt",
+                "session.interrupt_for_edit" if edit_target is not None else "session.interrupt",
                 params,
             )
+        except TimeoutError as exc:
+            raise SessionRunTimeoutError("Stop result unknown. Check the session before retrying.") from exc
         except ConnectorOfflineError as exc:
             raise SessionRunConflictError(str(exc)) from exc
         except ConnectorRpcError as exc:
+            if edit_target is not None:
+                raise _edit_rpc_error(exc) from exc
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
         if session.runtime == "opencode":
             await self._require_opencode_ack(session, result, interrupt=True)
-        else:
+        elif edit_target is None:
             await self._store.clear_active_run(session_id)
+        elif not isinstance(result, dict) or result.get("ok") is False or not (
+            result.get("interrupted") is True or result.get("alreadyStopped") is True
+        ):
+            raise SessionRunConflictError("Could not confirm the requested turn stopped")
         return RpcResponsePayload(ok=True, result=result)
+
+
+def _edit_rpc_error(exc: ConnectorRpcError) -> SessionRunError:
+    if exc.code in {"runtime_conflict", "runtime_unsupported"}:
+        return SessionRunConflictError(exc.message or exc.code)
+    if exc.code == "runtime_invalid_request":
+        return SessionRunInvalidConfigError(exc.message or exc.code)
+    return SessionRunUpstreamError(exc.message or exc.code)
+
+
+def _validate_edit_target(session: SessionView, target: str) -> None:
+    if (
+        session.runtime not in {"codex", "opencode"}
+        or not session.externalSessionId or session.archived
+        or not target.strip()
+    ):
+        raise SessionRunConflictError("This session does not support editing the last message")
 
 
 def _session_source_error_detail(session: SessionView) -> dict[str, str]:
