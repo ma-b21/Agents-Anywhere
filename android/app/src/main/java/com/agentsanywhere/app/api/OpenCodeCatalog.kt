@@ -10,7 +10,11 @@ data class OpenCodeScope(
     val sessionId: String? = null,
 )
 
-data class OpenCodeChoice(val selectionId: String, val displayName: String)
+data class OpenCodeChoice(
+    val selectionId: String,
+    val displayName: String,
+    val projectDefault: Boolean = false,
+)
 
 data class OpenCodeCatalogQuery(
     val scope: OpenCodeScope,
@@ -54,20 +58,38 @@ data class OpenCodeCatalogQuery(
             if (item.optJSONObject("metadata")?.opt("enabled") == false) return@mapNotNull null
             val id = item.opt("selectionId") as? String ?: return@mapNotNull null
             if (id.isBlank()) return@mapNotNull null
-            OpenCodeChoice(id, (item.opt("displayName") as? String)?.takeIf(String::isNotBlank) ?: id)
+            OpenCodeChoice(
+                id,
+                (item.opt("displayName") as? String)?.takeIf(String::isNotBlank) ?: id,
+                projectDefault = kind == "model" && item.optJSONObject("metadata")?.opt("projectDefault") == true,
+            )
         }.distinctBy { it.selectionId }
     }
 }
 
 typealias OpenCodeCatalogLoader = suspend (OpenCodeCatalogQuery) -> Result<List<OpenCodeChoice>>
 
-fun openCodeModelLabel(selection: String?): String? {
+internal data class OpenCodeModelKey(val provider: String, val model: String) {
+    val fullName: String get() = "$provider/$model"
+}
+
+internal data class OpenCodeModelRef(val key: OpenCodeModelKey, val variant: String?)
+
+internal fun openCodeModelRef(selection: String?): OpenCodeModelRef? {
     if (selection == null || !selection.startsWith("opencode-model:")) return null
     return runCatching {
         val parts = JSONArray(selection.removePrefix("opencode-model:"))
         require(parts.length() == 3)
-        listOfNotNull(parts.opt(1) as? String, parts.opt(2) as? String).joinToString(" · ")
+        val provider = parts.get(0) as String
+        val model = parts.get(1) as String
+        val variant = if (parts.isNull(2)) null else parts.get(2) as String
+        require(provider.isNotBlank() && model.isNotBlank() && (variant == null || variant.isNotBlank()))
+        OpenCodeModelRef(OpenCodeModelKey(provider, model), variant)
     }.getOrNull()
+}
+
+fun openCodeModelLabel(selection: String?): String? = openCodeModelRef(selection)?.let {
+    listOfNotNull(it.key.model, it.variant).joinToString(" · ")
 }
 
 enum class OpenCodeDelivery { Accepted, Rejected, Unknown }

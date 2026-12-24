@@ -1995,12 +1995,6 @@ fun SessionDetailScreen(
                                 modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                             ) {
                                 if (openCodeScope != null && lastEdit == null) {
-                                    OpenCodeChoiceBar(
-                                        if (isPreparedSession) preparedSelections.agent else state.runtime.selections["agent"],
-                                        if (isPreparedSession) preparedSelections.model else state.runtime.selections["model"],
-                                        enabled = !state.selectionUpdating && !preparedSessionCreating &&
-                                            (!isPreparedSession || retryClientMessageId == null),
-                                    ) { showRuntimeSettings = true }
                                     if (nativeInput == OpenCodeInput.UnsupportedCommand) {
                                         Text(stringResource(R.string.opencode_command_requires_session))
                                     } else if ((state.runtime.metadata["inboxCount"] as? Number)?.toInt()?.let { it > 0 } == true) {
@@ -2181,7 +2175,7 @@ fun SessionDetailScreen(
     }
 
     if (showRuntimeSettings && openCodeScope != null) {
-        OpenCodeChoicesDialog(
+        OpenCodeSettingsSheet(
             scope = openCodeScope,
             agent = if (isPreparedSession) preparedSelections.agent else state.runtime.selections["agent"],
             model = if (isPreparedSession) preparedSelections.model else state.runtime.selections["model"],

@@ -53,8 +53,8 @@ import com.agentsanywhere.app.feature.sessions.NewSessionRuntimeCapabilities
 import com.agentsanywhere.app.api.OpenCodeCatalogLoader
 import com.agentsanywhere.app.api.OpenCodeScope
 import com.agentsanywhere.app.feature.sessions.NewSessionSelections
-import com.agentsanywhere.app.ui.screens.sessiondetail.OpenCodeChoiceBar
-import com.agentsanywhere.app.ui.screens.sessiondetail.OpenCodeChoicesDialog
+import com.agentsanywhere.app.feature.sessiondetail.openCodeSelectionSummary
+import com.agentsanywhere.app.ui.screens.sessiondetail.OpenCodeSettingsSheet
 import com.agentsanywhere.app.feature.sessions.NewSessionRuntimeSelectionState
 import com.agentsanywhere.app.feature.sessions.SessionsState
 import com.agentsanywhere.app.model.AgentProject
@@ -530,6 +530,17 @@ fun NewSessionScreen(
     val showPermissionConfiguration = selectedRuntime != null && (
         catalogsLoading || runtimeSelection.canUsePermissionCatalog || runtimeSelection.permissionCatalog.data != null
         )
+    val openCodeScope = if (selectedRuntime?.type == "opencode" && workspaceReady && selectedDevice != null) {
+        OpenCodeScope(selectedDevice.id, selectedRuntime.id, cwd = effectiveWorkspacePath.trim())
+    } else null
+    var openCodeChoices by remember(openCodeScope) { mutableStateOf(NewSessionSelections()) }
+    var showOpenCodeChoices by remember(openCodeScope) { mutableStateOf(false) }
+    val canStart = setupState == null && selectedDevice != null &&
+        runtimeSelection.connectorId == selectedDevice.id &&
+        selectedRuntime != null &&
+        runtimeSelection.readyForCreate &&
+        workspaceReady &&
+        !creatingProject
     val configurationFields = buildList {
         add(
             NewSessionConfigurationField(
@@ -560,7 +571,21 @@ fun NewSessionScreen(
                 loading = checkingDevices || checkingAgents || (selectedDevice != null && runtimeSelection.runtimesLoading),
             ),
         )
-        if (!projectOnly && showModelConfiguration) {
+        if (!projectOnly && selectedRuntime?.type == "opencode") {
+            add(
+                NewSessionConfigurationField(
+                    key = NewSessionConfigurationKey.Model,
+                    label = stringResource(R.string.opencode_choose),
+                    value = openCodeSelectionSummary(openCodeChoices.agent, openCodeChoices.model)
+                        .ifBlank { stringResource(R.string.opencode_use_default) },
+                    selectedId = openCodeChoices.model,
+                    options = emptyList(),
+                    enabled = canStart && openCodeScope != null,
+                    loading = catalogsLoading,
+                    onOpenPicker = { expandedConfiguration = null; showOpenCodeChoices = true },
+                ),
+            )
+        } else if (!projectOnly && showModelConfiguration) {
             add(
                 NewSessionConfigurationField(
                     key = NewSessionConfigurationKey.Model,
@@ -606,7 +631,7 @@ fun NewSessionScreen(
                 ),
             )
         }
-        if (!projectOnly && showPermissionConfiguration) {
+        if (!projectOnly && selectedRuntime?.type != "opencode" && showPermissionConfiguration) {
             add(
                 NewSessionConfigurationField(
                     key = NewSessionConfigurationKey.Permission,
@@ -638,17 +663,6 @@ fun NewSessionScreen(
             )
         }
     }
-    val openCodeScope = if (selectedRuntime?.type == "opencode" && workspaceReady && selectedDevice != null) {
-        OpenCodeScope(selectedDevice.id, selectedRuntime.id, cwd = effectiveWorkspacePath.trim())
-    } else null
-    var openCodeChoices by remember(openCodeScope) { mutableStateOf(NewSessionSelections()) }
-    var showOpenCodeChoices by remember(openCodeScope) { mutableStateOf(false) }
-    val canStart = setupState == null && selectedDevice != null &&
-        runtimeSelection.connectorId == selectedDevice.id &&
-        selectedRuntime != null &&
-        runtimeSelection.readyForCreate &&
-        workspaceReady &&
-        !creatingProject
 
     fun submitTitle() {
         title = title.trim().ifBlank { defaultTitle }
@@ -777,6 +791,19 @@ fun NewSessionScreen(
         }
     }
 
+    if (showOpenCodeChoices && openCodeScope != null && !creatingProject) {
+        OpenCodeSettingsSheet(
+            scope = openCodeScope,
+            agent = openCodeChoices.agent,
+            model = openCodeChoices.model,
+            enabled = canStart,
+            load = onLoadOpenCodeCatalog,
+            dismiss = { showOpenCodeChoices = false },
+        ) { kind, id ->
+            openCodeChoices = if (kind == "agent") openCodeChoices.copy(agent = id)
+            else openCodeChoices.copy(model = id)
+        }
+    }
     workspaceConflict?.let { project ->
         AlertDialog(
             onDismissRequest = { workspaceConflict = null },
@@ -1022,18 +1049,6 @@ fun NewSessionScreen(
                         .padding(start = 18.dp, end = 18.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                if (openCodeScope != null && !creatingProject) {
-                    OpenCodeChoiceBar(openCodeChoices.agent, openCodeChoices.model, canStart) {
-                        showOpenCodeChoices = true
-                    }
-                    if (showOpenCodeChoices) {
-                        OpenCodeChoicesDialog(openCodeScope, openCodeChoices.agent, openCodeChoices.model,
-                            canStart, onLoadOpenCodeCatalog, { showOpenCodeChoices = false }) { kind, id ->
-                            openCodeChoices = if (kind == "agent") openCodeChoices.copy(agent = id)
-                            else openCodeChoices.copy(model = id)
-                        }
-                    }
-                }
                 val runtimeError = when {
                     checkingDevices || checkingAgents || inventory.loading -> null
                     onlineDevices.isEmpty() -> stringResource(R.string.new_session_no_online_agent)

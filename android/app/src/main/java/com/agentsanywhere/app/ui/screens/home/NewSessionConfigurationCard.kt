@@ -51,6 +51,7 @@ internal data class NewSessionConfigurationField(
     val options: List<NewSessionConfigurationOption>,
     val enabled: Boolean,
     val loading: Boolean = false,
+    val onOpenPicker: (() -> Unit)? = null,
 )
 
 @Composable
@@ -100,13 +101,14 @@ private fun NewSessionConfigurationRow(
     onSelect: (String) -> Unit,
 ) {
     val colors = LocalAAColors.current
-    val active = !field.loading && field.enabled && field.options.any(NewSessionConfigurationOption::enabled)
+    val active = !field.loading && field.enabled &&
+        (field.onOpenPicker != null || field.options.any(NewSessionConfigurationOption::enabled))
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .then(if (active) Modifier.noRippleClickable(onClick = onToggle) else Modifier)
+                .then(if (active) Modifier.noRippleClickable(onClick = field.onOpenPicker ?: onToggle) else Modifier)
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -156,7 +158,7 @@ private fun NewSessionConfigurationRow(
                 .height(48.dp),
         ) {
             NewSessionConfigurationMenu(
-                expanded = expanded && active,
+                expanded = expanded && active && field.onOpenPicker == null,
                 options = field.options,
                 selectedId = field.selectedId,
                 onDismiss = onDismiss,

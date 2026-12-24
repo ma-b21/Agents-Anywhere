@@ -723,7 +723,11 @@
     <string name="archived_time_unavailable">暂无时间</string>
     <string name="archived_loaded_count">已加载 %1$d 个会话</string>
     <string name="opencode_choose">Agent 与模型</string>
-    <string name="opencode_model">模型及变体</string>
+    <string name="opencode_agent">OpenCode 智能体</string>
+    <string name="opencode_select_variant">选择变体</string>
+    <string name="opencode_project_default">项目默认</string>
+    <string name="opencode_current_model">当前使用</string>
+    <string name="opencode_use_default">跟随 OpenCode 设置</string>
     <string name="opencode_idle_required">请先接管会话，等 OpenCode 空闲后再修改设置。</string>
     <string name="opencode_search">搜索当前项目</string>
     <string name="opencode_catalog_error">无法加载当前项目的目录。</string>

@@ -724,7 +724,11 @@
     <string name="archived_time_unavailable">Time unavailable</string>
     <string name="archived_loaded_count">%1$d sessions loaded</string>
     <string name="opencode_choose">Agent and model</string>
-    <string name="opencode_model">Model and variant</string>
+    <string name="opencode_agent">OpenCode agent</string>
+    <string name="opencode_select_variant">Select a variant</string>
+    <string name="opencode_project_default">Project default</string>
+    <string name="opencode_current_model">Current</string>
+    <string name="opencode_use_default">Use OpenCode defaults</string>
     <string name="opencode_idle_required">Take over this session and wait until OpenCode is idle to change these settings.</string>
     <string name="opencode_search">Search this project</string>
     <string name="opencode_catalog_error">Unable to load the catalog for this project.</string>

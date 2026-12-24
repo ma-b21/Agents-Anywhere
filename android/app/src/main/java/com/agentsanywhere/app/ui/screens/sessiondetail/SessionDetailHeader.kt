@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +60,7 @@ internal fun SessionDetailHeader(
             },
             darkMode = darkMode,
             onClick = onLeftClick,
+            contentDescription = stringResource(R.string.session_runtime_settings_title),
         )
         Row(
             modifier = Modifier
@@ -118,6 +120,7 @@ private fun HeaderImageButton(
     resId: Int,
     darkMode: Boolean,
     onClick: () -> Unit,
+    contentDescription: String? = null,
 ) {
     val colors = LocalAAColors.current
     val surface = if (darkMode) colors.raisedSurface else Color(0xF2FFFFFF)
@@ -134,7 +137,7 @@ private fun HeaderImageButton(
     ) {
         Image(
             painter = painterResource(resId),
-            contentDescription = null,
+            contentDescription = contentDescription,
             modifier = Modifier.size(20.dp),
             contentScale = ContentScale.Fit,
         )
