@@ -9,6 +9,7 @@ from collections import OrderedDict
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import asdict, dataclass
 
+from connector.runtime_protocol.errors import RuntimeInvalidRequestError
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
 from connector.runtimes.opencode.errors import (
@@ -21,6 +22,7 @@ from connector.runtimes.opencode.identity import VerifiedSource
 from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
 from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_index import (
+    MAX_RECENT_SLOTS,
     OpenCodeIndexError,
     TimelineIndex,
     _native_hash,
@@ -190,11 +192,11 @@ class HistoryReconciler:
         ):
             raise OpenCodeCalibrationChanged()
 
-    async def _pages(self, native_session_id, ticket, *, scan=None):
+    async def _pages(self, native_session_id, ticket, *, scan=None, cursor=None):
         count = 0
         async with aclosing(
             self._client.iter_message_pages(
-                native_session_id, limit=MAX_PAGE_MESSAGES, cursor=None
+                native_session_id, limit=MAX_PAGE_MESSAGES, cursor=cursor
             )
         ) as pages:
             for _ in range(MAX_HISTORY_PAGES):
@@ -218,7 +220,8 @@ class HistoryReconciler:
                     )
                     self._check(ticket, native_session_id)
                     scan = None
-                yield page["data"]
+                yield cursor, page["data"]
+                cursor = page["cursor"].get("next")
                 self._check(ticket, native_session_id)
                 if terminal:
                     return
@@ -230,19 +233,101 @@ class HistoryReconciler:
             raise OpenCodeProtocolError()
         return _native_id(message.get("id"), "msg_")
 
-    async def _publish_recent(self, native, ticket, scan, first_page):
-        """Show the latest page before scanning a long imported conversation.
+    async def _reserve_turn(self, native, ticket, scan, page, first_page):
+        """Find the newest input and an overlap with any existing tail.
 
-        This optional GET cannot prove completeness or hide missing items.
-        A full pass still verifies ordering, scope and every native message.
+        Keep the original 20 messages, one input and bounded IDs only. On
+        older services or an incomplete suffix, leave allocation to the full
+        layout. A descending cursor already contains its ordering direction.
         """
+        head = page["data"]
+        ids = [self._message_id(m) for m in head]
+        oldest = [self._message_id(m) for m in first_page]
+        user = next((m for m in head if m.get("type") == "user"), None)
+        if len(ids) != len(set(ids)):
+            return None
+        # If order=desc was ignored, never reserve a reversed suffix.
+        overlap = [mid for mid in reversed(ids) if mid in oldest]
+        if overlap and (
+            overlap != oldest[-len(overlap) :] or overlap != ids[::-1][: len(overlap)]
+        ):
+            return None
+        suffix = list(ids)
+
+        def reserve():
+            return self._index.reserve_recent(self._source, scan, suffix[::-1])
+
+        if user is not None and reserve():
+            return [user, *(m for m in head if m is not user)]
+
+        async def older():
+            if overlap:
+                yield first_page[: -len(overlap)][::-1]
+                return
+            cursor = page["cursor"].get("next")
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 8192:
+                return
+            async with aclosing(
+                self._client.iter_message_pages(
+                    native, limit=RECENT_PAGE_MESSAGES, cursor=cursor
+                )
+            ) as pages:
+                async for previous in pages:
+                    self._check(ticket, native)
+                    block = previous["data"]
+                    if not 0 < len(block) <= RECENT_PAGE_MESSAGES:
+                        return
+                    yield block
+
+        try:
+            async with asyncio.timeout(2), aclosing(older()) as blocks:
+                async for block in blocks:
+                    block_ids = [self._message_id(m) for m in block]
+                    if len(set(block_ids)) != len(block_ids) or set(
+                        block_ids
+                    ).intersection(suffix):
+                        break
+                    # Once the reads overlap, complete the prefix from the
+                    # already verified ascending page instead of requesting it.
+                    common = [mid for mid in reversed(block_ids) if mid in oldest]
+                    if common and not overlap:
+                        if (
+                            common != oldest[-len(common) :]
+                            or common != block_ids[::-1][: len(common)]
+                        ):
+                            break
+                        block = block + first_page[: -len(common)][::-1]
+                    block = block[: MAX_RECENT_SLOTS - len(suffix)]
+                    suffix.extend(self._message_id(m) for m in block)
+                    if user is None:
+                        user = next((m for m in block if m.get("type") == "user"), None)
+                    # An offline turn can be entirely new. Continue past the
+                    # user until reserve_recent verifies overlap with the old tail.
+                    if user is not None and reserve():
+                        return [user, *(m for m in head if m is not user)]
+                    if common or len(suffix) >= MAX_RECENT_SLOTS:
+                        break
+        except (
+            OpenCodeIncompleteError,
+            OpenCodeProtocolError,
+            RuntimeInvalidRequestError,
+            TimeoutError,
+        ):
+            pass
+        self._check(ticket, native)
+        if self._index.reserve_recent(self._source, scan, ids[::-1]):
+            return head
+        return None
+
+    async def _publish_recent(self, native, ticket, scan, first_page):
+        """An optional suffix cannot prove completeness or hide missing items."""
         try:
             page = await self._client.read_json(
                 self._client._session_path(native, "/message"),
                 {"limit": str(RECENT_PAGE_MESSAGES), "order": "desc"},
             )
         except (OpenCodeHTTPError, OpenCodeProtocolError, OpenCodeTransportError):
-            return  # Older services or large pages can still use the normal scan.
+            return
         self._check(ticket, native)
         if (
             not isinstance(page, dict)
@@ -251,25 +336,21 @@ class HistoryReconciler:
             or not 0 < len(page["data"]) <= RECENT_PAGE_MESSAGES
         ):
             return
-        messages = page["data"]
-        ids = [self._message_id(m) for m in messages]
-        oldest = [self._message_id(m) for m in first_page]
-        overlap = [mid for mid in ids[::-1] if mid in oldest]
-        # A service that ignored order=desc must not reserve reversed slots.
-        if overlap and (
-            overlap != oldest[-len(overlap) :] or overlap != ids[::-1][: len(overlap)]
-        ):
-            return
-        if len(ids) != len(set(ids)):
-            return
-        if not self._index.reserve_recent(self._source, scan, ids[::-1]):
-            return
+        messages = await self._reserve_turn(native, ticket, scan, page, first_page)
+        self._check(ticket, native)
+        if messages:
+            await self._publish_priority(native, ticket, scan, messages)
+
+    async def _publish_priority(self, native, ticket, layout, messages, *, guard=None):
         recent = self.recent
+        ids = [self._message_id(m) for m in messages]
         slots = self._index.acknowledged_slots(
-            self._source, native, scan, [_native_hash(mid) for mid in ids]
+            self._source, native, layout, [_native_hash(mid) for mid in ids]
         )
         for message, mid in zip(messages, ids, strict=True):
             self._check(ticket, native)
+            if guard is not None:
+                guard()
             projection = project_native_message(
                 message,
                 native_session_id=native,
@@ -279,7 +360,7 @@ class HistoryReconciler:
                 first_order_seq=0,
                 revision=1,
             )
-            key = (scan.session_id, _native_hash(mid))
+            key = (layout.session_id, _native_hash(mid))
             digest = _projection_digest(projection)
             if recent.can_reuse(key, ticket.epoch, digest, slots, native, mid):
                 continue
@@ -290,12 +371,53 @@ class HistoryReconciler:
                 mid,
                 projection,
                 ticket=ticket,
+                guard=guard,
             )
             self._check(ticket, native)
             if not receipt.fully_accepted:
                 raise OpenCodeIncompleteError()
             recent.remember(key, ticket.epoch, digest, slot, receipt)
             await asyncio.sleep(0)
+
+    async def _publish_current_turn(self, native, ticket, layout, anchor, guard):
+        """Fill the current turn first, using the cursor from the verified layout.
+
+        Never use this extra read to infer absence or acknowledge a full scan.
+        The regular second pass below still checks every ID and its order.
+        """
+        cursor, expected = anchor
+        offset = 0
+        async with aclosing(self._pages(native, ticket, cursor=cursor)) as pages:
+            for _ in range(MAX_RECENT_SLOTS // RECENT_PAGE_MESSAGES):
+                try:
+                    _, messages = await anext(pages)
+                except (StopAsyncIteration, OpenCodeIncompleteError):
+                    guard()
+                    return  # An expired optional cursor cannot block the full pass.
+                guard()
+                if not offset:
+                    start = next(
+                        (
+                            i
+                            for i, m in enumerate(messages)
+                            if self._message_id(m) == expected[0]
+                        ),
+                        None,
+                    )
+                    if start is None or messages[start].get("type") != "user":
+                        return
+                    messages = messages[start:]
+                messages = messages[: len(expected) - offset]
+                if [self._message_id(m) for m in messages] != expected[
+                    offset : offset + len(messages)
+                ]:
+                    return
+                await self._publish_priority(
+                    native, ticket, layout, messages, guard=guard
+                )
+                offset += len(messages)
+                if offset == len(expected):
+                    return
 
     async def reconcile(
         self, native_session_id: str, *, ticket: WindowTicket
@@ -307,14 +429,21 @@ class HistoryReconciler:
             self._check(ticket, native_session_id)
             scan = self._index.begin_layout(self._source, native_session_id)
             layout_digest = hashlib.sha256()
+            anchor = None
             async with aclosing(
                 self._pages(native_session_id, ticket, scan=scan)
             ) as pages:
-                async for messages in pages:
+                async for cursor, messages in pages:
                     ids = [self._message_id(message) for message in messages]
                     self._index.append_layout_page(self._source, scan, ids)
-                    for native_id in ids:
+                    for message, native_id in zip(messages, ids, strict=True):
                         layout_digest.update(bytes.fromhex(_native_hash(native_id)))
+                        if self.recent is not None:
+                            if message.get("type") == "user":
+                                anchor = (cursor, [])
+                            if anchor is not None and len(anchor[1]) < MAX_RECENT_SLOTS:
+                                anchor[1].append(native_id)
+                    message = None
                     await asyncio.sleep(0)
                     self._check(ticket, native_session_id)
             self._check(ticket, native_session_id)
@@ -324,7 +453,11 @@ class HistoryReconciler:
                 # Runtime owners hold a per-session lock. Once staging is
                 # complete, another session can open while this one backfills.
                 await locks.aclose()
-            # Do not retain the first pass's last page during the second pass.
+            # The last input may be on this final page, including single-page
+            # sessions. Reuse it now and release all payloads before the reread.
+            local_turn = None
+            if anchor is not None and anchor[0] == cursor:
+                local_turn = messages[ids.index(anchor[1][0]) :]
             messages = ids = None
 
             observed = attempted = published = accepted = reused = 0
@@ -365,8 +498,18 @@ class HistoryReconciler:
                     reused,
                 )
 
+            if local_turn is not None:
+                await self._publish_priority(
+                    native_session_id, ticket, layout, local_turn, guard=read_guard
+                )
+                local_turn = None
+            elif anchor is not None:
+                await self._publish_current_turn(
+                    native_session_id, ticket, layout, anchor, read_guard
+                )
+
             async with aclosing(self._pages(native_session_id, ticket)) as pages:
-                async for messages in pages:
+                async for _, messages in pages:
                     recent = self.recent
                     slots = {}
                     if recent is not None and recent.entries:

@@ -808,6 +808,175 @@ def test_recent_messages_visible_before_backfill_and_not_republished(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "prior, offset, indexed",
+    [
+        (209, 3, 0),
+        (209, 110, 0),
+        (209, 341, 0),
+        (200, 110, 200),
+        (200, 3, 150),
+        (50, 109, 0),
+        (50, 4, 0),
+        (205, 110, 301),
+    ],
+)
+def test_current_user_precedes_old_backfill_and_keeps_original_order(
+    tmp_path, prior, offset, indexed
+):
+    async def run():
+        # A single native turn can span many pages of tools. The user must
+        # arrive before the old archive even if the latter never finishes.
+        count = prior + 1 + offset
+        messages = [message(f"msg_{i}") for i in range(count)]
+        messages[prior] = {
+            "type": "user",
+            "time": {"created": 1},
+            "id": f"msg_{prior}",
+            "text": "latest instruction",
+        }
+        messages[6] = {**messages[prior], "id": "msg_6", "text": "older input"}
+        archive_reads = 0
+
+        def replay(request):
+            nonlocal archive_reads
+            if request.url.path != "/api/session/ses_0/message":
+                return None
+            query = dict(request.url.params)
+            limit = int(query["limit"])
+            order, start = query.get("cursor", query.get("order", "asc") + ":0").split(
+                ":"
+            )
+            start = int(start)
+            if order == "asc" and start == 0:
+                archive_reads += 1
+                if archive_reads > 1:
+                    return httpx.Response(503)
+            block = (messages if order == "asc" else messages[::-1])[
+                start : start + limit
+            ]
+            cursor = f"{order}:{start + limit}" if start + limit < count else None
+            return httpx.Response(200, json=page(*block, cursor=cursor))
+
+        s = await setup(tmp_path, replay=replay)
+        if indexed:
+            index = s.sync._index
+            scan = index.begin_layout(s.source, "ses_0")
+            for start in range(0, indexed, 100):
+                index.append_layout_page(
+                    s.source,
+                    scan,
+                    [m["id"] for m in messages[start : min(indexed, start + 100)]],
+                )
+            index.finish_layout(s.source, scan, complete=True)
+
+        def published():
+            return [
+                item
+                for batch in s.sent
+                for notice in batch
+                if notice["method"] == "timeline.sync"
+                for item in notice["params"]["items"]
+                if item["source"]["itemType"] in ("text", "message")
+                and item["role"] in ("user", "assistant")
+            ]
+
+        ready = asyncio.Event()
+
+        async def hold(value):
+            if value == ("strict", "timeline.sync") and (
+                any(it["role"] == "user" for it in published()) or archive_reads > 1
+            ):
+                ready.set()
+                await s.release.wait()
+            if archive_reads > 1:
+                ready.set()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hold
+            s.sync.request("ses_0")
+            await asyncio.wait_for(ready.wait(), 15)
+            rows = published()
+            assert [it["source"]["itemId"] for it in rows if it["role"] == "user"] == [
+                f"msg_{prior}"
+            ]
+            if offset <= 110 and count > 100:
+                assert rows[0]["role"] == "user"
+                assert not s.sync._index._layouts
+            assert all(it["orderSeq"] > rows[-1]["orderSeq"] for it in rows[:-1])
+            assert archive_reads == 1
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_priority_replay_preserves_order_and_recovers_from_expired_cursor(
+    tmp_path, expire
+):
+    async def run():
+        # A three-page service can return fewer than the requested 100 rows.
+        messages = [message(f"msg_{i}") for i in range(32)]
+        messages[9] = {
+            "id": "msg_9",
+            "type": "user",
+            "time": {"created": 1},
+            "text": "go",
+        }
+        reads = Counter()
+
+        def replay(request):
+            if request.url.path != "/api/session/ses_0/message":
+                return None
+            query = dict(request.url.params)
+            if query.get("order") == "desc":
+                return httpx.Response(
+                    200, json=page(*messages[:-21:-1], cursor="previous")
+                )
+            cursor = query.get("cursor", "start")
+            reads[cursor] += 1
+            if cursor == "previous":
+                return httpx.Response(200, json=page(*messages[11::-1]))
+            if cursor == "start":
+                return httpx.Response(200, json=page(*messages[:8], cursor="middle"))
+            if cursor == "middle":
+                if expire and reads[cursor] == 2:
+                    return httpx.Response(410)
+                return httpx.Response(200, json=page(*messages[8:20], cursor="end"))
+            assert cursor == "end"
+            return httpx.Response(200, json=page(*messages[20:]))
+
+        s = await setup(tmp_path, replay=replay)
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_0")
+            async with asyncio.timeout(25):
+                while s.sync._full_pending:
+                    await asyncio.sleep(0.01)
+            rows = [
+                item
+                for batch in s.sent
+                for notice in batch
+                if notice["method"] == "timeline.sync"
+                for item in notice["params"]["items"]
+                if item["role"] in ("user", "assistant")
+            ]
+            assert rows[0]["source"]["itemId"] == "msg_9"
+            assert reads["middle"] == 3 and reads["start"] == 2
+            assert [
+                i["source"]["itemId"] for i in sorted(rows, key=lambda i: i["orderSeq"])
+            ] == [m["id"] for m in messages]
+            assert s.sync._window.clean_proof_count == 1
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_explicit_open_overtakes_compensation_during_another_backfill(tmp_path):
     async def run():
         s = await setup(tmp_path, count=6)

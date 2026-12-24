@@ -28,6 +28,9 @@ MAX_ORDER_SEQ = 2_147_483_647  # Server's PostgreSQL INTEGER column.
 # Leave space for a complete 100k-message history before the first page
 # shown on open. Existing zero-based timelines retain their original slots.
 _INITIAL_TAIL_SLOT = 100000
+# One bounded suffix reservation, including the user before a long tool run.
+# Stay below SQLite's default parameter limit even on older installations.
+MAX_RECENT_SLOTS = 240
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _TOKEN = re.compile(r"[0-9a-f]{32}\Z")
 _SESSION = re.compile(r"opencode-[0-9a-f]{64}\Z")
@@ -630,7 +633,7 @@ class TimelineIndex:
         on a later open could leave a hole of unknown size, so defer it to
         the normal scan. An interrupted first import can resume after restart.
         """
-        if not 1 <= len(message_ids) <= 100:
+        if not 1 <= len(message_ids) <= MAX_RECENT_SLOTS:
             raise OpenCodeIndexError("layout")
         hashes = [_native_hash(value) for value in message_ids]
         if len(set(hashes)) != len(hashes):
