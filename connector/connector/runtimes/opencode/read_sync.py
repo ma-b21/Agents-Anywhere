@@ -122,6 +122,7 @@ class ReadOnlySync:
         self._known = {}
         self._revisions = {}
         self._watched = OrderedDict()
+        self._interactive = set()
         self._resend = set()
         self._full_pending = OrderedDict()
         self._state_pending = OrderedDict()
@@ -330,8 +331,13 @@ class ReadOnlySync:
             if len(self._watched) > 32:
                 old, _ = self._watched.popitem(last=False)
                 self._live.reset(old)
+                self._interactive.discard(old)
                 self._resend.discard(old)
                 self._full_pending.pop(old, None)
+            # Recovery demands queued before the event handshake should
+            # first obtain a verified directory, just like automatic retries.
+            if self._handshake and (native_id not in self._full_pending or resend):
+                self._interactive.add(native_id)
             if resend and native_id not in self._resend:
                 # Explicit Server resync may mean lost remote data. Replay the
                 # session even when another read is already using cached ACKs.
@@ -351,27 +357,50 @@ class ReadOnlySync:
             self.request(native_id)
             return None
 
-    async def rpc_state(self, native_id, *, timeout=4.0):
-        """Join a bounded read on eviction and verify the original snapshot authority."""
+    async def rpc_state(self, native_id, *, timeout=4.0, observe=None):
+        """Join short reads, then use native activity without waiting for history.
+
+        A direct observation never seals a notice snapshot or marks history
+        complete. The control performs its own identity and revision checks.
+        """
         cached = self.state(native_id)
         if cached is not None or self._state_waiters >= 32:
             return cached
         self._state_waiters += 1
         self._full_pending.move_to_end(native_id, last=False)
+        epoch = self._window.epoch
+        deadline = self._loop.time() + timeout
         try:
-            async with asyncio.timeout(timeout):
-                while self._handshake and self._window.connected:
-                    changed = self._state_changed
-                    await changed.wait()
-                    self._check()
-                    try:
-                        return self._pool.state_snapshot(native_id)
-                    except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+            try:
+                async with asyncio.timeout(min(timeout, 0.2) if observe else timeout):
+                    while self._handshake and self._window.connected:
+                        changed = self._state_changed
+                        await changed.wait()
                         self._check()
-                        if native_id not in self._full_pending:
-                            return None
-        except TimeoutError:
-            pass
+                        try:
+                            return self._pool.state_snapshot(native_id)
+                        except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+                            self._check()
+                            if native_id not in self._full_pending:
+                                return None
+            except TimeoutError:
+                if observe is None or not self._handshake or not self._window.connected:
+                    return None
+                self._check()
+                if epoch != self._window.epoch:
+                    return None
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        _, state = await observe(native_id)
+                except TimeoutError:
+                    return None
+                self._check()
+                if (
+                    self._handshake
+                    and self._window.connected
+                    and epoch == self._window.epoch
+                ):
+                    return state
         finally:
             self._state_waiters -= 1
         return None
@@ -596,7 +625,10 @@ class ReadOnlySync:
         of making slow reads perpetually stale on every timer tick.
         """
         self._compensation_at = self._loop.time() + self._compensation_interval
-        self._dirty_inventory()
+        # A remote Connector can take longer than one tick to ACK a directory
+        # walk. A timer is not a new event: never supersede that scan's version.
+        if not self._inventory_needed and self._scan_task is None:
+            self._dirty_inventory()
         for native in self._revisions:
             self._state_pending.setdefault(native, self._version)
         for native in self._watched:
@@ -636,19 +668,15 @@ class ReadOnlySync:
             full_count = sum(work[2] == "full" for work in self._inflight.values())
             if full_count:
                 kind = "state"
-            # A failed full owner revokes inventory as part of its conservative
-            # cleanup. Finish a needed scan BEFORE admitting new full work, so
-            # a permanently bad full cannot keep locally revoking every scan.
-            # Existing full workers may overlap one scan; they are bounded and
-            # requeued only after a stable scan. State-only never revokes it.
-            # Reserve one slot even if the first state event arrives later.
-            full_allowed = (
-                full_count < 3
-                and not self._inventory_needed
-                and self._scan_task is None
-            )
+            # An explicit open already has a verified native binding. It may
+            # run alongside the directory walk. Background retries still wait
+            # for a stable scan so a broken session cannot starve inventory.
+            scanning = self._inventory_needed or self._scan_task is not None
+            full = self._full_pending
+            if scanning:
+                full = {n: v for n, v in full.items() if n in self._interactive}
             queues = {
-                "full": self._full_pending if full_allowed else {},
+                "full": full if full_count < 3 else {},
                 "state": self._state_pending,
             }
             candidate = next(
@@ -676,7 +704,7 @@ class ReadOnlySync:
                 else:
                     self._priority_burst = 0
             self._next_kind = "state" if kind == "full" else "full"
-            pending = queues[kind]
+            pending = self._full_pending if kind == "full" else self._state_pending
             version = pending[candidate]
             pending.move_to_end(candidate)
             if candidate in self._changed_states:
@@ -688,6 +716,8 @@ class ReadOnlySync:
                     if kind == "full"
                     else self._pool.submit_state(candidate, force=True)
                 )
+                if kind == "full":
+                    self._interactive.discard(candidate)
                 if self._state_pending.get(candidate, version) <= version:
                     self._changed_states.pop(candidate, None)
                 if kind == "full" and candidate in self._resend:
@@ -797,5 +827,6 @@ class ReadOnlySync:
         self._state_pending.clear()
         self._changed_states.clear()
         self._watched.clear()
+        self._interactive.clear()
         self._resend.clear()
         self._live.reset()

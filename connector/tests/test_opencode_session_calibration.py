@@ -315,6 +315,42 @@ def test_real_rest_reconcilers_scoped_host_and_outbox_seal_only_whole_session(
     asyncio.run(run())
 
 
+def test_confirmed_interactions_do_not_wait_for_history_or_survive_invalidation(
+    tmp_path,
+):
+    async def run():
+        s = await setup(tmp_path, pending=True)
+        owner = SessionCalibrationOwner(**s.owner_args, interactions_enabled=True)
+        s.state.owner = owner
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def hook(event):
+            if event == ("read", f"/api/session/{s.native}/message", 1):
+                entered.set()
+                await resume.wait()
+
+        s.state.hook = hook
+        task = asyncio.create_task(owner.reconcile())
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert len(validate_notice_snapshot(owner.snapshot())["notices"]) == 2
+            assert s.window.clean_proof_count == 0
+            with pytest.raises(NoticeSnapshotNotReady):
+                owner.state_snapshot()
+            owner.invalidate()
+            with pytest.raises(NoticeSnapshotNotReady):
+                owner.snapshot()
+            resume.set()
+            with pytest.raises(OpenCodeCalibrationChanged):
+                await task
+        finally:
+            resume.set()
+            await asyncio.gather(task, return_exceptions=True)
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_snapshot_detached_and_does_not_reenter_child_after_ticket_sealed(
     tmp_path, monkeypatch
 ):

@@ -574,6 +574,149 @@ def test_full_demand_produces_detached_authority_and_polling_does_not_restart(tm
     asyncio.run(run())
 
 
+def test_open_during_slow_inventory_does_not_wait_for_directory_or_next_tick(tmp_path):
+    async def run():
+        s = await setup(tmp_path)
+        entered = asyncio.Event()
+
+        async def hold_directory(value):
+            if value == ("read", "/api/session"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            s.hook = hold_directory
+            await connect(s)
+            await until(entered.is_set)
+            scan_version = s.sync._inventory_version
+            for _ in range(3):
+                s.sync._compensate()
+            assert s.sync._inventory_version == scan_version
+            aa = s.identity.session_id(s.source, "ses_0")
+            state = await s.sync.rpc_state(s.sync.resolve(aa, "ses_0"))
+            assert state is not None and state.session_id == aa
+            assert not s.release.is_set()
+            assert s.counts["/api/session/ses_0/message"] == 2
+            assert not s.counts["/api/session/ses_1/message"]
+            s.release.set()
+            await idle(s)
+            assert s.counts["/api/session"] == 1
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_takeover_controls_use_live_activity_while_history_is_blocked(tmp_path):
+    async def run():
+        def replay(request):
+            if request.url.params.get("type") == "user":
+                return httpx.Response(200, json=page())
+
+        s = await setup(tmp_path, count=1, runtime=True, replay=replay)
+        entered = asyncio.Event()
+
+        async def block_history(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            aa = s.identity.session_id(s.source, "ses_0")
+            await s.runtime.set_session_takeover(aa, "ses_0", True)
+            s.hook = block_history
+            await until(entered.is_set)
+            async with asyncio.timeout(2):
+                caps = await s.runtime.get_session_capabilities(aa, "ses_0")
+                state = await s.runtime.get_session_state(aa, "ses_0")
+            assert state.status == "error" and state.session_id == aa
+            assert any(
+                cap.capability_id == "session.send_message"
+                and cap.available
+                and cap.allowed
+                for cap in caps.capabilities
+            )
+            assert not s.release.is_set()
+            with pytest.raises(NoticeSnapshotNotReady):
+                await s.runtime.get_session_notice_snapshot(aa, "ses_0")
+            await s.runtime.set_session_takeover(aa, "ses_0", False)
+            caps = await s.runtime.get_session_capabilities(aa, "ses_0")
+            assert not any(cap.available or cap.allowed for cap in caps.capabilities)
+            s.release.set()
+            await idle(s)
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_recent_messages_visible_before_backfill_and_not_republished(tmp_path):
+    async def run():
+        messages = [message(f"msg_{i}", text=f"line {i}") for i in range(105)]
+
+        def replay(request):
+            if request.url.path != "/api/session/ses_0/message":
+                return None
+            query = dict(request.url.params)
+            if query.get("order") == "desc":
+                assert query["limit"] == "20"
+                return httpx.Response(
+                    200, json=page(*messages[:-21:-1], cursor="older")
+                )
+            if "cursor" not in query:
+                return httpx.Response(200, json=page(*messages[:100], cursor="next"))
+            return httpx.Response(200, json=page(*messages[100:]))
+
+        s = await setup(tmp_path, replay=replay)
+        entered = asyncio.Event()
+
+        def published():
+            return [
+                item
+                for batch in s.sent
+                for notice in batch
+                if notice["method"] == "timeline.sync"
+                for item in notice["params"]["items"]
+                if item["source"]["itemType"] == "text"
+            ]
+
+        async def hold(value):
+            path = "/api/session/ses_0/message"
+            if value == ("read", path) and s.counts[path] == 3:
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hold
+            s.sync.request("ses_0")
+            await until(entered.is_set)
+            first = published()
+            assert len(first) == 20
+            assert first[0]["source"]["itemId"] == "msg_104"
+            assert first[-1]["source"]["itemId"] == "msg_85"
+            assert not s.sync._index._layouts
+            s.release.set()
+            async with asyncio.timeout(45):
+                while s.sync._full_pending:
+                    await asyncio.sleep(0.01)
+            all_items = published()
+            assert (
+                len(all_items) == len(messages) == len({it["id"] for it in all_items})
+            )
+            assert [
+                it["source"]["itemId"]
+                for it in sorted(all_items, key=lambda it: it["orderSeq"])
+            ] == [m["id"] for m in messages]
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_long_full_history_does_not_block_other_sidebar_state(tmp_path):
     async def run():
         s = await setup(tmp_path)

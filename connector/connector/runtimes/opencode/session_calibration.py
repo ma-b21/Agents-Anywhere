@@ -113,6 +113,7 @@ class SessionCalibrationOwner:
         self._session_id = identity.session_id(source, native_session_id)
         self._session_lock = session_lock
         self._snapshot_bytes = snapshot_bytes
+        self._interactions_enabled = interactions_enabled
         self._generation = 0
         self._attempt = self._proof = self._layout = self._snapshot = None
         self._state_snapshot = None
@@ -397,6 +398,51 @@ class SessionCalibrationOwner:
         state_calibrated = meta.state.metadata["stateCalibrated"]
         if not meta_ack:
             return result("meta_incomplete")
+        frozen = None
+
+        async def read_notices():
+            nonlocal frozen, notice_ready
+            notices = await self._notices.reconcile(ticket=attempt.ticket)
+            self._check_attempt(attempt)
+            if notices.session_id != self._session_id:
+                raise OpenCodeCalibrationChanged()
+            notice_ready = notices.snapshot_ready
+            if not notice_ready:
+                return result("notice_incomplete")
+            try:
+                snapshot = self._notices.snapshot()
+            except NoticeSnapshotNotReady:
+                self._check_attempt(attempt)
+                notice_ready = False
+                return result("notice_incomplete")
+            self._check_attempt(attempt)
+            if snapshot["scope"] != {
+                "runtime": "opencode",
+                "runtimeId": self._runtime_id,
+                "sessionId": self._session_id,
+                "sourceNamespace": self._host_scope[-1],
+            }:
+                raise OpenCodeCalibrationChanged()
+            count = notices.permission_count + notices.form_count
+            if len(snapshot["notices"]) != count or meta.state.metadata[
+                "blockingPending"
+            ] is not bool(count):
+                return result("pending_mismatch")
+            frozen = self._freeze(snapshot)
+            if frozen is None:
+                return result("snapshot_capacity")
+            return None
+
+        # Native permission prompts and forms must be actionable while an
+        # imported timeline is still backfilling. Publish only a validated,
+        # non-empty, ACKed snapshot held by the original live ticket. It is
+        # neither a complete history nor authority for a live preview.
+        if self._interactions_enabled and meta.state.metadata["blockingPending"]:
+            failure = await read_notices()
+            if failure is not None:
+                return failure
+            self._controls_ticket = attempt.ticket
+            self._snapshot = frozen
         try:
             history = await self._history.reconcile(
                 self._native_session_id,
@@ -425,35 +471,10 @@ class SessionCalibrationOwner:
             if not history_complete:
                 return result("history_incomplete")
             gap = None if representation else "history_partial"
-        notices = await self._notices.reconcile(ticket=attempt.ticket)
-        self._check_attempt(attempt)
-        if notices.session_id != self._session_id:
-            raise OpenCodeCalibrationChanged()
-        notice_ready = notices.snapshot_ready
-        if not notice_ready:
-            return result("notice_incomplete")
-        try:
-            snapshot = self._notices.snapshot()
-        except NoticeSnapshotNotReady:
-            self._check_attempt(attempt)
-            notice_ready = False
-            return result("notice_incomplete")
-        self._check_attempt(attempt)
-        if snapshot["scope"] != {
-            "runtime": "opencode",
-            "runtimeId": self._runtime_id,
-            "sessionId": self._session_id,
-            "sourceNamespace": self._host_scope[-1],
-        }:
-            raise OpenCodeCalibrationChanged()
-        count = notices.permission_count + notices.form_count
-        if len(snapshot["notices"]) != count or meta.state.metadata[
-            "blockingPending"
-        ] is not bool(count):
-            return result("pending_mismatch")
-        frozen = self._freeze(snapshot)
         if frozen is None:
-            return result("snapshot_capacity")
+            failure = await read_notices()
+            if failure is not None:
+                return failure
         state = meta.state
         if (
             not isinstance(state, SessionState)
@@ -482,6 +503,7 @@ class SessionCalibrationOwner:
         if gap:
             self._controls_ticket = attempt.ticket
         else:
+            self._controls_ticket = None
             proof = self._window.seal_session(attempt.ticket)
             if proof is None:
                 raise OpenCodeCalibrationChanged()

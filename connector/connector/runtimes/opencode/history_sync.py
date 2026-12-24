@@ -6,14 +6,16 @@ import asyncio
 import hashlib
 import json
 from collections import OrderedDict
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from dataclasses import asdict, dataclass
 
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtimes.opencode.client import OpenCodeClient, OpenCodeClientLimits
 from connector.runtimes.opencode.errors import (
+    OpenCodeHTTPError,
     OpenCodeIncompleteError,
     OpenCodeProtocolError,
+    OpenCodeTransportError,
 )
 from connector.runtimes.opencode.identity import VerifiedSource
 from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
@@ -29,6 +31,7 @@ from connector.runtimes.opencode.timeline_publish import TimelinePublisher
 from connector.runtimes.opencode.window import LiveEventWindow, WindowTicket
 
 MAX_PAGE_MESSAGES = 100
+RECENT_PAGE_MESSAGES = 20
 MAX_HISTORY_PAGES = 1000
 MAX_HISTORY_MESSAGES = 100000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -78,7 +81,9 @@ class RecentHistory:
             (slot, receipt.revision, receipt.item_count),
         )
         self.entries.move_to_end(key)
-        if len(self.entries) > 4096:
+        # Avoid evicting the entire previous pass on a long active session.
+        # Only hashes and receipt counters are retained, never message bodies.
+        if len(self.entries) > 16384:
             self.entries.popitem(last=False)
 
     def can_reuse(self, key, epoch, digest, slots, native, message):
@@ -185,7 +190,7 @@ class HistoryReconciler:
         ):
             raise OpenCodeCalibrationChanged()
 
-    async def _pages(self, native_session_id, ticket):
+    async def _pages(self, native_session_id, ticket, *, scan=None):
         count = 0
         async with aclosing(
             self._client.iter_message_pages(
@@ -207,6 +212,12 @@ class HistoryReconciler:
                 if count > MAX_HISTORY_MESSAGES:
                     raise OpenCodeIncompleteError()
                 terminal = page["cursor"].get("next") is None
+                if scan is not None and not terminal and self.recent is not None:
+                    await self._publish_recent(
+                        native_session_id, ticket, scan, page["data"]
+                    )
+                    self._check(ticket, native_session_id)
+                    scan = None
                 yield page["data"]
                 self._check(ticket, native_session_id)
                 if terminal:
@@ -219,16 +230,86 @@ class HistoryReconciler:
             raise OpenCodeProtocolError()
         return _native_id(message.get("id"), "msg_")
 
+    async def _publish_recent(self, native, ticket, scan, first_page):
+        """Show the latest page before scanning a long imported conversation.
+
+        This optional GET cannot prove completeness or hide missing items.
+        A full pass still verifies ordering, scope and every native message.
+        """
+        try:
+            page = await self._client.read_json(
+                self._client._session_path(native, "/message"),
+                {"limit": str(RECENT_PAGE_MESSAGES), "order": "desc"},
+            )
+        except (OpenCodeHTTPError, OpenCodeProtocolError, OpenCodeTransportError):
+            return  # Older services or large pages can still use the normal scan.
+        self._check(ticket, native)
+        if (
+            not isinstance(page, dict)
+            or not isinstance(page.get("cursor"), dict)
+            or not isinstance(page.get("data"), list)
+            or not 0 < len(page["data"]) <= RECENT_PAGE_MESSAGES
+        ):
+            return
+        messages = page["data"]
+        ids = [self._message_id(m) for m in messages]
+        oldest = [self._message_id(m) for m in first_page]
+        overlap = [mid for mid in ids[::-1] if mid in oldest]
+        # A service that ignored order=desc must not reserve reversed slots.
+        if overlap and (
+            overlap != oldest[-len(overlap) :] or overlap != ids[::-1][: len(overlap)]
+        ):
+            return
+        if len(ids) != len(set(ids)):
+            return
+        if not self._index.reserve_recent(self._source, scan, ids[::-1]):
+            return
+        recent = self.recent
+        slots = self._index.acknowledged_slots(
+            self._source, native, scan, [_native_hash(mid) for mid in ids]
+        )
+        for message, mid in zip(messages, ids, strict=True):
+            self._check(ticket, native)
+            projection = project_native_message(
+                message,
+                native_session_id=native,
+                identity=self._index._identity,
+                source=self._source,
+                runtime_id=self._runtime_id,
+                first_order_seq=0,
+                revision=1,
+            )
+            key = (scan.session_id, _native_hash(mid))
+            digest = _projection_digest(projection)
+            if recent.can_reuse(key, ticket.epoch, digest, slots, native, mid):
+                continue
+            recent.entries.pop(key, None)
+            slot = self._index.message_slot(self._source, native, mid)
+            receipt = await self._publisher.publish_message(
+                native,
+                mid,
+                projection,
+                ticket=ticket,
+            )
+            self._check(ticket, native)
+            if not receipt.fully_accepted:
+                raise OpenCodeIncompleteError()
+            recent.remember(key, ticket.epoch, digest, slot, receipt)
+            await asyncio.sleep(0)
+
     async def reconcile(
         self, native_session_id: str, *, ticket: WindowTicket
     ) -> HistoryReadResult:
         native_session_id = _native_id(native_session_id, "ses")
         # Do not take publication_lock here: publisher acquires it per message.
-        async with self._history_lock:
+        async with AsyncExitStack() as locks:
+            await locks.enter_async_context(self._history_lock)
             self._check(ticket, native_session_id)
             scan = self._index.begin_layout(self._source, native_session_id)
             layout_digest = hashlib.sha256()
-            async with aclosing(self._pages(native_session_id, ticket)) as pages:
+            async with aclosing(
+                self._pages(native_session_id, ticket, scan=scan)
+            ) as pages:
                 async for messages in pages:
                     ids = [self._message_id(message) for message in messages]
                     self._index.append_layout_page(self._source, scan, ids)
@@ -239,6 +320,10 @@ class HistoryReconciler:
             self._check(ticket, native_session_id)
             layout = self._index.finish_layout(self._source, scan, complete=True)
             self._check(ticket, native_session_id)
+            if self.recent is not None:
+                # Runtime owners hold a per-session lock. Once staging is
+                # complete, another session can open while this one backfills.
+                await locks.aclose()
             # Do not retain the first pass's last page during the second pass.
             messages = ids = None
 

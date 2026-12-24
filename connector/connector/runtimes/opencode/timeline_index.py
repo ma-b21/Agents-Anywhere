@@ -25,6 +25,9 @@ from connector.runtimes.opencode.timeline import MAX_MESSAGE_PARTS
 INDEX_BINDING_KEY = "opencode.timelineIndexBinding"
 MESSAGE_SLOT_WIDTH = MAX_MESSAGE_PARTS + 2
 MAX_ORDER_SEQ = 2_147_483_647  # Server's PostgreSQL INTEGER column.
+# Leave space for a complete 100k-message history before the first page
+# shown on open. Existing zero-based timelines retain their original slots.
+_INITIAL_TAIL_SLOT = 100000
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _TOKEN = re.compile(r"[0-9a-f]{32}\Z")
 _SESSION = re.compile(r"opencode-[0-9a-f]{64}\Z")
@@ -620,6 +623,68 @@ class TimelineIndex:
 
         self._execute(source, append)
 
+    def reserve_recent(self, source, scan, message_ids):
+        """Assign stable slots to a chronological suffix, never certify presence.
+
+        Only the first import can start without an overlap. A disjoint page
+        on a later open could leave a hole of unknown size, so defer it to
+        the normal scan. An interrupted first import can resume after restart.
+        """
+        if not 1 <= len(message_ids) <= 100:
+            raise OpenCodeIndexError("layout")
+        hashes = [_native_hash(value) for value in message_ids]
+        if len(set(hashes)) != len(hashes):
+            raise OpenCodeIndexError("layout")
+
+        def reserve(conn, head):
+            self._scan(head, source, scan)
+            session = scan.session_id
+            tail = conn.execute(
+                "SELECT MAX(slot) FROM messages WHERE session=?", (session,)
+            ).fetchone()[0]
+            known = dict(
+                conn.execute(
+                    f"SELECT native,slot FROM messages WHERE session=? AND native IN ({','.join('?' for _ in hashes)})",
+                    (session, *hashes),
+                )
+            )
+            if tail is not None:
+                overlap = [known[h] for h in hashes[: len(known)] if h in known]
+                if (
+                    not overlap
+                    or len(overlap) != len(known)
+                    or overlap != sorted(overlap)
+                ):
+                    return False
+                if len(known) != len(hashes) and overlap[-1] != tail:
+                    return False
+            start = _INITIAL_TAIL_SLOT if tail is None else tail + 1
+            extra = hashes[len(known) :]
+            if not extra:
+                return True
+            if (
+                conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] + len(extra)
+                > self.limits.max_messages
+                or (start + len(extra)) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
+            ):
+                return False
+            if not conn.execute(
+                "SELECT 1 FROM sessions WHERE id=?", (session,)
+            ).fetchone():
+                if (
+                    conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+                    >= self.limits.max_sessions
+                ):
+                    return False
+                conn.execute("INSERT INTO sessions VALUES(?)", (session,))
+            conn.executemany(
+                "INSERT INTO messages VALUES(?,?,?)",
+                ((session, h, start + i) for i, h in enumerate(extra)),
+            )
+            return True
+
+        return self._execute(source, reserve)
+
     @staticmethod
     def _next_revision(conn, head):
         if head["revision"] >= MAX_SAFE_INTEGER:
@@ -639,10 +704,28 @@ class TimelineIndex:
 
         def finish(conn, head):
             self._scan(head, source, scan)
-            tail = conn.execute(
-                "SELECT COALESCE(MAX(slot),-1) FROM messages WHERE session=?",
+            first, tail = conn.execute(
+                "SELECT MIN(slot),COALESCE(MAX(slot),-1) FROM messages WHERE session=?",
                 (scan.session_id,),
-            ).fetchone()[0]
+            ).fetchone()
+            # An initial suffix was already shown. Fill only the as-yet
+            # unseen prefix before its reserved range. Never renumber an ACK
+            # or permit an insertion between previously published messages.
+            prefix = 0
+            if first == _INITIAL_TAIL_SLOT:
+                prefix = (
+                    conn.execute(
+                        "SELECT MIN(s.position) FROM staging s JOIN messages m "
+                        "ON m.session=? AND m.native=s.native",
+                        (scan.session_id,),
+                    ).fetchone()[0]
+                    or 0
+                )
+                if prefix:
+                    conn.execute(
+                        "INSERT INTO messages SELECT ?,native,?+position FROM staging WHERE position<?",
+                        (scan.session_id, first - prefix, prefix),
+                    )
             prior = -1
             first_new = None
             observed = 0
@@ -663,7 +746,7 @@ class TimelineIndex:
                 "SELECT 1 FROM sessions WHERE id=?", (scan.session_id,)
             ).fetchone()
             if (
-                added
+                (added or prefix)
                 and (
                     total + added > self.limits.max_messages
                     or (tail + added + 1) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
@@ -840,7 +923,7 @@ class TimelineIndex:
         """Check at most one page against current part and receipt revisions.
 
         This is never sufficient by itself to skip publication. The caller must
-        also own the history lock and the matching on-connection ACKs.
+        also own the current session read and the matching on-connection ACKs.
         """
         if not hashes:
             return {}
@@ -849,7 +932,12 @@ class TimelineIndex:
         session_id = self._session(source, native_id)
 
         def read(conn, head):
-            self._layout_commit(conn, head, source, session_id, layout)
+            if isinstance(layout, LayoutScan):
+                self._scan(head, source, layout)
+                if layout.session_id != session_id:
+                    raise OpenCodeIndexError("layout")
+            else:
+                self._layout_commit(conn, head, source, session_id, layout)
             slots = {}
             for key in hashes:
                 # An outstanding intent, live preview, hide, or changed layout

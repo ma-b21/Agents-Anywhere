@@ -388,7 +388,7 @@ class OpenCodeRuntime(AgentRuntime):
                 and not binding["frozen"]
             )
             if available and self._writes_enabled:
-                state = await self._read_sync().rpc_state(native)
+                state = await self._read_sync().rpc_state(native, observe=control.observe)
                 control.check()
                 binding = self._identity_store.controls.binding(
                     self._verified.generation, native
@@ -605,7 +605,10 @@ class OpenCodeRuntime(AgentRuntime):
             native_id = sync.resolve(session_id, external_session_id)
         except NoticeSnapshotNotReady:
             return None
-        return await sync.rpc_state(native_id)
+        control = self._control
+        return await sync.rpc_state(
+            native_id, observe=control.observe if control is not None else None
+        )
 
     async def get_session_notice_snapshot(
         self, session_id: str, external_session_id: str | None = None

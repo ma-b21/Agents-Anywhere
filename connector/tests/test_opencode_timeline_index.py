@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import itertools
 import sqlite3
 import uuid
 from contextlib import closing
@@ -42,6 +43,50 @@ def layout(index, source, ids, native="ses_one"):
     for offset in range(0, len(ids), 100):
         index.append_layout_page(source, scan, ids[offset : offset + 100])
     return index.finish_layout(source, scan, complete=True)
+
+
+def test_recent_suffix_survives_restart_and_full_backfill_preserves_order(tmp_path):
+    async def run():
+        kv, identity, source, index = await setup(tmp_path)
+        scan = index.begin_layout(source, "ses_one")
+        assert index.reserve_recent(source, scan, ["msg_c", "msg_d"])
+        positions = {
+            mid: index.message_slot(source, "ses_one", mid)
+            for mid in ("msg_c", "msg_d")
+        }
+        assert not index._layouts
+        reopened = TimelineIndex(kv, identity, index.path)
+        reopened.initialize(source)
+        again = reopened.begin_layout(source, "ses_one")
+        assert not reopened.reserve_recent(source, again, ["msg_x", "msg_y"])
+        assert not reopened.reserve_recent(source, again, ["msg_d", "msg_c"])
+        assert not reopened.reserve_recent(source, again, ["msg_c", "msg_e"])
+        assert reopened.reserve_recent(source, again, ["msg_d", "msg_e"])
+        ids = ["msg_a", "msg_b", "msg_c", "msg_d", "msg_e", "msg_f"]
+        result = layout(reopened, source, ids)
+        assert result.observed_messages == len(ids)
+        ordered = [reopened.message_slot(source, "ses_one", mid) for mid in ids]
+        assert all(b - a == MESSAGE_SLOT_WIDTH for a, b in itertools.pairwise(ordered))
+        assert ordered[2:4] == list(positions.values())
+        with pytest.raises(OpenCodeIndexError):
+            layout(reopened, source, ["msg_a", "msg_new", "msg_b"])
+
+    asyncio.run(run())
+
+
+def test_recent_suffix_never_renumbers_old_index_or_bypasses_capacity(tmp_path):
+    async def run():
+        _, _, source, index = await setup(tmp_path, limits=IndexLimits(max_messages=3))
+        layout(index, source, ["msg_a", "msg_b"])
+        scan = index.begin_layout(source, "ses_one")
+        assert not index.reserve_recent(source, scan, ["msg_b", "msg_c", "msg_d"])
+        assert index.reserve_recent(source, scan, ["msg_b", "msg_c"])
+        assert index.message_slot(source, "ses_one", "msg_a") == 0
+        assert index.message_slot(source, "ses_one", "msg_c") == 2 * MESSAGE_SLOT_WIDTH
+        with pytest.raises(OpenCodeIndexError):
+            layout(index, source, ["msg_extra", "msg_a", "msg_b", "msg_c"])
+
+    asyncio.run(run())
 
 
 def edit(index, statement, params=()):
