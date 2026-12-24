@@ -28,7 +28,9 @@ Compose 的 `migrate-next` 会在新 Server 前执行迁移，但不会停止另
 
 ## 给现有部署启用 OpenCode
 
-这套集成默认关闭 OpenCode 写入。升级前请备份 PostgreSQL、Redis、附件和 Connector 状态目录。从 `94a86b2e` 升级没有新增数据库迁移。若从更早版本升级，仍应按上文核对目标版本。已有 OpenCode 数据请按原生工具的方式备份，避免直接复制正在写入的数据库。
+已配置的 OpenCode 实例在确认来源后默认允许兼容客户端读写。原生导入的会话仍须手动接管。**如果原部署依赖旧版默认只读行为，请在升级前为 Connector 显式设置 `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=0`。**
+
+升级前请备份 PostgreSQL、Redis、附件和 Connector 状态目录。从 `94a86b2e` 升级没有新增数据库迁移。若从更早版本升级，仍应按上文核对目标版本。已有 OpenCode 数据请按原生工具的方式备份，避免直接复制正在写入的数据库。
 
 ### 升级顺序
 
@@ -36,20 +38,15 @@ Compose 的 `migrate-next` 会在新 Server 前执行迁移，但不会停止另
    在 Windows 上先完全退出旧 Connector，桌面内置版从托盘退出。新版本为初始化实例目录改用系统命名互斥量，不再占用临时 TCP 端口。新旧版同时首次创建同一个实例时，后创建的一方可能失败，退出旧版后再启动即可。已有目录不会被覆盖。桌面应用与 Connector 共用的机器记录锁仍使用原来的回环端口。
 2. 在设备页添加一个 OpenCode 实例。每个 Connector 支持一个来源。使用与本机 OpenCode 相同的系统账户、配置目录与数据目录。默认 `connectionMode=discovery`、`startupMode=auto`，一般不需填 CLI 路径。先只读检查新旧会话是否来自预期的项目和数据库。
 3. 第一次启动可能提示 `source_continuity_unverified`。回到设备页查看已经保存的实例，按提示核对来源。首次接入或确定换库时选“按新来源导入”，之前的绑定不再沿用。只有确认为同一份原生数据库且界面允许时才选“沿用原来源”。无法确认时保持停用，不要删除实例、状态目录或注册文件来绕过检查。
-4. 确认客户端都已升级后，按需在 **Connector 进程** 的环境中设置 `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1`，再重启该 Connector。不要把开关设在远端 Server 上。先在测试项目核对 Agent、模型、接管、追加、停止、审批和失败后继续，再用于日常会话。
+4. 用已升级的客户端在测试项目核对 Agent、模型、接管、追加、停止、审批和失败后继续，再用于日常会话。已启用 OpenCode 的用户可沿用原来的 `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1`，也可移除它。
 
 独立部署沿用原配置和启动参数。例如在仓库的 `connector` 目录中，已配置的 Linux Connector 可执行以下命令。服务管理器托管的实例应更新其进程环境后重启，避免重复启动。
 
 ```bash
-AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1 uv run anywhere-cli start
+uv run anywhere-cli start
 ```
 
-Windows 内置 Connector 继承桌面应用的进程环境。先从托盘完全退出应用，再在同一个 PowerShell 窗口设置变量并启动**已安装的应用程序**。将第二行改成实际安装位置。这个设置只影响本窗口和从它启动的子进程。
-
-```powershell
-$env:AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES = '1'
-& 'D:\应用\Agents Anywhere\Agents Anywhere.exe'
-```
+Windows 内置 Connector 随桌面应用更新。完全退出托盘中的旧版本，安装新版后正常启动即可。只读设置由 Connector 进程读取，Windows 内置版继承桌面应用的进程环境。变量未设置或值为 `1` 时允许写入，显式设置为 `0`、空字符串或其他值时保持只读。更改后需要重启 Connector。
 
 ### 服务选择与限制
 
@@ -63,7 +60,7 @@ $env:AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES = '1'
 
 ### 停用和回滚 OpenCode
 
-先停止从各客户端提交新操作。核对运行中任务、待审批和队列，必要时在原生客户端处理。关闭接管或停用实例不会中断原生执行。移除 Connector 启动环境中的写入变量并重启，确认 OpenCode 只读，再在设备页停用该实例。共享服务由原生客户端管理，不要随 Connector 一起强制结束。
+先停止从各客户端提交新操作。核对运行中任务、待审批和队列，必要时在原生客户端处理。关闭接管或停用实例不会中断原生执行。如需保留只读同步，设置 `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=0` 并重启 Connector。如需完全停用，在设备页停用该实例。共享服务由原生客户端管理，不要随 Connector 一起强制结束。
 
 保留整个 Connector 状态根目录（默认 `~/.agents-anywhere`，自定义 `statePath` 时查看其父目录）及其中按 Connector 与实例存放的 KV、SQLite、绑定和操作记录。保留原生配置与会话库。不要删除去重记录或用旧版本重新投递未确认的请求。如需回退 AA 组件，依次处理客户端、Connector 和 Server/Web，并按下文恢复匹配的备份。恢复后检查 Codex 登录、发送、停止和审批。
 

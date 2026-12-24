@@ -49,7 +49,7 @@ from connector.runtimes.opencode.identity import (
     VerifiedSource,
 )
 from connector.runtimes.opencode.interactions import respond
-from connector.runtimes.opencode.provider_config import logical_source
+from connector.runtimes.opencode.provider_config import logical_source, writes_enabled
 from connector.runtimes.opencode.read_sync import ReadOnlySync
 from connector.runtimes.opencode.service import OpenCodeServiceLauncher
 
@@ -89,11 +89,7 @@ class OpenCodeRuntime(AgentRuntime):
         self._host = host
         self._client_factory = client_factory
         self._environment = environment
-        # Local opt-in until the native P0b acceptance and client rollout are
-        # complete. A Server feature header cannot bypass this safety gate.
-        self._writes_enabled = (os.environ if environment is None else environment).get(
-            "AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES"
-        ) == "1"
+        self._writes_enabled = writes_enabled(environment)
         self._service_launcher = service_launcher or OpenCodeServiceLauncher()
         self._client: OpenCodeClient | None = None
         self._sync: ReadOnlySync | None = None
@@ -368,7 +364,7 @@ class OpenCodeRuntime(AgentRuntime):
         self._read_sync()
         if not self._writes_enabled:
             raise RuntimeUnavailableError(
-                "OpenCode native write acceptance is required; local write gate is closed"
+                "OpenCode writes are disabled by the Connector environment"
             )
         if self._control is None:
             raise RuntimeUnavailableError("OpenCode native controls are unavailable")

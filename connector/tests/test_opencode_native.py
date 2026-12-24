@@ -138,7 +138,6 @@ def isolated_environment(root, port):
         HTTP_PROXY="http://127.0.0.1:1",
         HTTPS_PROXY="http://127.0.0.1:1",
         NO_PROXY="127.0.0.1,localhost",
-        AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES="1",
     )
     return env
 

@@ -51,10 +51,8 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         descriptor = await provider.discover()
         assert descriptor.available and not descriptor.recommended
         assert descriptor.instance_policy == "single" and descriptor.max_instances == 1
-        assert (
-            descriptor.metadata["synchronizationReady"]
-            and descriptor.metadata["readOnly"]
-        )
+        assert descriptor.metadata["synchronizationReady"]
+        assert descriptor.metadata["readOnly"] is False
         assert descriptor.metadata["supportedVersion"] == ">=2.2.5 <3.0.0"
         assert descriptor.metadata["protocolBaseline"] == "2.2.5"
         config = await provider.validate_config(
@@ -65,7 +63,8 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         assert config.values["sourceId"] == "default"
         assert config.values["sourceDecision"] == "none"
         assert "password" not in config.values
-        assert config.metadata["readOnly"] and config.metadata["synchronizationReady"]
+        assert config.metadata["synchronizationReady"]
+        assert config.metadata["readOnly"] is False
         discovery = await provider.validate_config(
             {"registrationFile": str(tmp_path / "not-running.json")}
         )
@@ -73,6 +72,30 @@ def test_discovery_and_validation_are_static_and_never_resolve_secrets(tmp_path)
         assert discovery.values["registrationFile"] == str(
             (tmp_path / "not-running.json").resolve()
         )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("flag", "read_only"),
+    [(None, False), ("1", False), ("0", True), ("", True), ("bad", True)],
+)
+def test_write_policy_matches_discovery_and_config(monkeypatch, flag, read_only):
+    key = "AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES"
+    if flag is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, flag)
+
+    async def run():
+        provider = OpenCodeProvider()
+        assert (await provider.discover()).metadata["readOnly"] is read_only
+        assert (await provider.validate_config(ENDPOINT)).metadata[
+            "readOnly"
+        ] is read_only
+        # An isolated environment must never inherit the operator's setting.
+        isolated = OpenCodeProvider(environment={})
+        assert (await isolated.discover()).metadata["readOnly"] is False
 
     asyncio.run(run())
 

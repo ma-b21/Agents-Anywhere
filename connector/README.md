@@ -190,9 +190,11 @@ The Windows x64 installer includes a fallback CLI. A standalone
 Connector needs a local service, executable or supported bundle. Use
 `startupMode=attach` to prevent automatic startup.
 
-Confirm the data source on the device page before enabling writes. An imported
-session requires explicit takeover. Live control requires the same native service
-process. Stopping the runtime leaves the shared OpenCode service running.
+Confirm the data source on the device page. A configured instance allows writes
+by default for compatible clients. Imported sessions stay read-only until you
+explicitly take control. To keep the entire instance read-only, start the Connector
+with `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=0`. Live control requires the same
+native service process. Stopping the runtime leaves the shared OpenCode service running.
 See the [OpenCode upgrade and rollback instructions](../docs/upgrading.md#给现有部署启用-opencode).
 
 The connector uses local runtime credentials and local filesystem permissions.
@@ -229,7 +231,7 @@ The server can ask an online connector to perform local work:
 | `AGENT_CONNECTOR_STATE_FILE` | Legacy sync state source; its parent is the root for new `<connectorId>/<runtimeId>/` directories. Defaults to `~/.agents-anywhere/connector-state.json`. Config `statePath` takes precedence. |
 | `AGENT_CONNECTOR_KV_FILE` | Legacy KV copy source. Defaults to `~/.agents-anywhere/connector-kv.json`; new runtime writes use the instance's `kv.json`. |
 | `AGENT_CONNECTOR_ATTACHMENTS_ROOT` | Runtime attachment download directory. Defaults to `~/.agents-anywhere/attachments`. |
-| `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES` | Set to `1` before starting the Connector to enable OpenCode writes for upgraded clients. Defaults to read-only. |
+| `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES` | Optional. Unset or `1` allows writes after source and session checks. Set to `0` for read-only mode. Other explicit values, including an empty string, also keep the instance read-only. |
 | `AGENT_CONNECTOR_OPENCODE_BUNDLE_DIR` | Root of a verified OpenCode CLI bundle, containing the platform subdirectory. The desktop app sets this automatically. |
 | `CLAUDE_BIN` | Explicit Claude Code CLI path. |
 

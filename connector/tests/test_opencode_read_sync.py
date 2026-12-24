@@ -18,7 +18,11 @@ from test_opencode_provider import ENDPOINT, confirm_runtime
 
 from connector.core.json_kv import JsonKeyValueStore
 from connector.runtime_protocol import RuntimeInstanceSpec
-from connector.runtime_protocol.errors import RuntimeInvalidRequestError
+from connector.runtime_protocol.errors import (
+    RuntimeConflictError,
+    RuntimeInvalidRequestError,
+    RuntimeUnavailableError,
+)
 from connector.runtime_protocol.instance_binding import RuntimeInstanceHost
 from connector.runtime_protocol.notice_outbox import NoticeSnapshotNotReady
 from connector.runtimes.opencode.calibration_pool import OpenCodeCalibrationCapacity
@@ -42,7 +46,7 @@ def native(native_id):
     return row
 
 
-async def setup(tmp_path, *, count=2, runtime=False, replay=None):
+async def setup(tmp_path, *, count=2, runtime=False, replay=None, environment=None):
     s = SimpleNamespace(
         natives=[f"ses_{i}" for i in range(count)],
         streams=[],
@@ -138,7 +142,7 @@ async def setup(tmp_path, *, count=2, runtime=False, replay=None):
             s.host, instance=RuntimeInstanceSpec("rti_opencode", "opencode", "Sync")
         )
         s.runtime, _, s.clients = await confirm_runtime(
-            tmp_path, handle, values=ENDPOINT, host=s.host
+            tmp_path, handle, values=ENDPOINT, host=s.host, environment=environment
         )
         await s.runtime.start()
         s.sync = s.runtime._sync
@@ -776,7 +780,7 @@ def test_slow_watched_history_leaves_capacity_for_sidebar_states(tmp_path, late)
     asyncio.run(run())
 
 
-def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
+def test_runtime_allows_writes_by_default_but_imports_require_takeover(tmp_path):
     async def run():
         s = await setup(tmp_path, count=1, runtime=True)
         try:
@@ -792,15 +796,18 @@ def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
             ] == aa
             caps = await s.runtime.get_runtime_capabilities()
             assert caps.metadata["synchronizationReady"]
-            assert len(caps.capabilities) == 3 and not any(
-                cap.available for cap in caps.capabilities
+            assert caps.metadata["readOnly"] is False
+            assert "session.send_message" in {
+                cap.capability_id for cap in caps.capabilities if cap.available
+            }
+            imported = await s.runtime.get_session_capabilities(aa, "ses_0")
+            assert imported.metadata["readOnly"] is True
+            assert not any(
+                cap.available or cap.allowed for cap in imported.capabilities
             )
-            assert caps.metadata["readOnly"] is True
-            from connector.runtime_protocol import RuntimeUnavailableError
-
-            with pytest.raises(RuntimeUnavailableError, match="write gate is closed"):
-                await s.runtime.create_and_start_session(
-                    aa, "test", cwd=str(tmp_path), client_message_id="test"
+            with pytest.raises(RuntimeConflictError, match="takeover"):
+                await s.runtime.start_turn(
+                    aa, "ses_0", "test", client_message_id="test"
                 )
             with pytest.raises(RuntimeInvalidRequestError):
                 await s.runtime.resynchronize(None, "ses_0")
@@ -809,6 +816,36 @@ def test_runtime_actual_start_rpc_and_stop_wiring_stays_readonly(tmp_path):
         finally:
             await close(s)
         assert s.runtime._client is s.runtime._sync is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("flag", ["0", "", "invalid"])
+def test_explicit_readonly_disables_runtime_writes_but_keeps_sync(tmp_path, flag):
+    async def run():
+        s = await setup(
+            tmp_path,
+            count=1,
+            runtime=True,
+            environment={"AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES": flag},
+        )
+        try:
+            await connect(s)
+            await idle(s)
+            caps = await s.runtime.get_runtime_capabilities()
+            assert caps.metadata["synchronizationReady"]
+            assert caps.metadata["readOnly"] is True
+            assert caps.capabilities and not any(
+                cap.available for cap in caps.capabilities
+            )
+            aa = s.identity.session_id(s.source, "ses_0")
+            assert await s.runtime.get_session_state(aa, "ses_0") is not None
+            with pytest.raises(RuntimeUnavailableError, match="writes are disabled"):
+                await s.runtime.create_and_start_session(
+                    aa, "test", cwd=str(tmp_path), client_message_id="test"
+                )
+        finally:
+            await close(s)
 
     asyncio.run(run())
 

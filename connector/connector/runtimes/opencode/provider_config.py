@@ -21,6 +21,12 @@ from connector.runtimes.opencode.version import (
 CONFIG_REVISION = 1
 
 
+def writes_enabled(environment: Mapping[str, str] | None = None) -> bool:
+    """Default to writes. Preserve explicit read-only settings, including invalid values."""
+    env = os.environ if environment is None else environment
+    return env.get("AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES", "1") == "1"
+
+
 def config_schema() -> RuntimeConfigSchema:
     return RuntimeConfigSchema(
         runtime="opencode",
@@ -190,7 +196,7 @@ def normalize_config(
         ui_schema=info.ui_schema,
         metadata={
             "attachOnly": result["startupMode"] == "attach",
-            "readOnly": True,
+            "readOnly": not writes_enabled(environment),
             "synchronizationReady": True,
             "supportedVersion": SUPPORTED_VERSION_RANGE,
             "protocolBaseline": BASELINE_VERSION,

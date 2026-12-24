@@ -20,6 +20,7 @@ from connector.runtimes.opencode.provider_config import (
     config_schema,
     logical_source,
     normalize_config,
+    writes_enabled,
 )
 from connector.runtimes.opencode.service import OpenCodeServiceLauncher
 from connector.runtimes.opencode.version import (
@@ -62,7 +63,7 @@ class OpenCodeProvider(RuntimeProvider):
                 "supportedVersion": SUPPORTED_VERSION_RANGE,
                 "protocolBaseline": BASELINE_VERSION,
                 "synchronizationReady": True,
-                "readOnly": True,
+                "readOnly": not writes_enabled(self._environment),
             },
         )
 
