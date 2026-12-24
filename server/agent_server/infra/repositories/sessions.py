@@ -152,6 +152,18 @@ def _normalize_session_origin(value: str | None) -> str:
     return "platform" if value == "platform" else "connector_import"
 
 
+def _import_origin(runtime: str, origin: str, subagent: bool | None) -> str:
+    # A partial update says nothing about parentage. Never rewrite the
+    # provenance of a platform-created session or another runtime.
+    if (
+        runtime != "opencode"
+        or origin not in {"connector_import", OPENCODE_SUBAGENT_ORIGIN}
+        or subagent is None
+    ):
+        return origin
+    return OPENCODE_SUBAGENT_ORIGIN if subagent else "connector_import"
+
+
 def _selection_map(
     model_selection_id: str | None,
     permission_selection_id: str | None,
@@ -358,6 +370,7 @@ class SessionRepositoryMixin:
         permission_selection_id: str | None = None,
         origin: str = "connector_import",
         source_state: str | None = None,
+        subagent: bool | None = None,
     ) -> SessionView:
         identity = _runtime_identity(runtime, runtime_id)
         canonical_session_id = session_id
@@ -407,6 +420,7 @@ class SessionRepositoryMixin:
             permission_selection_id=permission_selection_id,
             origin=origin,
             source_state=source_state,
+            subagent=subagent,
         )
 
     @session_revision_fenced
@@ -428,6 +442,7 @@ class SessionRepositoryMixin:
         permission_selection_id: str | None = None,
         origin: str = "connector_import",
         source_state: str | None = None,
+        subagent: bool | None = None,
     ) -> SessionView:
         identity = _runtime_identity(runtime, runtime_id)
         runtime = str(identity.runtime_type)
@@ -467,7 +482,7 @@ class SessionRepositoryMixin:
                         project_id=project_id,
                         runtime=runtime,
                         runtime_id=runtime_id,
-                        origin=normalized_origin,
+                        origin=_import_origin(runtime, normalized_origin, subagent),
                         model_selection_id=model_selection_id,
                         permission_selection_id=permission_selection_id,
                         external_session_id=external_session_id,
@@ -499,6 +514,7 @@ class SessionRepositoryMixin:
                             sessions_t.c.runtime,
                             sessions_t.c.runtime_id,
                             sessions_t.c.external_session_id,
+                            sessions_t.c.origin,
                             sessions_t.c.title,
                             sessions_t.c.cwd,
                             sessions_t.c.project_id,
@@ -518,6 +534,8 @@ class SessionRepositoryMixin:
                 if current.runtime != runtime or current.runtime_id != runtime_id:
                     raise ValueError("session runtime identity is immutable")
                 values: dict[str, Any] = {}
+                if subagent is not None:
+                    values["origin"] = _import_origin(runtime, current.origin, subagent)
                 if external_session_id is not None:
                     values["external_session_id"] = external_session_id
                 if title is not None:
@@ -558,6 +576,7 @@ class SessionRepositoryMixin:
                 semantic_changed = any(
                     field in values and values[field] != getattr(current, field)
                     for field in (
+                        "origin",
                         "external_session_id",
                         "title",
                         "cwd",
@@ -751,12 +770,16 @@ class SessionRepositoryMixin:
             )
 
     async def list_session_inventory(self, *, user_id: str) -> list[SessionView]:
-        """Return the owned session metadata used to group the entire workspace."""
+        """Return all owned top-level sessions used to group the workspace."""
         latest_item = _latest_timeline_item_source()
         latest_source = latest_item[0]
         query = (
             _session_view_query(latest_item)
-            .where(connectors_t.c.revoked == 0, connectors_t.c.user_id == user_id)
+            .where(
+                connectors_t.c.revoked == 0,
+                connectors_t.c.user_id == user_id,
+                _top_level_session(),
+            )
             .order_by(
                 sessions_t.c.pinned.desc(),
                 _session_sort_at(latest_source).desc(),
@@ -790,6 +813,7 @@ class SessionRepositoryMixin:
             .where(
                 connectors_t.c.revoked == 0,
                 sessions_t.c.archived == int(archived),
+                _top_level_session(),
             )
             .order_by(
                 sessions_t.c.pinned.desc(),
@@ -1557,6 +1581,7 @@ class SessionRepositoryMixin:
         now = utc_now()
         target_query = select(sessions_t.c.id).where(
             sessions_t.c.connector_id == connector_id,
+            _top_level_session(),
         )
         if scope_filter is not None:
             target_query = target_query.where(scope_filter)
@@ -1772,6 +1797,7 @@ class SessionRepositoryMixin:
         last_activity_at: str | None = None,
         mark_read_on_change: bool = False,
         source_state: str | None = None,
+        subagent: bool | None = None,
     ) -> SessionView:
         values: dict[str, Any] = {}
         if status is not None:
@@ -1803,6 +1829,7 @@ class SessionRepositoryMixin:
                         sessions_t.c.last_activity_at,
                         sessions_t.c.source_state,
                         sessions_t.c.runtime,
+                        sessions_t.c.origin,
                         sessions_t.c.archived,
                         sessions_t.c.dsh_archive_legacy,
                     ).where(sessions_t.c.id == session_id)
@@ -1810,6 +1837,8 @@ class SessionRepositoryMixin:
             ).first()
             if row is None:
                 raise KeyError(session_id)
+            if subagent is not None:
+                values["origin"] = _import_origin(row.runtime, row.origin, subagent)
             if cwd is not None or row.project_id is None:
                 project_id, normalized_cwd = await self._ensure_project_for_workspace(
                     conn,
@@ -1828,6 +1857,7 @@ class SessionRepositoryMixin:
                     )
                 )
             semantic_fields = {
+                "origin",
                 "status",
                 "title",
                 "cwd",

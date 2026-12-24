@@ -135,7 +135,7 @@ def _project_view_query() -> Any:
                 connectors_t.c.id == projects_t.c.connector_id,
             ).outerjoin(
                 sessions_t,
-                sessions_t.c.project_id == projects_t.c.id,
+                and_(sessions_t.c.project_id == projects_t.c.id, _top_level_session()),
             )
         )
         .group_by(*projects_t.c)
@@ -516,6 +516,7 @@ class ProjectRepositoryMixin:
             raise ValueError(f"invalid scope: {scope}")
         query = select(sessions_t.c.id).where(
             sessions_t.c.project_id == project_id,
+            _top_level_session(),
         )
         if scope_filter is not None:
             query = query.where(scope_filter)

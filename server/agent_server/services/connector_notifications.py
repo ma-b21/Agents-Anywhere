@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, ClassVar
 
 from loguru import logger
@@ -291,6 +292,33 @@ class RuntimeCatalogNotificationHandler:
         )
 
 
+_OPENCODE_SESSION_ID = re.compile(r"ses[A-Za-z0-9_-]{1,253}")
+
+
+def _opencode_subagent(runtime: str, params: dict[str, Any]) -> bool | None:
+    """Only native session metadata can classify a child, never a message parent."""
+    metadata = params.get("metadata")
+    native_id = params.get("externalSessionId")
+    if (
+        runtime != "opencode"
+        or not isinstance(native_id, str)
+        or not _OPENCODE_SESSION_ID.fullmatch(native_id)
+        or not isinstance(metadata, dict)
+        or "nativeParentId" not in metadata
+    ):
+        return None
+    parent = metadata["nativeParentId"]
+    if parent is None:
+        return False
+    if (
+        isinstance(parent, str)
+        and parent != native_id
+        and _OPENCODE_SESSION_ID.fullmatch(parent)
+    ):
+        return True
+    return None
+
+
 class SessionNotificationHandler:
     def __init__(self, store: ConnectorNotificationRepository) -> None:
         self._store = store
@@ -310,6 +338,7 @@ class SessionNotificationHandler:
         external_session_id = params.get("externalSessionId")
         runtime, runtime_id = runtime_identity_from_params(params)
         source_observation = _session_meta_source_observation(params, runtime)
+        subagent = _opencode_subagent(runtime, params)
         previous_session: SessionView | None = None
         try:
             if isinstance(external_session_id, str):
@@ -338,6 +367,7 @@ class SessionNotificationHandler:
                 last_activity_at=params.get("lastActivityAt"),
                 mark_read_on_change=True,
                 source_state=None,
+                subagent=subagent,
             )
             if source_observation is not None:
                 session = await self._store.update_session_source_state(
@@ -364,6 +394,7 @@ class SessionNotificationHandler:
                     source_observed_at=params.get("sourceObservedAt"),
                     last_activity_at=params.get("lastActivityAt"),
                     source_state=None,
+                    subagent=subagent,
                 )
             except MissingWorkspaceError:
                 return IngestEffect()

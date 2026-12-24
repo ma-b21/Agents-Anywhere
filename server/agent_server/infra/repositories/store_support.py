@@ -76,6 +76,18 @@ from agent_server.infra.timeline_store import SqlTimelineStore
 
 DERIVED_SESSION_TITLE_MAX_CHARS = 48
 
+# A native child is still a connector import. Keep it available for direct
+# reads and inventory reconciliation, but out of workspace-level queries.
+OPENCODE_SUBAGENT_ORIGIN = "connector_subagent"
+
+
+def _top_level_session() -> Any:
+    return or_(
+        sessions_t.c.runtime != "opencode",
+        sessions_t.c.origin != OPENCODE_SUBAGENT_ORIGIN,
+    )
+
+
 # Username format: 3-32 chars, lowercase letters / digits / hyphen / underscore.
 # Stored lowercase regardless of input.
 USERNAME_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
