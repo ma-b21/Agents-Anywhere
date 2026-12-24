@@ -343,7 +343,6 @@ class CodexRuntime(AgentRuntime):
         session_id: str,
         external_session_id: str,
         target_item_id: str,
-        *,
         content: str | None = None,
         selections: Mapping[str, str | None] | None = None,
         attachments: tuple[RuntimeAttachment, ...] = (),

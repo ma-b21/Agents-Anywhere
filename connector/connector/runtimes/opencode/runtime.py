@@ -535,7 +535,6 @@ class OpenCodeRuntime(AgentRuntime):
         session_id,
         external_session_id,
         target_item_id,
-        *,
         content=None,
         selections=None,
         attachments=(),
