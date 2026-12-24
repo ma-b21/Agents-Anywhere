@@ -137,12 +137,12 @@ test("a sign-in can repoint the backend at another server", async () => {
   });
 });
 
-test("the event stream sends the current snapshot and then batched log events", async () => {
+test("the event stream sends the current snapshot and then batched log events", { timeout: 10_000 }, async (t) => {
   await withServer(async (base, token, state) => {
     const controller = new AbortController();
     const response = await fetch(`${base}/events`, {
       headers: { [BACKEND_TOKEN_HEADER]: token, accept: "text/event-stream" },
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, t.signal]),
     });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), "text/event-stream; charset=utf-8");
@@ -168,7 +168,9 @@ test("the event stream sends the current snapshot and then batched log events", 
             frames.push({ event, data: JSON.parse(data.join("\n")) as unknown });
             return;
           }
-          // Frames without data (the initial `retry:` hint) are skipped.
+          // The retry hint and settings may share a chunk. Drain buffered
+          // frames before waiting for another network read or a heartbeat.
+          continue;
         }
         const chunk = await reader.read();
         if (chunk.done) throw new Error("event stream ended early");
