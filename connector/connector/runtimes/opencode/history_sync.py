@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import asdict, dataclass
 
@@ -39,6 +39,11 @@ MAX_HISTORY_MESSAGES = 100000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_MISSING_PAGES = 100
 MAX_MISSING_PAGE_MESSAGES = 1000
+TAIL_CHECK_INTERVAL = 5.0
+
+
+class OpenCodeTailChanged(OpenCodeCalibrationChanged):
+    """A native append during backfill needs a new read, not a failure cooldown."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +101,35 @@ class RecentHistory:
             return False
         self.entries.move_to_end(key)
         return True
+
+
+class _RecentTurns:
+    """Keep page references and IDs only, dropping whole turns from the left."""
+
+    def __init__(self):
+        self._turns = deque()
+        self._size = 0
+
+    def observe(self, cursor, mid, is_user):
+        if is_user:
+            self._turns.append((cursor, []))
+        if not self._turns or len(self._turns[-1][1]) == MAX_RECENT_SLOTS:
+            # For an exceptionally long current turn, keep its input and
+            # first steps. The independent descending read covers its tail.
+            return
+        self._turns[-1][1].append(mid)
+        self._size += 1
+        if self._size > MAX_RECENT_SLOTS:
+            self._size -= len(self._turns.popleft()[1])
+
+    def anchors(self):
+        if not self._turns:
+            return
+        # New work always goes first. Coalesce earlier turns into a single
+        # contiguous read, even when a page contains many short inputs.
+        yield self._turns.pop()
+        if self._turns:
+            yield self._turns[0][0], [mid for _, ids in self._turns for mid in ids]
 
 
 def _projection_digest(projection):
@@ -233,8 +267,8 @@ class HistoryReconciler:
             raise OpenCodeProtocolError()
         return _native_id(message.get("id"), "msg_")
 
-    async def _reserve_turn(self, native, ticket, scan, page, first_page):
-        """Find the newest input and an overlap with any existing tail.
+    async def _publish_recent_turns(self, native, ticket, scan, page, first_page):
+        """Find the newest input and recover unacknowledged inputs behind it.
 
         Keep the original 20 messages, one input and bounded IDs only. On
         older services or an incomplete suffix, leave allocation to the full
@@ -243,22 +277,55 @@ class HistoryReconciler:
         head = page["data"]
         ids = [self._message_id(m) for m in head]
         oldest = [self._message_id(m) for m in first_page]
-        user = next((m for m in head if m.get("type") == "user"), None)
+        user = None
         if len(ids) != len(set(ids)):
-            return None
+            return
         # If order=desc was ignored, never reserve a reversed suffix.
         overlap = [mid for mid in reversed(ids) if mid in oldest]
         if overlap and (
             overlap != oldest[-len(overlap) :] or overlap != ids[::-1][: len(overlap)]
         ):
-            return None
+            return
         suffix = list(ids)
 
         def reserve():
             return self._index.reserve_recent(self._source, scan, suffix[::-1])
 
-        if user is not None and reserve():
-            return [user, *(m for m in head if m is not user)]
+        missing = None
+        remaining = RECENT_PAGE_MESSAGES
+
+        async def publish_inputs(block):
+            nonlocal user, missing, remaining
+            if user is None:
+                user = next((m for m in block if m.get("type") == "user"), None)
+            if missing is None:
+                # An offline turn can be entirely new. Continue past the
+                # user until reserve_recent verifies overlap with the old tail.
+                if user is None or not reserve():
+                    return
+                await self._publish_priority(
+                    native,
+                    ticket,
+                    scan,
+                    [
+                        user,
+                        *(m for m in head if m is not user and m.get("type") == "user"),
+                    ],
+                )
+                self._check(ticket, native)
+                missing = self._index.unpublished_recent(self._source, scan)
+                missing.difference_update(_native_hash(mid) for mid in ids)
+            # A newer user can arrive before older reserved inputs have ever
+            # reached the server. Don't make those wait for a complete scan.
+            inputs = [
+                m
+                for m in block
+                if m.get("type") == "user" and _native_hash(m["id"]) in missing
+            ][:remaining]
+            if inputs and reserve():
+                await self._publish_priority(native, ticket, scan, inputs)
+                remaining -= len(inputs)
+            missing.difference_update(_native_hash(m["id"]) for m in block)
 
         async def older():
             if overlap:
@@ -279,9 +346,17 @@ class HistoryReconciler:
                         return
                     yield block
 
-        try:
-            async with asyncio.timeout(2), aclosing(older()) as blocks:
-                async for block in blocks:
+        await publish_inputs(head)
+        budget = 2.0
+        loop = asyncio.get_running_loop()
+        async with aclosing(older()) as blocks:
+            while (missing is None or missing) and remaining and budget > 0:
+                started = loop.time()
+                try:
+                    # Bound optional native reads, never interrupt a strict ACK.
+                    async with asyncio.timeout(budget):
+                        block = await anext(blocks)
+                    budget -= loop.time() - started
                     block_ids = [self._message_id(m) for m in block]
                     if len(set(block_ids)) != len(block_ids) or set(
                         block_ids
@@ -299,25 +374,24 @@ class HistoryReconciler:
                         block = block + first_page[: -len(common)][::-1]
                     block = block[: MAX_RECENT_SLOTS - len(suffix)]
                     suffix.extend(self._message_id(m) for m in block)
-                    if user is None:
-                        user = next((m for m in block if m.get("type") == "user"), None)
-                    # An offline turn can be entirely new. Continue past the
-                    # user until reserve_recent verifies overlap with the old tail.
-                    if user is not None and reserve():
-                        return [user, *(m for m in head if m is not user)]
-                    if common or len(suffix) >= MAX_RECENT_SLOTS:
-                        break
-        except (
-            OpenCodeIncompleteError,
-            OpenCodeProtocolError,
-            RuntimeInvalidRequestError,
-            TimeoutError,
-        ):
-            pass
+                except (
+                    StopAsyncIteration,
+                    OpenCodeIncompleteError,
+                    OpenCodeProtocolError,
+                    RuntimeInvalidRequestError,
+                    TimeoutError,
+                ):
+                    break
+                await publish_inputs(block)
+                if common or len(suffix) >= MAX_RECENT_SLOTS:
+                    break
         self._check(ticket, native)
-        if self._index.reserve_recent(self._source, scan, ids[::-1]):
-            return head
-        return None
+        if missing is not None:
+            head = [m for m in head if m.get("type") != "user"]
+        elif not self._index.reserve_recent(self._source, scan, ids[::-1]):
+            return
+        if head:
+            await self._publish_priority(native, ticket, scan, head)
 
     async def _publish_recent(self, native, ticket, scan, first_page):
         """An optional suffix cannot prove completeness or hide missing items."""
@@ -336,12 +410,38 @@ class HistoryReconciler:
             or not 0 < len(page["data"]) <= RECENT_PAGE_MESSAGES
         ):
             return
-        messages = await self._reserve_turn(native, ticket, scan, page, first_page)
+        await self._publish_recent_turns(native, ticket, scan, page, first_page)
         self._check(ticket, native)
-        if messages:
-            await self._publish_priority(native, ticket, scan, messages)
 
-    async def _publish_priority(self, native, ticket, layout, messages, *, guard=None):
+    async def _tail_changed(self, native, first_id, last_id):
+        # An independent native process can append without notifying this
+        # service's SSE stream. Old services may ignore the order parameter.
+        try:
+            async with asyncio.timeout(1):
+                page = await self._client.read_json(
+                    self._client._session_path(native, "/message"),
+                    {"limit": "1", "order": "desc"},
+                )
+            if (
+                isinstance(page, dict)
+                and isinstance(page.get("cursor"), dict)
+                and isinstance(page.get("data"), list)
+                and len(page["data"]) == 1
+            ):
+                return self._message_id(page["data"][0]) not in (first_id, last_id)
+        except (
+            OpenCodeHTTPError,
+            OpenCodeProtocolError,
+            OpenCodeTransportError,
+            OpenCodeIndexError,
+            TimeoutError,
+        ):
+            pass
+        return False
+
+    async def _publish_priority(
+        self, native, ticket, layout, messages, *, guard=None, check_tail=None
+    ):
         recent = self.recent
         ids = [self._message_id(m) for m in messages]
         slots = self._index.acknowledged_slots(
@@ -349,6 +449,8 @@ class HistoryReconciler:
         )
         for message, mid in zip(messages, ids, strict=True):
             self._check(ticket, native)
+            if check_tail is not None:
+                await check_tail()
             if guard is not None:
                 guard()
             projection = project_native_message(
@@ -379,8 +481,8 @@ class HistoryReconciler:
             recent.remember(key, ticket.epoch, digest, slot, receipt)
             await asyncio.sleep(0)
 
-    async def _publish_current_turn(self, native, ticket, layout, anchor, guard):
-        """Fill the current turn first, using the cursor from the verified layout.
+    async def _publish_turns(self, native, ticket, layout, anchor, guard, check_tail):
+        """Fill a range of recent turns using the cursor from the verified layout.
 
         Never use this extra read to infer absence or acknowledge a full scan.
         The regular second pass below still checks every ID and its order.
@@ -413,7 +515,12 @@ class HistoryReconciler:
                 ]:
                     return
                 await self._publish_priority(
-                    native, ticket, layout, messages, guard=guard
+                    native,
+                    ticket,
+                    layout,
+                    sorted(messages, key=lambda m: m.get("type") != "user"),
+                    guard=guard,
+                    check_tail=check_tail,
                 )
                 offset += len(messages)
                 if offset == len(expected):
@@ -429,20 +536,23 @@ class HistoryReconciler:
             self._check(ticket, native_session_id)
             scan = self._index.begin_layout(self._source, native_session_id)
             layout_digest = hashlib.sha256()
-            anchor = None
+            turns = _RecentTurns()
+            first_id = last_id = None
             async with aclosing(
                 self._pages(native_session_id, ticket, scan=scan)
             ) as pages:
                 async for cursor, messages in pages:
                     ids = [self._message_id(message) for message in messages]
                     self._index.append_layout_page(self._source, scan, ids)
+                    if ids:
+                        first_id = first_id or ids[0]
+                        last_id = ids[-1]
                     for message, native_id in zip(messages, ids, strict=True):
                         layout_digest.update(bytes.fromhex(_native_hash(native_id)))
                         if self.recent is not None:
-                            if message.get("type") == "user":
-                                anchor = (cursor, [])
-                            if anchor is not None and len(anchor[1]) < MAX_RECENT_SLOTS:
-                                anchor[1].append(native_id)
+                            turns.observe(
+                                cursor, native_id, message.get("type") == "user"
+                            )
                     message = None
                     await asyncio.sleep(0)
                     self._check(ticket, native_session_id)
@@ -453,13 +563,6 @@ class HistoryReconciler:
                 # Runtime owners hold a per-session lock. Once staging is
                 # complete, another session can open while this one backfills.
                 await locks.aclose()
-            # The last input may be on this final page, including single-page
-            # sessions. Reuse it now and release all payloads before the reread.
-            local_turn = None
-            if anchor is not None and anchor[0] == cursor:
-                local_turn = messages[ids.index(anchor[1][0]) :]
-            messages = ids = None
-
             observed = attempted = published = accepted = reused = 0
             missing_candidates = missing_attempted = missing_published = (
                 missing_skipped
@@ -473,6 +576,20 @@ class HistoryReconciler:
                 self._check(ticket, native_session_id)
                 if self._index._layouts.get(layout.session_id) is not layout:
                     raise OpenCodeCalibrationChanged()
+
+            loop = asyncio.get_running_loop()
+            next_check = loop.time() + TAIL_CHECK_INTERVAL
+
+            async def check_tail():
+                nonlocal next_check
+                if self.recent is None or last_id is None or loop.time() < next_check:
+                    return
+                read_guard()
+                changed = await self._tail_changed(native_session_id, first_id, last_id)
+                read_guard()
+                next_check = loop.time() + TAIL_CHECK_INTERVAL
+                if changed:
+                    raise OpenCodeTailChanged()
 
             def missing_guard():
                 read_guard()
@@ -498,15 +615,30 @@ class HistoryReconciler:
                     reused,
                 )
 
-            if local_turn is not None:
-                await self._publish_priority(
-                    native_session_id, ticket, layout, local_turn, guard=read_guard
-                )
-                local_turn = None
-            elif anchor is not None:
-                await self._publish_current_turn(
-                    native_session_id, ticket, layout, anchor, read_guard
-                )
+            for anchor in turns.anchors():
+                if anchor[0] == cursor:
+                    # Reuse slices of the verified final page. Both ranges
+                    # can start here, but their IDs never overlap.
+                    start = ids.index(anchor[1][0])
+                    await self._publish_priority(
+                        native_session_id,
+                        ticket,
+                        layout,
+                        messages[start : start + len(anchor[1])],
+                        guard=read_guard,
+                        check_tail=check_tail,
+                    )
+                else:
+                    messages = ids = None
+                    await self._publish_turns(
+                        native_session_id,
+                        ticket,
+                        layout,
+                        anchor,
+                        read_guard,
+                        check_tail,
+                    )
+            messages = ids = None
 
             async with aclosing(self._pages(native_session_id, ticket)) as pages:
                 async for _, messages in pages:
@@ -526,6 +658,7 @@ class HistoryReconciler:
                         )
                     for message in messages:
                         self._check(ticket, native_session_id)
+                        await check_tail()
                         native_id = self._message_id(message)
                         key = (layout.session_id, _native_hash(native_id))
                         slot = (

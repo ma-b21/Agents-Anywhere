@@ -913,6 +913,215 @@ def test_current_user_precedes_old_backfill_and_keeps_original_order(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "indexed, interrupt", [(0, False), (399, False), (399, True), (418, True)]
+)
+def test_recent_turns_survive_newer_input_before_archive_backfill(
+    tmp_path, indexed, interrupt
+):
+    async def run():
+        # A newer input has displaced a long, previously unacknowledged turn.
+        # An interrupted import can leave slots without any published parts.
+        messages = [message(f"msg_{i}") for i in range(418)]
+        for i in (4, 278, 290, 406):
+            messages[i] = {
+                "type": "user",
+                "time": {"created": 1},
+                "id": f"msg_{i}",
+                "text": f"instruction {i}",
+            }
+        archived = asyncio.Event()
+        starts = 0
+
+        def replay(request):
+            nonlocal starts
+            if request.url.path != "/api/session/ses_0/message":
+                return None
+            query = dict(request.url.params)
+            order, raw = query.get("cursor", query.get("order", "asc") + ":0").split(
+                ":"
+            )
+            start = int(raw)
+            stop = start + int(query["limit"])
+            if interrupt and order == "asc" and start == 100:
+                archived.set()
+                return httpx.Response(503)
+            if order == "asc" and start == 0:
+                starts += 1
+                if starts > 1:
+                    archived.set()
+                    return httpx.Response(503)
+            rows = messages if order == "asc" else messages[::-1]
+            cursor = f"{order}:{stop}" if stop < len(rows) else None
+            return httpx.Response(200, json=page(*rows[start:stop], cursor=cursor))
+
+        s = await setup(tmp_path, replay=replay)
+        try:
+            if indexed:
+                index = s.sync._index
+                scan = index.begin_layout(s.source, "ses_0")
+                for start in range(0, indexed, 100):
+                    index.append_layout_page(
+                        s.source,
+                        scan,
+                        [m["id"] for m in messages[start : min(indexed, start + 100)]],
+                    )
+                index.finish_layout(s.source, scan, complete=True)
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_0")
+            await asyncio.wait_for(archived.wait(), 35)
+            rows = [
+                item
+                for batch in s.sent
+                for notice in batch
+                if notice["method"] == "timeline.sync"
+                for item in notice["params"]["items"]
+                if item["role"] in ("user", "assistant")
+            ]
+            assert rows[0]["source"]["itemId"] == "msg_406"
+            ordered = sorted(rows, key=lambda item: item["orderSeq"])
+            assert [i["content"]["text"] for i in ordered if i["role"] == "user"] == [
+                "instruction 278",
+                "instruction 290",
+                "instruction 406",
+            ]
+            if interrupt:
+                assert not s.sync._index._layouts
+                assert starts == 1
+            else:
+                assert [i["source"]["itemId"] for i in ordered] == [
+                    m["id"] for m in messages[278:]
+                ]
+            assert len({i["orderSeq"] for i in ordered}) == len(ordered)
+            assert not s.sync._window.clean_proof_count
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "during_priority, block_directory", [(False, False), (True, False), (False, True)]
+)
+def test_backfill_tail_changes_without_an_sse_event(
+    tmp_path, monkeypatch, during_priority, block_directory
+):
+    async def run():
+        # A separate native client shares the DB, but the attached service
+        # need not emit its event. Detect it while the old read is still busy.
+        from connector.runtimes.opencode import history_sync
+
+        monkeypatch.setattr(history_sync, "TAIL_CHECK_INTERVAL", 0)
+        messages = [message(f"msg_{i}") for i in range(32)]
+        user = {"type": "user", "id": "msg_new", "time": {"created": 2}, "text": "new"}
+        if during_priority:
+            messages[10] = {**user, "id": "msg_10", "text": "earlier"}
+        received = []
+        done = asyncio.Event()
+        directory = asyncio.Event()
+        checks = 0
+
+        def replay(request):
+            nonlocal checks
+            if request.url.path != "/api/session/ses_0/message":
+                return None
+            query = dict(request.url.params)
+            if query.get("order") == "desc":
+                assert query["limit"] == "1"
+                checks += 1
+                if checks == 1:
+                    return httpx.Response(503)  # an optional probe cannot block a read
+                return httpx.Response(200, json=page(messages[-1]))
+            return httpx.Response(200, json=page(*messages))
+
+        s = await setup(tmp_path, count=1, replay=replay)
+
+        async def mark(value):
+            if block_directory and value == ("read", "/api/session"):
+                directory.set()
+                await s.release.wait()
+            if value != ("strict", "timeline.sync"):
+                return
+            for item in s.sent[-1][0]["params"]["items"]:
+                if item["role"] not in ("user", "assistant"):
+                    continue
+                received.append(item["source"]["itemId"])
+                if len(received) == 1:
+                    messages.append(user)
+                if received[-1] == "msg_new":
+                    done.set()
+                    await s.release.wait()
+
+        try:
+            s.hook = mark
+            await connect(s)
+            if block_directory:
+                await until(directory.is_set)
+            else:
+                await idle(s)
+            s.sync._retry_min = s.sync._retry_max = 60
+            s.sync.request("ses_0")
+            await asyncio.wait_for(done.wait(), 8)
+            assert received == ["msg_10" if during_priority else "msg_0", "msg_new"]
+            assert checks >= 2
+            assert not s.sync._window.clean_proof_count
+            # The separate inventory may have to renew its older ticket.
+            s.sync._retry_min, s.sync._retry_max = 0.002, 0.02
+            s.release.set()
+            await idle(s)
+            assert len(received) == len(set(received)) == len(messages)
+            assert s.sync._window.clean_proof_count == 1
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_watched_event_refreshes_history_during_slow_inventory(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=1)
+        directory = asyncio.Event()
+        delivered = asyncio.Event()
+
+        async def mark(value):
+            if value == ("read", "/api/session"):
+                directory.set()
+                await s.release.wait()
+            if value == ("strict", "timeline.sync"):
+                assert any(
+                    item["source"]["itemId"] == "msg_new"
+                    for item in s.sent[-1][0]["params"]["items"]
+                )
+                delivered.set()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_0")
+            await idle(s)
+            s.hook = mark
+            s.sync._dirty_inventory()
+            s.sync._wake.set()
+            await until(directory.is_set)
+            s.messages = [
+                message(),
+                message("msg_two"),
+                {"type": "user", "id": "msg_new", "time": {"created": 2}, "text": "go"},
+            ]
+            s.streams[-1].queue.put_nowait(
+                frame(event("session.step.ended", hint="ses_0"))
+            )
+            await until(delivered.is_set)
+            assert not s.release.is_set()
+            s.release.set()
+            await idle(s)
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("expire", [False, True])
 def test_priority_replay_preserves_order_and_recovers_from_expired_cursor(
     tmp_path, expire

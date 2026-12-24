@@ -12,7 +12,7 @@ from connector.runtimes.opencode.calibration_pool import CalibrationPool
 from connector.runtimes.opencode.client import OpenCodeClient
 from connector.runtimes.opencode.discovery import probe_service
 from connector.runtimes.opencode.errors import OpenCodeHTTPError
-from connector.runtimes.opencode.history_sync import RecentHistory
+from connector.runtimes.opencode.history_sync import OpenCodeTailChanged, RecentHistory
 from connector.runtimes.opencode.identity import SourceIdentityError
 from connector.runtimes.opencode.inventory_sync import InventoryReconciler
 from connector.runtimes.opencode.live_stream import LiveStream
@@ -274,6 +274,12 @@ class ReadOnlySync:
                 self._changed_states[native_id] = None
             if native_id in self._watched:
                 self._full_pending[native_id] = self._version
+                if native_id in self._revisions and (
+                    self._inventory_needed or self._scan_task is not None
+                ):
+                    # A durable change to an already opened, inventoried
+                    # session should not wait for a new directory walk.
+                    self._interactive.add(native_id)
         # append() already fenced durable changes. Witnessed starts/ends also
         # update the bounded live lifecycle, then release admitted payloads.
         while (admitted := self._window.pop()) is not None:
@@ -632,6 +638,12 @@ class ReadOnlySync:
                     and self._state_pending.get(native, version + 1) <= version
                 ):
                     self._state_pending.pop(native)
+            elif isinstance(error, OpenCodeTailChanged):
+                # A separate process appended during a slow history pass.
+                # Reopen alongside a slow directory scan, with the same binding.
+                if native in pending:
+                    self._interactive.add(native)
+                    pending.move_to_end(native)
             elif (
                 isinstance(error, OpenCodeCalibrationChanged)
                 and pending.get(native, version) > version
@@ -723,8 +735,8 @@ class ReadOnlySync:
                 kind = "full"
             elif full_count:
                 kind = "state"
-            # An explicit open already has a verified native binding. It may
-            # run alongside the directory walk. Background retries still wait
+            # Explicit opens and fresh changes to watched sessions have verified
+            # native bindings. They may run alongside the walk. Other retries wait
             # for a stable scan so a broken session cannot starve inventory.
             scanning = self._inventory_needed or self._scan_task is not None
             full = interactive if scanning or interactive else self._full_pending

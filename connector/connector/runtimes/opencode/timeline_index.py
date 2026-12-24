@@ -688,6 +688,26 @@ class TimelineIndex:
 
         return self._execute(source, reserve)
 
+    def unpublished_recent(self, source, scan):
+        """Scheduling hint only. A reserved slot can still lack its first ACK."""
+
+        def read(conn, head):
+            self._scan(head, source, scan)
+            return {
+                row[0]
+                for row in conn.execute(
+                    "SELECT m.native FROM (SELECT session,native FROM messages "
+                    "WHERE session=? ORDER BY slot DESC LIMIT ?) m "
+                    "WHERE NOT EXISTS (SELECT 1 FROM parts p JOIN receipts r ON r.item=p.item "
+                    "WHERE p.session=m.session AND p.native=m.native AND p.slot=0 "
+                    "AND r.accepted_revision=p.revision AND r.accepted_digest=p.digest "
+                    "AND r.pending_revision IS NULL)",
+                    (scan.session_id, MAX_RECENT_SLOTS),
+                )
+            }
+
+        return self._execute(source, read)
+
     @staticmethod
     def _next_revision(conn, head):
         if head["revision"] >= MAX_SAFE_INTEGER:

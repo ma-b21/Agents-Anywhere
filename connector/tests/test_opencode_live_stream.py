@@ -68,8 +68,12 @@ def test_real_sse_to_strict_host_preview_then_durable_rest_convergence(tmp_path)
             s.messages = [message("msg_live", "最终正文")]
             ended = started(5)
             ended["data"]["text"] = "最终正文"
+            # Step and part starts can be coalesced or reconciled separately.
+            # Wait for a read following this end event in either case.
+            path = "/api/session/ses_0/message"
+            before_end = s.counts[path]
             s.streams[-1].queue.put_nowait(frame(ended))
-            await until(lambda: s.counts["/api/session/ses_0/message"] > 4)
+            await until(lambda: s.counts[path] > before_end)
             await idle(s)
             all_items = [
                 i
