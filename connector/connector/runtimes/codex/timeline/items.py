@@ -176,7 +176,21 @@ class CodexContextCompactionItem(CodexMarkerTimelineItem):
 
 @dataclass(frozen=True, slots=True)
 class CodexImageViewItem(CodexMarkerTimelineItem):
-    expected_native_item_types: ClassVar[tuple[str, ...]] = ("ImageViewThreadItem",)
+    expected_native_item_types: ClassVar[tuple[str, ...]] = (
+        "ImageViewThreadItem",
+        "imageView",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CodexActivityItem(CodexMarkerTimelineItem):
+    expected_native_item_types: ClassVar[tuple[str, ...]] = (
+        "sleep",
+        "enteredReviewMode",
+        "exitedReviewMode",
+        "imageGeneration",
+        "hookPrompt",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +285,12 @@ CODEX_TIMELINE_ITEM_CLASS_BY_NATIVE_TYPE: Mapping[str, type[CodexTimelineItem]] 
     "error": CodexErrorItem,
     "contextCompaction": CodexContextCompactionItem,
     "ImageViewThreadItem": CodexImageViewItem,
+    "imageView": CodexImageViewItem,
+    "sleep": CodexActivityItem,
+    "enteredReviewMode": CodexActivityItem,
+    "exitedReviewMode": CodexActivityItem,
+    "imageGeneration": CodexActivityItem,
+    "hookPrompt": CodexActivityItem,
     "commandExecution": CodexCommandExecutionItem,
     "mcpToolCall": CodexMcpToolCallItem,
     "dynamicToolCall": CodexDynamicToolCallItem,

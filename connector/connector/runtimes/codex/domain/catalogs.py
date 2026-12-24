@@ -209,4 +209,5 @@ def _reasoning_label(reasoning_id: str) -> str:
         "xhigh": "Extra high",
         "max": "Max",
         "ultra": "Ultra",
+        "persistent": "Persistent",
     }.get(reasoning_id, reasoning_id)

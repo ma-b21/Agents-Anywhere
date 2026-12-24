@@ -6,11 +6,40 @@ from collections.abc import Mapping
 from typing import Any
 
 from connector.runtimes.codex.domain.sessions import first_string_from_mapping
+from connector.runtimes.codex.timeline.activities import (
+    ACTIVITIES,
+    activity_content,
+    activity_status,
+    activity_timing,
+)
+
+
+def function_output_text(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(
+            part["text"]
+            for part in value
+            if isinstance(part, Mapping)
+            and part.get("type") == "input_text"
+            and isinstance(part.get("text"), str)
+        )
+    return None
 
 
 def timeline_item_content(raw: dict[str, Any]) -> Mapping[str, Any]:
     content = raw.get("content")
     raw_type = raw.get("type")
+    if isinstance(raw_type, str) and raw_type in ACTIVITIES:
+        return activity_content(
+            raw_type,
+            activity_status(raw),
+            activity_timing(raw),
+            first_string_from_mapping(raw, "review", "text"),
+        )
+    if raw_type == "functionCallOutput":
+        return tool_output_content({"output": function_output_text(raw.get("output"))})
     if raw_type == "reasoning":
         return reasoning_content(raw=raw, content=content)
     if raw_type in {

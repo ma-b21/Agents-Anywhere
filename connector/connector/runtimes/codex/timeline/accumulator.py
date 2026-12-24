@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from openai_codex.generated.v2_all import Thread
@@ -13,6 +13,7 @@ from connector.runtimes.codex.domain.pending_messages import (
     PendingClientMessageRegistry,
 )
 from connector.runtimes.codex.sdk.events import CodexSdkEvent
+from connector.runtimes.codex.timeline.activities import activity_status
 from connector.runtimes.codex.timeline.identity import (
     client_message_item_id,
     next_turn_lane_position,
@@ -48,6 +49,29 @@ class CodexTimelineAccumulator:
         """Start bounded live-item position tracking for one active turn."""
         self._active_turn_positions.setdefault(
             (external_session_id, turn_id), ActiveTurnPositions()
+        )
+
+    def terminal_waits(
+        self,
+        session_id: str,
+        thread_id: str,
+        turn_id: str | None,
+        event: str,
+    ) -> tuple[RuntimeTimelineItem, ...]:
+        """Close unfinished sleeps when an interrupt omits item/completed."""
+        state = self._active_turn_state(thread_id, turn_id)
+        if state is None:
+            return ()
+        return tuple(
+            self._runtime_item(
+                session_id,
+                thread_id,
+                item.with_status(event.rsplit("/", 1)[-1]),
+                event,
+            )
+            for item in state.projection_by_item_key.values()
+            if item.raw_type == "sleep"
+            and item.status in ("inProgress", "in_progress", "running")
         )
 
     def end_turn(self, external_session_id: str, turn_id: str | None) -> None:
@@ -146,6 +170,12 @@ class CodexTimelineAccumulator:
             merged = projection.with_status(projection.status or "inProgress")
         elif event.event_type == "item/completed":
             merged = projection.with_status(projection.status or "completed")
+        if (
+            merged.raw_type == "sleep"
+            and previous is not None
+            and previous.raw_type == "sleep"
+        ):
+            merged = replace(merged, timing={**previous.timing, **merged.timing})
         if state is not None and item_key is not None:
             state.projection_by_item_key[item_key] = merged
         merged = aggregate_live_reasoning_projection(state, merged)
@@ -485,6 +515,8 @@ def positioned_raw_snapshot_items(
             next_position_by_lane: dict[str, int] = {}
             for raw_item in codex_timeline.raw_timeline_items(turn):
                 raw = dict(raw_item)
+                if raw.get("type") == "sleep":
+                    raw["status"] = activity_status(raw, turn.get("status"))
                 if (
                     turn_id is not None
                     and codex_timeline.timeline_item_turn_id(raw) is None

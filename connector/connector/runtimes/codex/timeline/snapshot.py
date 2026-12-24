@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from connector.runtime_protocol import RuntimeTimelineItem
+from connector.runtimes.codex.timeline.activities import activity_status
 from connector.runtimes.codex.timeline.projection import (
     timeline_item_from_projection,
     timeline_projection_from_raw,
@@ -58,7 +59,16 @@ def raw_timeline_items(thread: dict[str, Any]) -> list[dict[str, Any]]:
             for key in ("items", "timeline", "timelineItems", "messages"):
                 value = turn.get(key)
                 if isinstance(value, list):
-                    result.extend(item for item in value if isinstance(item, dict))
+                    for item in value:
+                        if not isinstance(item, dict):
+                            continue
+                        if item.get("type") == "sleep":
+                            item = {
+                                "turnId": turn.get("id"),
+                                **item,
+                                "status": activity_status(item, turn.get("status")),
+                            }
+                        result.append(item)
         return result
     messages = thread.get("messages")
     if isinstance(messages, list):

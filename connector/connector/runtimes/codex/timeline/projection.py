@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from connector.runtime_protocol import TimelineSource
@@ -11,6 +11,12 @@ from connector.runtimes.codex.domain.sessions import (
     first_string_from_mapping,
 )
 from connector.runtimes.codex.sdk.events import CodexSdkEvent
+from connector.runtimes.codex.timeline.activities import (
+    ACTIVITIES,
+    activity_content,
+    activity_status,
+    activity_timing,
+)
 from connector.runtimes.codex.timeline.agent_calls import (
     codex_agent_call_content,
     collab_agent_arguments_from_raw,
@@ -38,6 +44,7 @@ from connector.runtimes.codex.timeline.items import (
     timeline_role_from_string,
 )
 from connector.runtimes.codex.timeline.raw_content import (
+    function_output_text,
     query_from_arguments,
     text_from_value,
 )
@@ -81,6 +88,7 @@ class CodexTimelineProjection:
     explicit_derived_key: str | None = None
     attachments: tuple[Mapping[str, Any], ...] = ()
     revision: int = 1
+    timing: Mapping[str, int] = field(default_factory=dict)
 
     def with_client_message_id(self, client_message_id: str) -> CodexTimelineProjection:
         return replace(
@@ -200,6 +208,8 @@ class CodexTimelineProjection:
         )
 
     def content_mapping(self) -> Mapping[str, Any]:
+        if self.raw_type in ACTIVITIES:
+            return activity_content(self.raw_type, self.status, self.timing, self.text)
         if self.raw_type == "reasoning":
             if self.text:
                 return {
@@ -382,6 +392,7 @@ class CodexTimelineProjection:
     def raw_metadata(self) -> Mapping[str, Any]:
         raw: dict[str, Any] = {
             "type": self.raw_type,
+            **self.timing,
             **({"id": self.native_id} if self.native_id else {}),
             **({"status": self.status} if self.status else {}),
             **({"role": self.role} if self.role else {}),
@@ -431,6 +442,35 @@ def timeline_projection_from_event(
 def timeline_projection_from_raw(raw: Mapping[str, Any]) -> CodexTimelineProjection:
     raw_dict = dict(raw)
     raw_type = timeline_raw_type(raw_dict)
+    if raw_type == "functionCallOutput":
+        return CodexTimelineProjection(
+            native_id=native_item_id(raw_dict),
+            raw_type=raw_type,
+            role="tool",
+            turn_id=timeline_item_turn_id(raw_dict),
+            status=timeline_raw_status(raw_dict),
+            name=first_string_from_mapping(raw_dict, "name"),
+            output=function_output_text(
+                raw_dict.get("output", raw_dict.get("outputText"))
+            ),
+            revision=timeline_item_revision(raw_dict),
+        )
+    if raw_type in ACTIVITIES:
+        review = (
+            first_string_from_mapping(raw_dict, "review", "text")
+            if raw_type in {"enteredReviewMode", "exitedReviewMode"}
+            else None
+        )
+        return CodexTimelineProjection(
+            native_id=native_item_id(raw_dict),
+            raw_type=raw_type,
+            status=activity_status(raw_dict),
+            role="system",
+            turn_id=timeline_item_turn_id(raw_dict),
+            text=review,
+            timing=activity_timing(raw_dict),
+            revision=timeline_item_revision(raw_dict),
+        )
     return CodexTimelineProjection(
         native_id=native_item_id(raw_dict),
         raw_type=raw_type,

@@ -122,6 +122,16 @@ class CodexNotificationProjector:
             )
             return
         terminal_turn = False
+        waits = ()
+        if event.is_terminal_turn or event.is_failed_turn:
+            waits = self.timeline.terminal_waits(
+                session_id,
+                thread_id,
+                event.turn_id
+                or codex_sessions.turn_id_from_result(event.params)
+                or self.active_turn_ids.get(session_id),
+                event.event_type,
+            )
         if event.is_turn_started:
             await self.turn_lifecycle.handle_turn_started(
                 session_id=session_id,
@@ -166,6 +176,10 @@ class CodexNotificationProjector:
             )
         if terminal_turn and self.on_terminal_turn is not None:
             await self.on_terminal_turn(session_id, thread_id)
+        for wait in waits:
+            await self.timeline_activity.publish_item_activity(
+                session_id=session_id, thread_id=thread_id, event=event, item=wait,
+            )
 
 
 def notification_event(message: CodexNotificationMessage) -> CodexSdkEvent:

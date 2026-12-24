@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import time
 import hashlib
 import json
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -35,14 +35,21 @@ from connector.runtimes.codex.domain.pending_messages import (
 )
 from connector.runtimes.codex.domain.selections import selections_from_thread_state
 from connector.runtimes.codex.sdk.runtime_client import CodexRuntimeClient
+from connector.runtimes.codex.sessions.history_index import (
+    read_history_index,
+    source_signature,
+    valid_read_state,
+)
 from connector.runtimes.codex.sessions.inventory import list_all_codex_threads
-from connector.runtimes.codex.sessions.history_index import read_history_index, source_signature, valid_read_state
 from connector.runtimes.codex.timeline.accumulator import CodexTimelineAccumulator
 
 ListModelCatalog = Callable[[str | None, int], Awaitable[RuntimeModelCatalog]]
 ListPermissionCatalog = Callable[[str | None, int], Awaitable[RuntimePermissionCatalog]]
 
 EnsureStarted = Callable[[], Awaitable[None]]
+
+# Rebuild old projections that stored native activities as unknown items.
+_TIMELINE_VERSION = 2
 
 
 def _session_sync_key(thread_id: str) -> str:
@@ -185,7 +192,7 @@ class CodexSessionReader:
             getattr(self.host, "session_namespace", self.host.connector_id),
             thread_id,
         )
-        if (not isinstance(checkpoint, dict) or checkpoint.get("version") != 1
+        if (not isinstance(checkpoint, dict) or checkpoint.get("version") != _TIMELINE_VERSION
                 or checkpoint.get("sessionId") != session_id or not isinstance(checkpoint.get("items"), dict)
                 or not all(isinstance(k, str) and isinstance(v, str) for k, v in checkpoint["items"].items())):
             changed = True
@@ -246,7 +253,7 @@ class CodexSessionReader:
         checkpoint_key = f"codex/timeline-sync/{external_session_id}"
         previous = await self.host.sync_state_read(checkpoint_key) if external_session_id else None
         # Version changes deliberately invalidate projections from older implementations.
-        old_items = previous.get("items") if isinstance(previous, Mapping) and previous.get("version") == 1 and previous.get("sessionId") == session_id else None
+        old_items = previous.get("items") if isinstance(previous, Mapping) and previous.get("version") == _TIMELINE_VERSION and previous.get("sessionId") == session_id else None
         valid = isinstance(old_items, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in old_items.items())
         # Capture before any history awaits: a newer scan must not be acknowledged here.
         pending = self._pending_sync_states.get(session_id)
@@ -278,7 +285,7 @@ class CodexSessionReader:
         prepared_snapshot = replace(snapshot, items=delta, complete=bool(replacement)) if snapshot is not None and (delta or replacement) else None
         async def commit() -> None:
             if external_session_id:
-                await self.host.sync_state_write(checkpoint_key, {"version": 1, "sessionId": session_id, "items": fingerprints,
+                await self.host.sync_state_write(checkpoint_key, {"version": _TIMELINE_VERSION, "sessionId": session_id, "items": fingerprints,
                     **({"readState": read_state} if read_state is not None else {})})
             if pending is not None:
                 sync_key, sync_state = pending

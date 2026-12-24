@@ -49,6 +49,11 @@ from openai_codex.generated.v2_all import (
 )
 
 from connector.runtimes.codex.sdk.events import CodexSdkEvent
+from connector.runtimes.codex.timeline.activities import (
+    ACTIVITIES,
+    activity_status,
+    activity_timing,
+)
 from connector.runtimes.codex.timeline.agent_calls import (
     subagent_activity_arguments,
     subagent_activity_native_action,
@@ -136,12 +141,14 @@ def timeline_projection_from_sdk_event(
             item=payload.item,
             turn_id=payload.turn_id,
             event_status="inProgress",
+            started_at_ms=payload.started_at_ms,
         )
     if isinstance(payload, ItemCompletedNotification):
         return timeline_projection_from_thread_item(
             item=payload.item,
             turn_id=payload.turn_id,
             event_status="completed",
+            completed_at_ms=payload.completed_at_ms,
         )
     if isinstance(payload, RawResponseItemCompletedNotification):
         return timeline_projection_from_response_item(
@@ -164,6 +171,7 @@ def timeline_projections_from_sdk_thread(
                 item=item,
                 turn_id=turn.id,
                 event_status=None,
+                turn_status=enum_value(turn.status),
             )
             if projection is not None:
                 if uses_turn_position_identity(
@@ -202,8 +210,56 @@ def timeline_projection_from_thread_item(
     item: ThreadItem,
     turn_id: str | None,
     event_status: str | None,
+    *,
+    turn_status: str | None = None,
+    started_at_ms: int | None = None,
+    completed_at_ms: int | None = None,
 ) -> CodexTimelineProjection | None:
     root = item.root
+    if root.type in ACTIVITIES:
+        # Select just the fields needed here, including for large generated images.
+        timing = activity_timing(
+            {
+                "durationMs": getattr(root, "duration_ms", None),
+                "startedAtMs": root.started_at_ms
+                if root.started_at_ms is not None
+                else started_at_ms,
+                "completedAtMs": root.completed_at_ms
+                if root.completed_at_ms is not None
+                else completed_at_ms,
+            }
+        )
+        native = {
+            "type": root.type,
+            "status": enum_value(getattr(root, "status", None)) or event_status,
+            **timing,
+        }
+        return CodexTimelineProjection(
+            native_id=root.id,
+            raw_type=root.type,
+            role="system",
+            turn_id=turn_id,
+            status=activity_status(native, turn_status),
+            timing=timing,
+            text=getattr(root, "review", None),
+        )
+    if root.type == "functionCallOutput":
+        output = root.output.root
+        return CodexTimelineProjection(
+            native_id=root.id,
+            raw_type=root.type,
+            role="tool",
+            turn_id=turn_id,
+            status=event_status,
+            name=root.name,
+            output=output
+            if isinstance(output, str)
+            else "\n".join(
+                text
+                for part in output
+                if isinstance((text := getattr(part.root, "text", None)), str)
+            ),
+        )
     if isinstance(root, AgentMessageThreadItem):
         return CodexTimelineProjection(
             native_id=root.id,

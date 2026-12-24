@@ -1217,19 +1217,9 @@ def codex_turn_sandbox_policy(value: str | None) -> SandboxPolicy | None:
 
 
 def codex_reasoning_effort(value: str | None) -> ReasoningEffort | None:
-    if value == "none":
-        return ReasoningEffort.none
-    if value == "minimal":
-        return ReasoningEffort.minimal
-    if value == "low":
-        return ReasoningEffort.low
-    if value == "medium":
-        return ReasoningEffort.medium
-    if value == "high":
-        return ReasoningEffort.high
-    if value == "xhigh":
-        return ReasoningEffort.xhigh
-    return None
+    # model_settings_from_selection only accepts an advertised catalog entry.
+    # The generated SDK preserves new native values via ReasoningEffort._missing_.
+    return None if value is None else ReasoningEffort(value)
 
 
 def codex_async_thread(

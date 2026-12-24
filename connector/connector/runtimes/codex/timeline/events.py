@@ -71,6 +71,10 @@ def raw_item_from_notification(
                 "turn_id",
             }
         }
+    if raw.get("type") == "sleep":
+        for key in ("startedAtMs", "completedAtMs"):
+            if raw.get(key) is None and key in params:
+                raw[key] = params[key]
     item_id = first_string_from_mapping(params, "itemId", "item_id")
     if item_id is not None:
         raw["id"] = item_id

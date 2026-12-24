@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from connector.runtimes.codex.timeline.activities import ACTIVITIES
+
 
 def timeline_item_type(raw: Mapping[str, Any]) -> str:
     return timeline_item_type_from_raw_type(timeline_raw_type(raw))
@@ -35,7 +37,7 @@ def timeline_item_type_from_raw_type(value: str) -> str:
         "unknown",
     }:
         return "system"
-    if value in {"contextCompaction", "ImageViewThreadItem"}:
+    if value in ACTIVITIES or value in {"contextCompaction", "ImageViewThreadItem"}:
         return "marker"
     if value in {
         "commandExecution",
@@ -97,7 +99,7 @@ def timeline_item_role(raw: Mapping[str, Any]) -> str | None:
 def timeline_item_role_from_values(raw_type: str, role: str | None) -> str | None:
     if role:
         return role
-    if raw_type == "reasoning":
+    if raw_type == "reasoning" or raw_type in ACTIVITIES:
         return "system"
     if raw_type in {
         "systemMessage",
