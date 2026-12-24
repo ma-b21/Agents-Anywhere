@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from weakref import WeakValueDictionary
 
 from connector.core.json_kv import JsonKeyValueStore
 from connector.logging import logger
@@ -48,6 +49,11 @@ from connector.runtimes.codex.sdk.runtime_client import (
 from connector.runtimes.codex.sessions.reader import CodexSessionReader
 from connector.runtimes.codex.timeline.accumulator import CodexTimelineAccumulator
 from connector.runtimes.codex.turns.controller import CodexTurnController
+from connector.runtimes.codex.turns.edit import (
+    latest_turn,
+    replace_last_turn,
+    serialized_write,
+)
 
 
 @dataclass(slots=True)
@@ -60,6 +66,7 @@ class CodexRuntime(AgentRuntime):
 
     def __post_init__(self) -> None:
         self._active_turn_ids: dict[str, str] = {}
+        self._write_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._session_states = RuntimeSessionStateCache(
             "codex",
             self.host,
@@ -309,6 +316,7 @@ class CodexRuntime(AgentRuntime):
             client_message_id=client_message_id,
         )
 
+    @serialized_write
     async def start_turn(
         self,
         session_id: str,
@@ -329,6 +337,42 @@ class CodexRuntime(AgentRuntime):
             client_message_id=client_message_id,
         )
 
+    @serialized_write
+    async def edit_last_message(
+        self,
+        session_id: str,
+        external_session_id: str,
+        target_item_id: str,
+        *,
+        content: str | None = None,
+        selections: Mapping[str, str | None] | None = None,
+        attachments: tuple[RuntimeAttachment, ...] = (),
+        client_message_id: str | None = None,
+        cwd: str | None = None,
+    ) -> RuntimeOperationResult:
+        if self.client is None:
+            raise RuntimeUnsupportedError("edit_last_message")
+        await self.start()
+        if content is None:
+            await latest_turn(
+                self, session_id, external_session_id, target_item_id, stop=True
+            )
+            return await self._interrupt_locked(session_id, reason="edit")
+
+        if selections:
+            raise RuntimeUnsupportedError("Changing selections during editing")
+        return await replace_last_turn(
+            self,
+            session_id,
+            external_session_id,
+            target_item_id,
+            content,
+            client_message_id,
+            attachments,
+            cwd,
+        )
+
+    @serialized_write
     async def steer_turn(
         self,
         session_id: str,
@@ -345,11 +389,15 @@ class CodexRuntime(AgentRuntime):
             client_message_id=client_message_id,
         )
 
+    @serialized_write
     async def interrupt_session(
         self,
         session_id: str,
         reason: str | None = None,
     ) -> RuntimeOperationResult:
+        return await self._interrupt_locked(session_id, reason)
+
+    async def _interrupt_locked(self, session_id: str, reason: str | None) -> RuntimeOperationResult:
         result = await self._turns.interrupt_session(
             session_id=session_id,
             reason=reason,
@@ -358,6 +406,7 @@ class CodexRuntime(AgentRuntime):
             await self._release_pending_for_session(session_id)
         return result
 
+    @serialized_write
     async def set_session_takeover(
         self,
         session_id: str,
@@ -468,6 +517,7 @@ class CodexRuntime(AgentRuntime):
             limit=limit,
         )
 
+    @serialized_write
     async def execute_command(
         self,
         session_id: str,

@@ -3734,7 +3734,7 @@ async def _test_codex_runtime_materializes_attachments_for_turn_start() -> None:
     attachment = params["attachments"][0]
     assert attachment["name"] == "note.txt"
     assert attachment["mediaType"] == "text/plain"
-    assert attachment["path"].endswith("/sess_1/file_1-note.txt")
+    assert Path(attachment["path"]).as_posix().endswith("/sess_1/file_1-note.txt")
     assert attachment["byteSize"] == 5
 
 

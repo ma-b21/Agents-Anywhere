@@ -713,12 +713,93 @@ def test_native_only_attachments_and_steer_survive_reconnect(tmp_path):
                     if {"first", "hold for file", "file-steer"} <= echoes.keys():
                         break
                     await asyncio.sleep(0.1)
+            assert echoes["file-steer"]["content"]["steering"] is True
             assert echoes["first"]["content"]["text"] == ""
             assert (
                 echoes["file-steer"]["content"]["attachments"][0]["fileId"] == "file_2"
             )
             assert png not in repr(h.sent) and jpg not in repr(h.sent)
             assert "合成文本 42" not in repr(h.sent)
+
+    asyncio.run(run())
+
+
+def test_native_edit_replaces_latest_prompt_and_keeps_files(tmp_path):
+    async def run():
+        async with isolated_service(tmp_path) as h:
+            runtime = h.runtime
+            first = await runtime.create_and_start_session(
+                AA,
+                "keep",
+                cwd=str(h.project),
+                client_message_id="first",
+                selections=SELECTION,
+            )
+            assert first.ok
+            h.native = first.result["externalSessionId"]
+            await h.wait_for("idle")
+
+            def echoes():
+                return {
+                    item["id"]: item
+                    for event in h.sent
+                    if event["method"] == "timeline.sync"
+                    for item in event["params"]["items"]
+                }
+
+            async def echo(client_id):
+                async with asyncio.timeout(12):
+                    while True:
+                        for item in echoes().values():
+                            if item["source"].get("clientMessageId") == client_id:
+                                return item["id"]
+                        await asyncio.sleep(0.1)
+
+            keep = await echo("first")
+            h.model.pause()
+            assert (await h.send("typo")).ok
+            await h.wait_for("running")
+            assert await asyncio.to_thread(h.model.entered.wait, 5)
+            target = await echo("typo")
+            with pytest.raises(RuntimeConflictError):
+                await runtime.edit_last_message(AA, h.native, keep)
+            stopped = await runtime.edit_last_message(AA, h.native, target)
+            assert stopped.ok and stopped.result["interrupted"]
+            h.model.release.set()
+            await h.wait_for("idle")
+            assert not any(path.endswith("/revert/stage") for path in h.writes)
+            marker = h.project / "kept.txt"
+            marker.write_text("unchanged")
+            result = await runtime.edit_last_message(
+                AA,
+                h.native,
+                target,
+                content="corrected",
+                client_message_id="replacement",
+            )
+            assert result.ok, result
+            await h.wait_for("idle")
+            await echo("replacement")
+            history = (await runtime._client.message_page(h.native, limit=50))["data"]
+            assert sorted(m["text"] for m in history if m["type"] == "user") == [
+                "corrected",
+                "keep",
+            ]
+            assert marker.read_text() == "unchanged"
+            assert sum(path.endswith("/revert/stage") for path in h.writes) == 1
+            assert not echoes()[keep]["content"]["opencodeProjection"]["hidden"]
+            async with asyncio.timeout(12):
+                while not echoes()[target]["content"]["opencodeProjection"]["hidden"]:
+                    await asyncio.sleep(0.1)
+            before = list(h.writes)
+            again = await runtime.edit_last_message(
+                AA,
+                h.native,
+                target,
+                content="corrected",
+                client_message_id="replacement",
+            )
+            assert again.ok and before == h.writes
 
     asyncio.run(run())
 

@@ -155,6 +155,10 @@ def canonical_timeline_item(
         if item.role == "user" and item.type == kind == "message"
         else None
     )
+    if client_id is not None:
+        admission = identity.controls.operation(source.generation, native_session_id, native_message)
+        if admission is not None and admission["kind"] == "steer":
+            content["steering"] = True
     result = replace(
         item,
         status=status,

@@ -42,6 +42,7 @@ from connector.server.runtime_turn_rpc import (
     dispatch_session_command_execute,
     dispatch_session_commands,
     dispatch_session_create,
+    dispatch_session_edit_last,
     dispatch_session_interrupt,
     dispatch_session_selections_update,
     dispatch_session_send_message,
@@ -80,6 +81,8 @@ class RuntimeRpcHandler:
         "session.command.execute",
         "interaction.respond",
         "session.send_message",
+        "session.edit_last",
+        "session.interrupt_for_edit",
         "session.steer",
         "session.interrupt",
         "session.takeover.set",
@@ -278,6 +281,14 @@ class RuntimeRpcHandler:
             return self._runtime_result(
                 runtime,
                 await dispatch_interaction_respond(runtime, params),
+            )
+        if method in {"session.edit_last", "session.interrupt_for_edit"}:
+            runtime = self._resolve_agent_runtime(params)
+            return self._runtime_result(
+                runtime,
+                await dispatch_session_edit_last(
+                    runtime, params, stop_only=method == "session.interrupt_for_edit"
+                ),
             )
         if method == "session.send_message":
             runtime = self._resolve_agent_runtime(params)

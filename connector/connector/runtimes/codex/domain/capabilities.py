@@ -203,6 +203,7 @@ def session_capability(
         session_id=context.session_id,
         connector_id=context.connector_id,
         supported=supported,
+        metadata={"editLastMessage": True} if capability_id == CAPABILITY_SESSION_SEND_MESSAGE else {},
         available=available,
         unavailable_reason=unavailable_reason,
     )

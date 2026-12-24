@@ -727,6 +727,29 @@ class RuntimeInstance(AgentRuntime):
             cwd=cwd,
         )
 
+    async def edit_last_message(
+        self,
+        session_id: str,
+        external_session_id: str,
+        target_item_id: str,
+        *,
+        content: str | None = None,
+        selections: Mapping[str, str | None] | None = None,
+        attachments: tuple[RuntimeAttachment, ...] = (),
+        client_message_id: str | None = None,
+        cwd: str | None = None,
+    ) -> RuntimeOperationResult:
+        return await self.native_runtime.edit_last_message(
+            session_id,
+            external_session_id,
+            target_item_id,
+            content=content,
+            selections=selections,
+            attachments=attachments,
+            client_message_id=client_message_id,
+            cwd=cwd,
+        )
+
     async def steer_turn(
         self,
         session_id: str,

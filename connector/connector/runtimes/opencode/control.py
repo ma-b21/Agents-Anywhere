@@ -19,6 +19,7 @@ from connector.runtime_protocol.errors import (
     RuntimeInvalidRequestError,
     RuntimeUnavailableError,
 )
+from connector.runtimes.opencode import edit
 from connector.runtimes.opencode.attachments import (
     inline_files,
     manifest,
@@ -166,11 +167,14 @@ class OpenCodeControl:
             },
         )
 
-    async def detail(self, native):
+    async def detail(self, native, *, require_unstaged=False):
         self.check()
-        result = parse_native_session(
-            _data(await self.client.session_detail(native), dict), expected_id=native
-        )
+        data = _data(await self.client.session_detail(native), dict)
+        if require_unstaged and data.get("revert") is not None:
+            # Any native /prompt would commit a pending revert, even one
+            # staged outside AA or left uncertain after a dropped response.
+            raise RuntimeConflictError("Resolve the existing OpenCode revert first")
+        result = parse_native_session(data, expected_id=native)
         self.check()
         self.identity.assert_anchor(self.source, native, result.stamp.created)
         b = self.store.binding(self.source.generation, native)
@@ -182,8 +186,8 @@ class OpenCodeControl:
             raise RuntimeConflictError("OpenCode native session identity changed")
         return result
 
-    async def observe(self, native):
-        before = await self.detail(native)
+    async def observe(self, native, *, require_unstaged=False):
+        before = await self.detail(native, require_unstaged=require_unstaged)
         active = _active(await self.client.active(), native)
         self.check()
         inbox = _pending_count(
@@ -210,7 +214,7 @@ class OpenCodeControl:
             inbox,
             permissions or forms,
         )
-        after = await self.detail(native)
+        after = await self.detail(native, require_unstaged=require_unstaged)
         if before.revision != after.revision:
             raise RuntimeConflictError(
                 "OpenCode session changed during control calibration"
@@ -549,6 +553,7 @@ class OpenCodeControl:
         descriptors,
         attachments,
         files=None,
+        edit_head=None,
     ):
         generation = self.source.generation
         msg = "msg_" + digest([generation, native, client_id])[:32]
@@ -593,7 +598,10 @@ class OpenCodeControl:
             if files:
                 body["files"] = files
             self.check()
+            staged = None
             try:
+                if edit_head is not None:
+                    staged = await edit.stage(self, native, edit_head)
                 value = _data(
                     await self.client.write_json(
                         self.client._session_path(native, "/prompt"), body
@@ -605,6 +613,11 @@ class OpenCodeControl:
                 status = "accepted"
             except OpenCodeHTTPError as exc:
                 status = "rejected" if 400 <= exc.status_code < 500 else "prepared"
+                if staged is not None and status == "rejected":
+                    if exc.status_code in {408, 499}:
+                        status = "prepared"
+                    else:
+                        await edit.clear_rejected(self, native, staged)
             except (OpenCodeTransportError, OpenCodeProtocolError):
                 status = "prepared"
         elif status == "prepared":
@@ -646,6 +659,7 @@ class OpenCodeControl:
         client_message_id=None,
         cwd=None,
         delivery="queue",
+        target_item_id=None,
     ):
         descriptors = _input(content, client_message_id, attachments)
         selection = _selections(selections)
@@ -656,6 +670,13 @@ class OpenCodeControl:
                 + digest([self.source.generation, native, client_message_id])[:32]
             )
             previous = self.store.operation(self.source.generation, native, msg)
+            if target_item_id is not None:
+                if delivery != "queue" or selection:
+                    raise RuntimeInvalidRequestError("Edit cannot steer or switch OpenCode selections")
+                if previous is not None:
+                    recorded = self.store.operation(self.source.generation, native, "edit-" + msg)
+                    if not recorded or recorded["fingerprint"] != digest(target_item_id):
+                        raise RuntimeConflictError("OpenCode replacement ID is already in use")
             if previous is not None:
                 await self.detail(native)
                 return await self._prompt(
@@ -695,7 +716,7 @@ class OpenCodeControl:
             files = await inline_files(
                 self.download, self.check, aa, attachments, descriptors
             )
-            detail, state = await self.observe(native)
+            detail, state = await self.observe(native, require_unstaged=True)
             await self._assert_activity(native, detail)
             if cwd is not None and cwd != detail.cwd:
                 raise RuntimeInvalidRequestError(
@@ -727,7 +748,7 @@ class OpenCodeControl:
                         clientMessageId=client_message_id,
                     )
                 # Recheck external execution immediately before prompt admission.
-                detail, updated = await self.observe(native)
+                detail, updated = await self.observe(native, require_unstaged=True)
                 await self._assert_activity(native, detail)
                 if updated.status not in (
                     "idle",
@@ -736,12 +757,19 @@ class OpenCodeControl:
                     raise RuntimeConflictError(
                         "OpenCode execution started during selection update"
                     )
+            edit_head = None
+            if target_item_id is not None:
+                edit_head = await edit.boundary(self, aa, native, target_item_id)
+                self.store.prepare(
+                    self.source.generation, native, "edit-" + msg, digest(target_item_id), "options"
+                )
             return await self._prompt(
                 aa,
                 native,
                 content,
                 client_message_id,
                 delivery,
+                edit_head=edit_head,
                 selections=selection,
                 descriptors=descriptors,
                 attachments=attachments,
@@ -1023,9 +1051,9 @@ class OpenCodeControl:
                 releaseStatus="retained" if takeover else "released",
             )
 
-    async def interrupt(self, aa):
+    async def interrupt(self, aa, *, target_item_id=None, expected_native=None):
         async with self.serial(aa):
-            native = self.resolve(aa)
+            native = self.resolve(aa, expected_native)
             detail, state = await self.observe(native)
             await self._assert_activity(native, detail)
             if state.status == "disconnected" or (
@@ -1034,6 +1062,10 @@ class OpenCodeControl:
                 raise RuntimeConflictError(
                     "OpenCode execution ownership is unverified; reconcile in the native client"
                 )
+            if target_item_id is not None:
+                if state.status != "running":
+                    raise RuntimeConflictError("This OpenCode turn is no longer active")
+                await edit.boundary(self, aa, native, target_item_id)
             self.check()
             try:
                 value = await self.client.write_json(

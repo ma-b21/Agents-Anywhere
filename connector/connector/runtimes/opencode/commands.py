@@ -399,7 +399,7 @@ async def execute_command(control, aa, native, command, raw, args, client_id):
             raise RuntimeInvalidRequestError(
                 "Unsupported OpenCode command or arguments"
             )
-        detail, state = await control.observe(native)
+        detail, state = await control.observe(native, require_unstaged=True)
         if (
             before.cwd != detail.cwd
             or detail.archived_at is not None

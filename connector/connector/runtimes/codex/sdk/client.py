@@ -360,6 +360,32 @@ class CodexSdkClient:
             ) from exc
         return CodexThreadTurnsPage(turns=tuple(page.data), next_cursor=page.next_cursor)
 
+    async def resume_for_edit(self, thread_id: str) -> None:
+        await ensure_codex_initialized(self._client)
+        low_level = codex_low_level_client(self._client)
+        if low_level is None or not callable(getattr(low_level, "request", None)):
+            raise RuntimeInvalidRequestError("Codex does not support editing")
+        await self.ensure_thread_resumed(low_level, CodexResumeThreadRequest(thread_id))
+        if thread_id not in self._loaded_thread_ids:
+            raise RuntimeConflictError("Codex thread is not loaded")
+
+    async def revert_thread(self, thread_id: str, turn_id: str) -> None:
+        low_level = codex_low_level_client(self._client)
+        try:
+            result = await low_level.request(
+                "thread/revert",
+                {"threadId": thread_id, "beforeTurnId": turn_id},
+                response_model=CodexRawThreadReadResponse,
+            )
+        except MethodNotFoundError as exc:
+            raise RuntimeInvalidRequestError(
+                "Codex does not support thread/revert"
+            ) from exc
+        if result.thread.get("id") != thread_id:
+            raise RuntimeConflictError("Unexpected Codex revert acknowledgement")
+        self._turns.pop(turn_id, None)
+        self._turns.pop(thread_id, None)
+
     async def start_thread(self, request: CodexStartThreadRequest) -> CodexThreadResult:
         await ensure_codex_initialized(self._client)
         low_level_client = codex_low_level_client(self._client)

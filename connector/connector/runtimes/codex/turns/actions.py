@@ -60,6 +60,8 @@ class CodexTurnActions:
         attachments: tuple[RuntimeAttachment, ...] = (),
         client_message_id: str | None = None,
         cwd: str | None = None,
+        *,
+        before_replace: Callable[[], Awaitable[None]] | None = None,
     ) -> RuntimeOperationResult:
         _ = cwd
         if self.client is None or external_session_id is None:
@@ -101,6 +103,17 @@ class CodexTurnActions:
                 message=str(exc),
                 result={"externalSessionId": external_session_id},
             )
+        # Prepare replacement inputs before discarding any native history.
+        prepared_attachments = None
+        if before_replace is not None:
+            prepared_attachments = await materialize_codex_attachments(
+                self.host, session_id, attachments
+            )
+            if len(prepared_attachments) != len(attachments):
+                raise RuntimeInvalidRequestError(
+                    "Could not prepare all replacement attachments"
+                )
+            await before_replace()
         await self._set_session_state(
             session_id=session_id,
             external_session_id=external_session_id,
@@ -115,11 +128,11 @@ class CodexTurnActions:
             attachments=attachments,
         )
         try:
-            codex_attachments = await materialize_codex_attachments(
-                self.host,
-                session_id,
-                attachments,
-            )
+            codex_attachments = prepared_attachments
+            if codex_attachments is None:
+                codex_attachments = await materialize_codex_attachments(
+                    self.host, session_id, attachments
+                )
             result = await self.client.start_turn(
                 CodexStartTurnRequest(
                     thread_id=external_session_id,

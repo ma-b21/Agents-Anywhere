@@ -153,6 +153,8 @@ class OpenCodeRuntime(AgentRuntime):
                     available=ready,
                     metadata=capability_metadata()
                     if capability == CAPABILITY_RUNTIME_ATTACHMENT
+                    else {"editLastMessage": True}
+                    if capability == CAPABILITY_SESSION_SEND_MESSAGE
                     else {},
                     unavailable_reason=None if ready else "opencode_control_not_ready",
                 )
@@ -530,6 +532,36 @@ class OpenCodeRuntime(AgentRuntime):
             attachments=attachments,
             client_message_id=client_message_id,
             cwd=cwd,
+        )
+
+    async def edit_last_message(
+        self,
+        session_id,
+        external_session_id,
+        target_item_id,
+        *,
+        content=None,
+        selections=None,
+        attachments=(),
+        client_message_id=None,
+        cwd=None,
+    ):
+        control = self._write_control()
+        if content is None:
+            return await control.interrupt(
+                session_id,
+                target_item_id=target_item_id,
+                expected_native=external_session_id,
+            )
+        return await control.send(
+            session_id,
+            external_session_id,
+            content,
+            selections=selections,
+            attachments=attachments,
+            client_message_id=client_message_id,
+            cwd=cwd,
+            target_item_id=target_item_id,
         )
 
     async def steer_turn(

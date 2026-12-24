@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from connector.runtime_protocol import AgentRuntime
+from connector.runtime_protocol import AgentRuntime, RuntimeInvalidRequestError
 from connector.server.runtime_rpc_params import (
     CommandExecuteParams,
     InteractionRespondParams,
@@ -67,6 +67,39 @@ async def dispatch_session_send_message(
         parsed.client_message_id,
         cwd=parsed.cwd,
     )
+    return operation_result_payload(result)
+
+
+async def dispatch_session_edit_last(
+    runtime: AgentRuntime, params: dict[str, Any], *, stop_only: bool
+) -> dict[str, Any]:
+    target = params.get("targetItemId")
+    native = params.get("externalSessionId")
+    if not isinstance(target, str) or not target.strip() or len(target) > 1024:
+        raise RuntimeInvalidRequestError("Missing edit target")
+    if not isinstance(native, str) or not native.strip():
+        raise RuntimeInvalidRequestError("Missing native session")
+    if stop_only:
+        session = SessionInterruptParams.parse(params)
+        result = await runtime.edit_last_message(session.session_id, native, target)
+    else:
+        parsed = TurnStartParams.parse(params)
+        if not parsed.client_message_id or not (
+            parsed.content.strip() or parsed.attachments
+        ):
+            raise RuntimeInvalidRequestError(
+                "Missing replacement input or client message ID"
+            )
+        result = await runtime.edit_last_message(
+            parsed.session_id,
+            native,
+            target,
+            content=parsed.content,
+            selections=parsed.selections,
+            attachments=parsed.attachments,
+            client_message_id=parsed.client_message_id,
+            cwd=parsed.cwd,
+        )
     return operation_result_payload(result)
 
 

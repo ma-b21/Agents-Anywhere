@@ -164,6 +164,9 @@ class OpenCodeClient:
             raise RuntimeInvalidRequestError("Invalid or oversized OpenCode input")
         return await self._request_json("POST", path, params=params, body=encoded)
 
+    async def clear_revert(self, session_id: str) -> None:
+        await self._request_json("DELETE", self._session_path(session_id, "/revert"))
+
     async def _request_json(self, method, path, *, params=None, body=None):
         self._ensure_open()
         url = self._url(path)
@@ -186,7 +189,7 @@ class OpenCodeClient:
                 self._responses.add(response)
                 try:
                     try:
-                        if method == "POST" and response.status_code == 204:
+                        if method in {"POST", "DELETE"} and response.status_code == 204:
                             value = None
                         else:
                             self._validate_response(response, "application/json")

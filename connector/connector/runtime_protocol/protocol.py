@@ -210,6 +210,21 @@ class AgentRuntime(ABC):
         _ = cwd
         raise RuntimeUnsupportedError("start_turn")
 
+    async def edit_last_message(
+        self,
+        session_id: str,
+        external_session_id: str,
+        target_item_id: str,
+        *,
+        content: str | None = None,
+        selections: Mapping[str, str | None] | None = None,
+        attachments: tuple[RuntimeAttachment, ...] = (),
+        client_message_id: str | None = None,
+        cwd: str | None = None,
+    ) -> RuntimeOperationResult:
+        """With no content, only stop the verified last turn for editing."""
+        raise RuntimeUnsupportedError("edit_last_message")
+
     async def steer_turn(
         self,
         session_id: str,

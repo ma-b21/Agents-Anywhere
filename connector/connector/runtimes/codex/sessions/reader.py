@@ -249,12 +249,14 @@ class CodexSessionReader:
         self,
         session_id: str,
         external_session_id: str | None = None,
+        *,
+        force_replace: bool = False,
     ) -> PreparedSessionTimelineSync:
         checkpoint_key = f"codex/timeline-sync/{external_session_id}"
         previous = await self.host.sync_state_read(checkpoint_key) if external_session_id else None
         # Version changes deliberately invalidate projections from older implementations.
         old_items = previous.get("items") if isinstance(previous, Mapping) and previous.get("version") == _TIMELINE_VERSION and previous.get("sessionId") == session_id else None
-        valid = isinstance(old_items, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in old_items.items())
+        valid = not force_replace and isinstance(old_items, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in old_items.items())
         # Capture before any history awaits: a newer scan must not be acknowledged here.
         pending = self._pending_sync_states.get(session_id)
         indexed = await self._read_indexed_snapshot(session_id, external_session_id, previous if valid else None)
@@ -280,7 +282,7 @@ class CodexSessionReader:
             items = tuple(item for item in snapshot.items if item.type not in {"turn.start", "turn.end"})
             fingerprints = {item.id: hashlib.sha256(json.dumps(asdict(item), sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest() for item in items}
             read_state = None
-        replacement = previous is not None and (not valid or removed)
+        replacement = force_replace or (previous is not None and (not valid or removed))
         delta = items if not valid or replacement else tuple(item for item in items if old_items.get(item.id) != fingerprints[item.id])
         prepared_snapshot = replace(snapshot, items=delta, complete=bool(replacement)) if snapshot is not None and (delta or replacement) else None
         async def commit() -> None:
