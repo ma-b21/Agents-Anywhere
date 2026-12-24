@@ -3,7 +3,7 @@
 import * as React from "react"
 import { toast } from "sonner"
 import { copyText } from "@/lib/clipboard"
-import ReactMarkdown, { type Components } from "react-markdown"
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import remarkMath from "remark-math"
 import { MermaidPreview } from "@/components/mermaid-preview"
@@ -20,6 +20,8 @@ import {
 import { cn } from "@/lib/utils"
 import { highlightCode } from "@/lib/code-highlight"
 import { openNativeFilePreviewWindow } from "@/lib/file-preview-window"
+import { markdownFileTarget } from "@/lib/markdown-file-path"
+import type { FilePreviewLocation } from "@/lib/file-preview-location"
 import type { SessionView } from "@/features/dashboard/types"
 import { useTranslations } from "next-intl"
 
@@ -50,6 +52,21 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   return <MarkdownCodeBlock code={code} language={language} />
 }
 
+const MarkdownLinkContext = React.createContext(false)
+
+function FileLink({ children, onOpen }: { children: React.ReactNode; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="inline-flex max-w-full items-baseline gap-0.5 align-baseline text-left underline underline-offset-2 hover:text-foreground"
+      onClick={onOpen}
+    >
+      <span className="min-w-0 truncate">{children}</span>
+      <ExternalLink className="relative -top-0.5 size-3 shrink-0" />
+    </button>
+  )
+}
+
 function MarkdownBody({
   text,
   token,
@@ -73,28 +90,24 @@ function MarkdownBody({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath, remarkStandaloneDisplayMath, remarkGitDirectiveBadges]}
+        remarkPlugins={[remarkGfm, remarkMath, remarkStandaloneDisplayMath, remarkSpacedWindowsLinks, remarkGitDirectiveBadges]}
         rehypePlugins={[rehypeKatex]}
+        // The default URL filter erases drive letters and file: URLs. Only the
+        // custom link renderer consumes these paths. Never pass them to the OS.
+        urlTransform={(url, key, node) =>
+          key === "href" && node.tagName === "a" && markdownFileTarget(url)
+            ? url : defaultUrlTransform(url)
+        }
         components={{
           pre: MarkdownPre,
-          code({ className, children, node: _node, ...props }) {
-            const previewPath = typeof children === "string" ? parseInlineFileRef(children) : null
-            if (previewPath && token && session) {
+          code: function InlineCode({ className, children, node: _node, ...props }) {
+            const inLink = React.useContext(MarkdownLinkContext)
+            const target = typeof children === "string" && !inLink ? markdownFileTarget(children, true) : null
+            if (target && token && session && openFilePreview) {
               return (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  className="inline-flex max-w-full items-baseline gap-0.5 rounded-none bg-transparent p-0 align-baseline text-[1em] text-inherit underline underline-offset-2 hover:text-foreground"
-                  onClick={() => openSessionFilePreview(token, session, previewPath, openFilePreview)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      openSessionFilePreview(token, session, previewPath, openFilePreview)
-                    }
-                  }}
-                >
-                  <span className="min-w-0 truncate">{children}</span>
-                  <ExternalLink className="relative -top-0.5 size-3 shrink-0" />
-                </span>
+                <FileLink onOpen={() => openSessionFilePreview(token, session, target.path, openFilePreview, target.location)}>
+                  {children}
+                </FileLink>
               )
             }
             return (
@@ -110,32 +123,16 @@ function MarkdownBody({
             )
           },
           a({ href, children, node: _node, ...props }) {
-            const childText = textFromReactChildren(children)
-            const path = href && isMarkdownFilePath(href)
-              ? stripLineSuffix(href)
-              : parseInlineFileRef(childText)
-            if (!path || !token || !session) {
-              return (
-                <a href={href} target="_blank" rel="noreferrer" {...props}>
-                  {children}
-                </a>
-              )
+            const label = <MarkdownLinkContext.Provider value={true}>{children}</MarkdownLinkContext.Provider>
+            if (href && /^(?:https?:\/\/|mailto:)/i.test(href)) {
+              return <a href={href} target="_blank" rel="noreferrer noopener" {...props}>{label}</a>
             }
+            const target = href ? markdownFileTarget(href) : null
+            if (!target || !token || !session || !openFilePreview) return <span>{label}</span>
             return (
-              <span
-                role="button"
-                tabIndex={0}
-                className="inline-flex max-w-full items-baseline gap-0.5 align-baseline text-left underline underline-offset-2 hover:text-foreground"
-                onClick={() => openSessionFilePreview(token, session, path, openFilePreview)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    openSessionFilePreview(token, session, path, openFilePreview)
-                  }
-                }}
-              >
-                <span className="min-w-0 truncate">{children}</span>
-                <ExternalLink className="relative -top-0.5 size-3 shrink-0" />
-              </span>
+              <FileLink onOpen={() => openSessionFilePreview(token, session, target.path, openFilePreview, target.location)}>
+                {label}
+              </FileLink>
             )
           },
           table({ children, ...props }) {
@@ -220,11 +217,40 @@ const gitDirectivePattern = new RegExp(
 type MarkdownAstNode = {
   type: string
   value?: string
+  url?: string
   children?: MarkdownAstNode[]
   data?: {
     hName?: string
     hProperties?: Record<string, string>
   }
+}
+
+// A raw Windows path with spaces is often emitted without Markdown angle
+// brackets. Restrict recovery to explicit drive links in plain text.
+function remarkSpacedWindowsLinks() {
+  const visit = (node: MarkdownAstNode) => {
+    if (!node.children || node.type === "link" || node.type === "linkReference") return
+    node.children = node.children.flatMap((child): MarkdownAstNode[] => {
+      if (child.type !== "text" || !child.value?.includes("](")) {
+        visit(child)
+        return [child]
+      }
+      const text = child.value
+      const parts: MarkdownAstNode[] = []
+      let start = 0
+      for (const match of text.matchAll(/(?<!!)\[([^\]\[\n]+)\]\(([A-Za-z]:[\\/](?:[^()<>"\r\n]|\([^()<>"\r\n]*\))+)\)/g)) {
+        const [, label, url] = match
+        if (!label || !url?.includes(" ") || !markdownFileTarget(url)) continue
+        if (match.index > start) parts.push({ type: "text", value: text.slice(start, match.index) })
+        parts.push({ type: "link", url, children: [{ type: "text", value: label }] })
+        start = match.index + match[0].length
+      }
+      if (!parts.length) return [child]
+      if (start < text.length) parts.push({ type: "text", value: text.slice(start) })
+      return parts
+    })
+  }
+  return visit
 }
 
 function remarkGitDirectiveBadges() {
@@ -574,44 +600,14 @@ function MarkdownCodeBlock({ code, language }: { code: string; language: string 
   )
 }
 
-function stripLineSuffix(path: string) {
-  return path.replace(/:\d+(?::\d+)?$/, "")
-}
-
-function parseInlineFileRef(text: string): string | null {
-  if (!text || text.includes(" ") || text.includes("://")) return null
-  if (!text.includes("/")) return null
-  if (!/\.[a-zA-Z0-9]+(?::\d+(?::\d+)?)?$/.test(text)) return null
-  return stripLineSuffix(text)
-}
-
-function textFromReactChildren(children: React.ReactNode): string {
-  if (typeof children === "string" || typeof children === "number") return String(children)
-  if (Array.isArray(children)) return children.map(textFromReactChildren).join("")
-  return ""
-}
-
-function isMarkdownFilePath(href: string): boolean {
-  if (!href) return false
-  if (
-    href.startsWith("http://") ||
-    href.startsWith("https://") ||
-    href.startsWith("mailto:") ||
-    href.startsWith("#") ||
-    href.startsWith("//")
-  ) {
-    return false
-  }
-  return true
-}
-
 export function openSessionFilePreview(
   token: string,
   session: SessionView,
   path: string,
   openFilePreview?: OpenSessionFilePreview | null,
+  location?: FilePreviewLocation,
 ) {
-  const file = { name: fileNameFromPath(path), path }
+  const file = { name: fileNameFromPath(path), path, ...(location && { location }) }
   if (openFilePreview) {
     openFilePreview({
       ...file,

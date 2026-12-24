@@ -1,12 +1,14 @@
 "use client"
 
 import * as React from "react"
+import type { FilePreviewLocation } from "@/lib/file-preview-location"
 
 export type SessionFilePreviewTarget = {
   source: "workspace" | "attachment"
   name: string
   path: string
   root: string
+  location?: FilePreviewLocation
   sourceUrl?: string
   mediaType?: string
   size?: number

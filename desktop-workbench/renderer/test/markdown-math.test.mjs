@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { JSDOM } from "jsdom"
 import ts from "typescript"
 import { remarkStandaloneDisplayMath } from "../src/lib/markdown-math.ts"
+import { markdownFileTarget } from "../src/lib/markdown-file-path.ts"
 
 const require = createRequire(import.meta.url)
 const passthrough = ({ children }) => React.createElement("div", null, children)
@@ -19,6 +20,7 @@ const stubs = {
   "@/lib/utils": { cn: (...args) => args.filter(Boolean).join(" ") },
   "@/lib/code-highlight": { highlightCode: code => code },
   "@/lib/file-preview-window": { openNativeFilePreviewWindow() {} },
+  "@/lib/markdown-file-path": { markdownFileTarget },
   "@/components/ui/badge": { Badge: passthrough },
   "@/components/ui/scroll-area": { ScrollArea: passthrough, ScrollBar: () => null },
   "@/components/session/session-file-preview-context": { useSessionFilePreviewOpener: () => null },
@@ -42,6 +44,68 @@ test("renders Fourier equations as display math, including same-line dollar deli
     assert.equal(doc.querySelector(".katex-error"), null)
     assert.equal(doc.querySelector("pre"), null)
   }
+})
+
+test("real Markdown drive links use the active session preview, never a second app window", async t => {
+  const { window } = new JSDOM('<div id="root"></div>', { url:"https://fixture.invalid/" })
+  const previous = { window: globalThis.window, document: globalThis.document, act: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  globalThis.window = window
+  globalThis.document = window.document
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const root = createRoot(window.document.getElementById("root"))
+  const provider = stubs["@/components/session/session-file-preview-context"]
+  const native = stubs["@/lib/file-preview-window"]
+  const targets = []
+  const old = provider.useSessionFilePreviewOpener
+  const oldOpen = native.openNativeFilePreviewWindow
+  native.openNativeFilePreviewWindow = () => assert.fail("opened a second window")
+  provider.useSessionFilePreviewOpener = () => target => targets.push({ ...target })
+  t.after(async () => {
+    await act(() => root.unmount())
+    globalThis.window = previous.window
+    globalThis.document = previous.document
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previous.act
+    provider.useSessionFilePreviewOpener = old
+    native.openNativeFilePreviewWindow = oldOpen
+    window.close()
+  })
+  const session = { id: "remote", connectorId: "c", cwd: "D:\\THSS" }
+  const text = [
+    "已重新梳理 [CL-C1技术方案.md](D:/THSS/数据采集与协议解析/CL-C1技术方案.md)。",
+    "[带空格](D:/THSS/中文 资料/进度 100%.md)",
+    "[带括号](C:/Program Files (x86)/工具/说明.md)",
+    "[文件](file:///D:/THSS/%E4%B8%AD%20A.md#L12C2)",
+    "[相对](../abc/文档%2520A.md:42)",
+    "[反斜杠](D:\\THSS\\文件.md)",
+    "[角括号](<D:/THSS/文 件.md>)",
+    "[外部](https://example.org/1)",
+    "[src/test.ts](https://example.org/2)",
+    "[bad](javascript:alert(1)) [分享](file://other/share/file.md) [空]() [锚点](#inner)",
+    "[\x60D:/foo.md\x60](D:/bar.md)",
+    "\x60D:\\THSS\\文件 1.txt:20\x60",
+  ].join("\n\n")
+  await act(() => root.render(React.createElement(context.exports.MarkdownText, { text, session, token: "stub" })))
+  const doc = window.document
+  assert.deepEqual(Array.from(doc.querySelectorAll("a"), a => a.getAttribute("href")), ["https://example.org/1", "https://example.org/2"])
+  assert.equal(doc.querySelectorAll("button button").length, 0)
+  for (const button of doc.querySelectorAll("button")) await act(() => button.click())
+  assert.deepEqual(targets.map(t => t.path), [
+    "D:/THSS/数据采集与协议解析/CL-C1技术方案.md",
+    "D:/THSS/中文 资料/进度 100%.md", "C:/Program Files (x86)/工具/说明.md", "D:/THSS/中 A.md", "../abc/文档%20A.md",
+    "D:\\THSS\\文件.md", "D:/THSS/文 件.md", "D:/bar.md", "D:\\THSS\\文件 1.txt",
+  ])
+  assert.ok(targets.every(t => t.source === "workspace" && t.root === session.cwd))
+  assert.equal(targets[0].name, "CL-C1技术方案.md")
+  assert.deepEqual(targets[3].location, { lineNumber:12, column:2 })
+  assert.deepEqual(targets[4].location, { lineNumber:42, column:1 })
+  assert.deepEqual(targets.at(-1).location, { lineNumber:20, column:1 })
+  provider.useSessionFilePreviewOpener = () => null
+  await act(() => root.render(React.createElement(context.exports.MarkdownText, { text, session, token:"test" })))
+  assert.equal(doc.querySelectorAll("button").length, 0)
+  assert.equal(doc.querySelectorAll("a").length, 2)
+  await act(() => root.render(React.createElement(context.exports.MarkdownText, { text })))
+  assert.equal(doc.querySelectorAll("button").length, 0)
+  assert.equal(doc.querySelectorAll("a").length, 2)
 })
 
 test("inline math stays inline inside Chinese prose", () => {

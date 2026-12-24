@@ -231,7 +231,7 @@ export function FilesPanelBody({
           isWindowsConnector,
         )
         if (targetMetadata) {
-          const browsePath = targetMetadata.browsePath || effectiveRoot
+          const browsePath = targetMetadata.browsePath || (isWindowsConnector ? "" : effectiveRoot)
           setPath(browsePath)
           setCurrentPath(browsePath)
           setEntries(targetResponse.result.entries)
@@ -337,11 +337,9 @@ export function FilesPanelBody({
     void initialize()
   }, [canLoad, connectorId, effectiveRoot, initialFile, isWindowsConnector, treeAllowed])
 
-  const parentPath = React.useMemo(
-    () => sessionFileParentPath(currentPath || path),
-    [currentPath, path],
-  )
-  const canGoParent = parentPath !== "" || isWindowsDriveRoot(currentPath || path)
+  const atDriveList = isWindowsConnector && currentPath === ""
+  const parentPath = atDriveList ? "" : sessionFileParentPath(currentPath)
+  const canGoParent = parentPath !== "" || isWindowsDriveRoot(currentPath)
   const sortedEntries = React.useMemo(
     () =>
       entries.slice().sort((a, b) => {
@@ -497,6 +495,7 @@ export function FilesPanelBody({
     </ContextMenu>
   )
 
+  // On Windows, currentPath === "" means the virtual drive list.
   const fileTreeBrowser = (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -504,7 +503,7 @@ export function FilesPanelBody({
           <ScrollArea className="aa-fs-browser">
             <LazyFileTree
               identity={`${connectorId ?? ""}:${effectiveRoot}:${connectorDeviceOs ?? ""}:${currentPath}`}
-              rootPath={currentPath || effectiveRoot}
+              rootPath={currentPath}
               entries={sortedEntries}
               rootLoading={loading}
               rootError={error}
@@ -602,7 +601,7 @@ export function FilesPanelBody({
 
   if (variant === "tab") {
     const breadcrumbPath = treeAllowed
-      ? selectedFile?.path || currentPath || effectiveRoot
+      ? selectedFile?.path || (atDriveList ? "" : currentPath || effectiveRoot)
       : selectedFile?.name || initialFile?.name || "."
     const previewPane = (
       <section className="aa-fs-preview" aria-label={t("preview")}>
@@ -614,6 +613,7 @@ export function FilesPanelBody({
             root={effectiveRoot}
             initialPath={selectedFile.path}
             initialName={selectedFile.name}
+            initialLocation={selectedFile.location}
             sourceUrl={selectedFile.sourceUrl}
             sourceMediaType={selectedFile.mediaType}
             sourceSize={selectedFile.size}

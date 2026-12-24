@@ -39,3 +39,15 @@ test("message attachments open through the product preview route with source met
   assert.equal(params.get("mediaType"), "application/json")
   assert.equal(params.get("size"), "594400")
 })
+
+test("workspace preview links keep Unicode, literal percent, fragments, and line / column", () => {
+  const name = "命名 # + %20.md"
+  const root = "D:\\文档 1"
+  const path = root + "\\" + name
+  const url = nativeFilePreviewUrl({
+    connectorId: "remote", root, file: { name, path, location: { lineNumber: 19, column: 7 } },
+  })
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(url.split("?")[1])), {
+    connectorId: "remote", root, path, name, line: "19", column: "7",
+  })
+})

@@ -155,11 +155,15 @@ export function LazyFileTree({
   React.useEffect(() => {
     if (!canLoad || expandedPathsRef.current.size === 0) return
 
+    // The drive list has no filesystem root. For real paths, stop before
+    // recursively revisiting an ancestor already present in the branch cache.
+    const visited = new Set([keyForPath(rootPath)])
     const requestExpandedBranches = (siblings: FsEntry[]) => {
       siblings.forEach((entry) => {
         if (entry.type !== "directory") return
         const key = keyForPath(entry.path)
-        if (!expandedPathsRef.current.has(key)) return
+        if (visited.has(key) || !expandedPathsRef.current.has(key)) return
+        visited.add(key)
 
         const branch = branchStatesRef.current.get(key)
         if (!branch) {
@@ -171,7 +175,7 @@ export function LazyFileTree({
     }
 
     requestExpandedBranches(rootEntries)
-  }, [branchStates, canLoad, expandedPaths, keyForPath, requestDirectory, rootEntries])
+  }, [branchStates, canLoad, expandedPaths, keyForPath, requestDirectory, rootEntries, rootPath])
 
   const toggleDirectory = React.useCallback(
     (entry: FsEntry) => {
