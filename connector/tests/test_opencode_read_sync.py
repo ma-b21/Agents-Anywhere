@@ -717,6 +717,50 @@ def test_recent_messages_visible_before_backfill_and_not_republished(tmp_path):
     asyncio.run(run())
 
 
+def test_explicit_open_overtakes_compensation_during_another_backfill(tmp_path):
+    async def run():
+        s = await setup(tmp_path, count=6)
+        entered = asyncio.Event()
+        second = asyncio.Event()
+
+        async def hold(value):
+            first = "/api/session/ses_0/message"
+            if value == ("read", first) and s.counts[first] == 2:
+                # The first session has finished staging, but its backfill
+                # has not published yet. The index is free to stage another.
+                entered.set()
+                await s.release.wait()
+            elif value == ("read", "/api/session/ses_1/message"):
+                second.set()
+            elif value == ("read", "/api/session") or (
+                value[0] == "read"
+                and value[1] in {f"/api/session/ses_{i}" for i in range(2, 6)}
+            ):
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hold
+            s.sync.request("ses_0")
+            await until(entered.is_set)
+            s.sync._watched["ses_1"] = None
+            s.sync._compensate()
+            s.sync._state_pending.move_to_end("ses_1")
+            s.sync.request("ses_1")
+            await until(second.is_set)
+            assert not s.release.is_set()
+            assert s.sync._pool.worker_count <= 4
+            assert any(kind == "state" for _, _, kind in s.sync._inflight.values())
+            s.release.set()
+            await idle(s)
+            assert s.counts["/api/session/ses_1/message"] == 2
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
 def test_long_full_history_does_not_block_other_sidebar_state(tmp_path):
     async def run():
         s = await setup(tmp_path)

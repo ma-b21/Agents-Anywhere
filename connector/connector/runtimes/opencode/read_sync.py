@@ -336,7 +336,10 @@ class ReadOnlySync:
                 self._full_pending.pop(old, None)
             # Recovery demands queued before the event handshake should
             # first obtain a verified directory, just like automatic retries.
-            if self._handshake and (native_id not in self._full_pending or resend):
+            # A timer may already have queued this session. Promote that
+            # demand without restarting work already publishing its history.
+            running = self._inflight.get(native_id)
+            if self._handshake and (not running or running[2] != "full" or resend):
                 self._interactive.add(native_id)
             if resend and native_id not in self._resend:
                 # Explicit Server resync may mean lost remote data. Replay the
@@ -663,18 +666,24 @@ class ReadOnlySync:
             # Alternate full/state classes. Rotate failures so no four broken
             # sessions can starve the remaining sessions or sidebar updates.
             kind = self._next_kind
-            # Only one full worker can hold the history lock. Leave the
-            # other slots available for sidebar states while it is busy.
+            # Staging is serialized, but a worker doing its second pass has
+            # released the index. Give explicit opens priority over a long
+            # sidebar queue, leaving at least one slot for state updates.
             full_count = sum(work[2] == "full" for work in self._inflight.values())
-            if full_count:
+            interactive = {
+                n: v
+                for n, v in self._full_pending.items()
+                if n in self._interactive and n not in self._inflight
+            }
+            if interactive and full_count < 3:
+                kind = "full"
+            elif full_count:
                 kind = "state"
             # An explicit open already has a verified native binding. It may
             # run alongside the directory walk. Background retries still wait
             # for a stable scan so a broken session cannot starve inventory.
             scanning = self._inventory_needed or self._scan_task is not None
-            full = self._full_pending
-            if scanning:
-                full = {n: v for n, v in full.items() if n in self._interactive}
+            full = interactive if scanning or interactive else self._full_pending
             queues = {
                 "full": full if full_count < 3 else {},
                 "state": self._state_pending,
