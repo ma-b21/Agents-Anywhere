@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
@@ -646,6 +647,96 @@ def test_takeover_controls_use_live_activity_while_history_is_blocked(tmp_path):
             assert not any(cap.available or cap.allowed for cap in caps.capabilities)
             s.release.set()
             await idle(s)
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_notice_rpc_joins_the_original_form_ack_without_waiting_for_history(tmp_path):
+    async def run():
+        pending = False
+
+        def replay(request):
+            if pending and request.url.path == "/api/session/ses_0/form":
+                value = fixture("forms.pending")["response"]["json"]
+                return httpx.Response(
+                    200,
+                    json=json.loads(
+                        json.dumps(value).replace("ses_fixture_a", "ses_0")
+                    ),
+                )
+
+        s = await setup(tmp_path, runtime=True, count=1, replay=replay)
+        ack_started = asyncio.Event()
+        ack_release = asyncio.Event()
+        history = asyncio.Event()
+
+        async def hold(value):
+            if value[0] == "notice":
+                ack_started.set()
+                await ack_release.wait()
+            if value == ("read", "/api/session/ses_0/message"):
+                history.set()
+                await s.release.wait()
+
+        reader = None
+        try:
+            await connect(s)
+            await idle(s)
+            pending = True
+            s.hook = hold
+            s.sync.request("ses_0")
+            await until(ack_started.is_set)
+            aa = s.identity.session_id(s.source, "ses_0")
+            reader = asyncio.create_task(
+                s.runtime.get_session_notice_snapshot(aa, "ses_0")
+            )
+            await asyncio.sleep(0)
+            assert not reader.done()
+            ack_release.set()
+            result = await asyncio.wait_for(reader, 2)
+            assert result["scope"]["sessionId"] == aa and len(result["notices"]) == 1
+            await until(history.is_set)
+            assert not s.release.is_set()
+            assert s.sync._state_waiters == 0
+            with pytest.raises(NoticeSnapshotNotReady):
+                s.sync._pool.state_snapshot("ses_0")
+        finally:
+            ack_release.set()
+            if reader is not None:
+                await asyncio.gather(reader, return_exceptions=True)
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_notice_rpc_cancellation_and_timeout_never_clear_pending_notices(tmp_path):
+    async def run():
+        s = await setup(tmp_path)
+        entered = asyncio.Event()
+
+        async def hold(value):
+            if value == ("read", "/api/session/ses_0/message"):
+                entered.set()
+                await s.release.wait()
+
+        try:
+            await connect(s)
+            await idle(s)
+            s.hook = hold
+            reader = asyncio.create_task(s.sync.rpc_snapshot("ses_0", timeout=5))
+            await until(entered.is_set)
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+            with pytest.raises(NoticeSnapshotNotReady):
+                await s.sync.rpc_snapshot("ses_0", timeout=0.01)
+            assert s.sync._state_waiters == 0
+            assert not s.sync._inflight["ses_0"][0].cancelling()
+            s.release.set()
+            await idle(s)
+            assert (await s.sync.rpc_snapshot("ses_0"))["notices"] == []
         finally:
             await close(s)
 

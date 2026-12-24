@@ -88,6 +88,7 @@ class SessionCalibrationOwner:
         publication_lock: asyncio.Lock,
         snapshot_bytes: int = MAX_CACHED_SNAPSHOT_BYTES,
         notice_store=None,
+        on_notice_ready=None,
         interactions_enabled=False,
     ):
         locks = (session_lock, history_lock, publication_lock)
@@ -114,6 +115,7 @@ class SessionCalibrationOwner:
         self._session_lock = session_lock
         self._snapshot_bytes = snapshot_bytes
         self._interactions_enabled = interactions_enabled
+        self._on_notice_ready = on_notice_ready
         self._generation = 0
         self._attempt = self._proof = self._layout = self._snapshot = None
         self._state_snapshot = None
@@ -443,6 +445,8 @@ class SessionCalibrationOwner:
                 return failure
             self._controls_ticket = attempt.ticket
             self._snapshot = frozen
+            if self._on_notice_ready is not None:
+                self._on_notice_ready()
         try:
             history = await self._history.reconcile(
                 self._native_session_id,

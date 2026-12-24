@@ -75,6 +75,7 @@ class ReadOnlySync:
             history_lock=asyncio.Lock(),
             publication_lock=self._publication_lock,
             on_message=self._live.observed,
+            on_notice_ready=self._signal_readers,
             recent_history=RecentHistory(self._live),
             interactions_enabled=interactions_enabled,
         )
@@ -420,6 +421,49 @@ class ReadOnlySync:
         except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
             self._check()
             self.request(native_id)
+        raise NoticeSnapshotNotReady("OpenCode notice snapshot is not ready")
+
+    async def rpc_snapshot(self, native_id, *, timeout=0.5):
+        """Join an in-flight native notice ACK, without waiting for full history.
+
+        A fast state read can report a question just before its notice is
+        acknowledged. A signal is only a hint: always revalidate the owner's
+        ticket. Never turn an unavailable snapshot into an empty notice set.
+        """
+        try:
+            return self.snapshot(native_id)
+        except NoticeSnapshotNotReady:
+            if (
+                not self._handshake
+                or not self._window.connected
+                or self._state_waiters >= 32
+            ):
+                raise
+        epoch = self._window.epoch
+        self._state_waiters += 1
+        try:
+            async with asyncio.timeout(timeout):
+                while (
+                    self._handshake
+                    and self._window.connected
+                    and native_id in self._full_pending
+                ):
+                    await self._state_changed.wait()
+                    self._check()
+                    if (
+                        not self._handshake
+                        or not self._window.connected
+                        or epoch != self._window.epoch
+                    ):
+                        break
+                    try:
+                        return self._pool.snapshot(native_id)
+                    except (NoticeSnapshotNotReady, OpenCodeCalibrationChanged):
+                        self._check()
+        except TimeoutError:
+            pass
+        finally:
+            self._state_waiters -= 1
         raise NoticeSnapshotNotReady("OpenCode notice snapshot is not ready")
 
     def _backoff(self):

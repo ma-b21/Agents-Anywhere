@@ -388,7 +388,9 @@ class OpenCodeRuntime(AgentRuntime):
                 and not binding["frozen"]
             )
             if available and self._writes_enabled:
-                state = await self._read_sync().rpc_state(native, observe=control.observe)
+                state = await self._read_sync().rpc_state(
+                    native, observe=control.observe
+                )
                 control.check()
                 binding = self._identity_store.controls.binding(
                     self._verified.generation, native
@@ -614,7 +616,7 @@ class OpenCodeRuntime(AgentRuntime):
         self, session_id: str, external_session_id: str | None = None
     ) -> dict[str, Any]:
         sync = self._read_sync()
-        return sync.snapshot(sync.resolve(session_id, external_session_id))
+        return await sync.rpc_snapshot(sync.resolve(session_id, external_session_id))
 
 
 def _observe_cleanup(task: asyncio.Task[None]) -> None:

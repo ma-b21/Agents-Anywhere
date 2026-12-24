@@ -76,6 +76,7 @@ class CalibrationPool:
         publication_lock,
         limits=None,
         on_message=None,
+        on_notice_ready=None,
         recent_history=None,
         interactions_enabled=False,
     ):
@@ -111,6 +112,7 @@ class CalibrationPool:
         self._generation = 0
         self._cleanup_task = None
         self._on_message = on_message
+        self._on_notice_ready = on_notice_ready
         self._recent_history = recent_history
         self._interactions_enabled = interactions_enabled
         self._notice_store = BudgetedNoticeStore(host.runtime_kv, identity, source)
@@ -247,6 +249,7 @@ class CalibrationPool:
             publication_lock=self._publication_lock,
             snapshot_bytes=self.limits.snapshot_bytes,
             notice_store=self._notice_store,
+            on_notice_ready=self._on_notice_ready,
             interactions_enabled=self._interactions_enabled,
         )
         entry = _Entry(owner)
