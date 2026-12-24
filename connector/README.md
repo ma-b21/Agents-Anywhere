@@ -13,7 +13,7 @@ back to the backend.
 ```text
 connector/
   runtime_protocol/  AgentRuntime, RuntimeProvider, RuntimeHostClient contracts
-  runtimes/          Codex, Claude and DSH RuntimeProvider/AgentRuntime packages
+  runtimes/          Codex, Claude, DSH and OpenCode RuntimeProvider/AgentRuntime packages
   server/            Backend auth, ingest, RPC channel, request dispatch, host mapping
   core/              Connector config, JSON-RPC, runtime owner, runtime config storage
   local/             Local filesystem, shell, and terminal backends
@@ -63,7 +63,9 @@ atomic JSON in `<connectorId>/<runtimeId>/sync-state.json`; runtime message
 bindings use the adjacent `kv.json`. Connector prepares these stores before
 constructing a runtime and retains all opened stores for periodic/shutdown flush,
 including stopped instances. Existing sync and KV keys and read/write interfaces
-are unchanged, including runtime source-key isolation. Connector does not use SQLite. On first
+are unchanged, including runtime source-key isolation. OpenCode additionally maintains
+an instance-local SQLite timeline index and control journal. Back up the complete
+instance directory to preserve message identities and retry decisions. On first
 use, the v2 connector performs a one-time local data migration from the old
 `~/.agent-server` directory into `~/.agents-anywhere` and discards obsolete
 SQLite sync state.
@@ -135,7 +137,7 @@ atomic file transactions and legacy migration.
 
 ## Runtime Discovery
 
-The default providers are Codex, Claude and DSH. The connector reports attached runtime
+The default providers are Codex, Claude, DSH and OpenCode. The connector reports attached runtime
 capabilities to the server. Codex is discovered through the official
 `openai-codex` SDK package; the connector does not use a Codex CLI/app-server
 path or IPC switch as an active runtime surface. If Claude Code is not on
@@ -148,6 +150,20 @@ CLAUDE_BIN=/path/to/claude
 DSH requires the bridge integration described in
 [DSH Bridge Next](../dsh-bridge-next/README.md). Legacy ACP adapters are not part
 of the default provider registry.
+
+OpenCode is opt-in and supports stable versions `>=2.2.5 <3.0.0`. Configure one
+instance on the device that runs OpenCode. Discovery first checks the user's
+local service registration. When the service is absent, automatic mode uses
+only the configured CLI if `executablePath` is set. Otherwise it checks PATH,
+the desktop CLI and finally a verified bundle, subject to version checks.
+The Windows x64 installer includes a fallback CLI. A standalone
+Connector needs a local service, executable or supported bundle. Use
+`startupMode=attach` to prevent automatic startup.
+
+Confirm the data source on the device page before enabling writes. An imported
+session requires explicit takeover. Live control requires the same native service
+process. Stopping the runtime leaves the shared OpenCode service running.
+See the [OpenCode upgrade and rollback instructions](../docs/upgrading.md#给现有部署启用-opencode).
 
 The connector uses local runtime credentials and local filesystem permissions.
 Agents Anywhere does not proxy Claude or Codex account credentials.
@@ -183,6 +199,8 @@ The server can ask an online connector to perform local work:
 | `AGENT_CONNECTOR_STATE_FILE` | Legacy sync state source; its parent is the root for new `<connectorId>/<runtimeId>/` directories. Defaults to `~/.agents-anywhere/connector-state.json`. Config `statePath` takes precedence. |
 | `AGENT_CONNECTOR_KV_FILE` | Legacy KV copy source. Defaults to `~/.agents-anywhere/connector-kv.json`; new runtime writes use the instance's `kv.json`. |
 | `AGENT_CONNECTOR_ATTACHMENTS_ROOT` | Runtime attachment download directory. Defaults to `~/.agents-anywhere/attachments`. |
+| `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES` | Set to `1` before starting the Connector to enable OpenCode writes for upgraded clients. Defaults to read-only. |
+| `AGENT_CONNECTOR_OPENCODE_BUNDLE_DIR` | Root of a verified OpenCode CLI bundle, containing the platform subdirectory. The desktop app sets this automatically. |
 | `CLAUDE_BIN` | Explicit Claude Code CLI path. |
 
 ## Verify

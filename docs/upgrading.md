@@ -2,7 +2,7 @@
 
 ## 先区分三个版本
 
-本次产品与客户端版本为 **2.0.0**；当前源码中的数据库 revision 为 **`v2_35`**，schema version 为 **`2.35`**；Connector 包仍有独立版本号。不要用这些数字互相推断兼容性。
+本次产品与客户端版本为 **2.0.0**。当前源码中的数据库 revision 为 **`v2_36`**，schema version 为 **`2.36`**。Connector 包仍有独立版本号。不要用这些数字互相推断兼容性。
 
 `main` 现在承载 v2。本文所说的 **v1 / 旧主线** 指主线切换前的实现，源代码提交为 `6c47e419`，不再指当前 `main`。早期 [main-to-v2 文档](migrations/main-to-v2/README.md)保留作历史参考。
 
@@ -20,11 +20,52 @@
    uv run python -m agent_server.infra.db.migrations current --verbose
    ```
 
-   以上命令使用该环境的 `AGENT_SERVER_DB_URL`。当前目标应为 `v2_35`；以后升级时，以待部署源码的 `CURRENT_SCHEMA_REVISION` 为准。
+   以上命令使用该环境的 `AGENT_SERVER_DB_URL`。当前目标应为 `v2_36`。以后升级时，以待部署源码的 `CURRENT_SCHEMA_REVISION` 为准。
 4. 启动同一版本的 Server/Web，检查 `/api/v2/health/ready`，再恢复入口流量和 Connector。验证账号登录、设备连接、会话恢复、消息、审批、文件和终端。
 5. 使用 [2.0.0 下载入口](../README.md#下载与入口)升级客户端。当前安装包没有可用的应用内下载地址，需手动分发。
 
 Compose 的 `migrate-next` 会在新 Server 前执行迁移，但不会停止另一个 Compose 项目、旧容器或外部写入者。部署者需要先停止旧写入进程。不要把代码分支切换当成数据库迁移。
+
+## 给现有部署启用 OpenCode
+
+这套集成默认关闭 OpenCode 写入。升级前请备份 PostgreSQL、Redis、附件和 Connector 状态目录。从 `94a86b2e` 升级没有新增数据库迁移。若从更早版本升级，仍应按上文核对目标版本。已有 OpenCode 数据请按原生工具的方式备份，避免直接复制正在写入的数据库。
+
+### 升级顺序
+
+1. 先更新自托管 Server 和 Web。检查就绪接口及原有 Codex 会话，再升级实际运行 OpenCode 的那台机器上的 Connector。Web、Windows、Android 都要使用支持本次协议的版本。旧客户端发出的 OpenCode 写请求会被 Server 拒绝，不能通过手填请求头代替升级。
+   在 Windows 上先完全退出旧 Connector，桌面内置版从托盘退出。新版本为初始化实例目录改用系统命名互斥量，不再占用临时 TCP 端口。新旧版同时首次创建同一个实例时，后创建的一方可能失败，退出旧版后再启动即可。已有目录不会被覆盖。桌面应用与 Connector 共用的机器记录锁仍使用原来的回环端口。
+2. 在设备页添加一个 OpenCode 实例。每个 Connector 支持一个来源。使用与本机 OpenCode 相同的系统账户、配置目录与数据目录。默认 `connectionMode=discovery`、`startupMode=auto`，一般不需填 CLI 路径。先只读检查新旧会话是否来自预期的项目和数据库。
+3. 第一次启动可能提示 `source_continuity_unverified`。回到设备页查看已经保存的实例，按提示核对来源。首次接入或确定换库时选“按新来源导入”，之前的绑定不再沿用。只有确认为同一份原生数据库且界面允许时才选“沿用原来源”。无法确认时保持停用，不要删除实例、状态目录或注册文件来绕过检查。
+4. 确认客户端都已升级后，按需在 **Connector 进程** 的环境中设置 `AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1`，再重启该 Connector。不要把开关设在远端 Server 上。先在测试项目核对 Agent、模型、接管、追加、停止、审批和失败后继续，再用于日常会话。
+
+独立部署沿用原配置和启动参数。例如在仓库的 `connector` 目录中，已配置的 Linux Connector 可执行以下命令。服务管理器托管的实例应更新其进程环境后重启，避免重复启动。
+
+```bash
+AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES=1 uv run anywhere-cli start
+```
+
+Windows 内置 Connector 继承桌面应用的进程环境。先从托盘完全退出应用，再在同一个 PowerShell 窗口设置变量并启动**已安装的应用程序**。将第二行改成实际安装位置。这个设置只影响本窗口和从它启动的子进程。
+
+```powershell
+$env:AGENT_CONNECTOR_OPENCODE_ENABLE_WRITES = '1'
+& 'D:\应用\Agents Anywhere\Agents Anywhere.exe'
+```
+
+### 服务选择与限制
+
+- 优先复用同机已注册且校验通过的服务。默认读取 `$XDG_STATE_HOME/opencode/service.json`，未设置时使用用户主目录下的 `.local/state/opencode/service.json`。文件可能包含凭据，请勿上传或粘贴。只希望连接已有服务时选 `startupMode=attach`。自定义注册文件缺失时不会改用默认目录启动。
+- 缺少服务时，若显式设置 `executablePath`，自动模式只允许启动这个绝对路径下的 CLI，失败时不自动回退。留空时按系统 PATH、桌面版自带 CLI、AA 随包 CLI 的顺序选取通过版本检查的候选。若 PATH 和桌面版同时存在，两者中较旧的版本会被跳过。Windows 桌面版的常见位置是 `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`。Windows x64 包内有 2.2.6 兜底，无需另外打开 TUI。独立 Connector 需在所在主机提供可用 CLI、本地服务或受支持的完整随包资源。不会自动联网安装或替换 OpenCode。
+- 支持稳定版 `>=2.2.5 <3.0.0`，协议基线为 2.2.5，隔离实测为 2.2.6。实际响应还需符合协议。自动启动时会检查本地及曾记录的更高版本，避免用旧 CLI 打开新数据库。已在运行的兼容服务仍优先复用。显式路径错误、本地版本无法验证、已有服务不兼容或认证失败时，先检查同机安装、版本和配置。
+- 手动 `connectionMode=endpoint` 只连接同机回环地址，不启动服务。需要口令时将其保存在 Connector 本机环境变量中，`passwordEnv` 只填变量名。不要在 URL 或公开配置中写密码。跨机器时在目标主机部署 Connector，由自托管 Server 转发。模型、插件和 MCP 的网络访问由原生 OpenCode 配置决定。
+- 从原生导入的会话默认只读。开启接管后，同一账号的各端共享接管状态。AA 新建会话自动接管。接管不会阻止 TUI 输入，实时同步和中断要求连接同一服务进程。检测到外部操作时先核对原生会话，按提示重新确认控制。中断可能影响原生客户端正在执行的任务，已排队的补充消息可能仍在原生队列中。
+- “Agent 与模型”按项目加载，选项包含当前可用的变体。运行中使用“追加到当前回合”，Android 提示“向当前回合追加指令”。权限卡提供一次允许和拒绝。外部链接、全局请求和无法表示的表单请在对应原生客户端处理。每条消息最多 10 个附件，合计最多 1 MiB，支持 UTF-8 纯文本、PNG 和 JPEG，各端和模型还可能有更低限制。
+- 在已接管的空闲或失败会话中执行 `/compact` 和目录中确认可用的单行项目命令。首条消息、运行中和带附件时不执行命令。遇到投递结果未知，先在原生会话核实，不要复制到新草稿反复提交。未开放全部斜杠命令、Goal 或 @ 补全。
+
+### 停用和回滚 OpenCode
+
+先停止从各客户端提交新操作。核对运行中任务、待审批和队列，必要时在原生客户端处理。关闭接管或停用实例不会中断原生执行。移除 Connector 启动环境中的写入变量并重启，确认 OpenCode 只读，再在设备页停用该实例。共享服务由原生客户端管理，不要随 Connector 一起强制结束。
+
+保留整个 Connector 状态根目录（默认 `~/.agents-anywhere`，自定义 `statePath` 时查看其父目录）及其中按 Connector 与实例存放的 KV、SQLite、绑定和操作记录。保留原生配置与会话库。不要删除去重记录或用旧版本重新投递未确认的请求。如需回退 AA 组件，依次处理客户端、Connector 和 Server/Web，并按下文恢复匹配的备份。恢复后检查 Codex 登录、发送、停止和审批。
 
 ## 从 v1 SQLite 部署迁移
 
