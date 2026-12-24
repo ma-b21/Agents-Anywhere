@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom'
 import { registerSource } from './helpers/onboarding-source.mjs'
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://app.example.test/', pretendToBeVisual: true })
-for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLFormElement', 'Element', 'Node', 'NodeFilter', 'Event', 'StorageEvent', 'CustomEvent', 'MutationObserver', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLFormElement', 'Element', 'Node', 'NodeFilter', 'EventTarget', 'Event', 'StorageEvent', 'CustomEvent', 'MutationObserver', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
   Object.defineProperty(globalThis, name, { configurable: true, value: dom.window[name] })
 }
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
