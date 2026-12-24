@@ -150,6 +150,7 @@ private fun RemoteTimelineItem.toMessageOrNull(): TimelineMessage? {
         sourceItemType = source.text("itemType"),
         sourceReplacedBy = source.text("replacedBy"),
         codexInput = input,
+        ordinaryInput = role == "user" && isOrdinaryUserInput(attachments.size),
     )
 }
 

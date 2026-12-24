@@ -126,6 +126,10 @@ import com.agentsanywhere.app.api.OpenCodeCommandRejected
 import com.agentsanywhere.app.api.OpenCodeDelivery
 import com.agentsanywhere.app.api.OpenCodeScope
 import com.agentsanywhere.app.feature.sessiondetail.EffectiveCapabilities
+import com.agentsanywhere.app.feature.sessiondetail.EditAvailability
+import com.agentsanywhere.app.feature.sessiondetail.LastEditDraft
+import com.agentsanywhere.app.feature.sessiondetail.lastEditableMessage
+import com.agentsanywhere.app.feature.sessiondetail.editAvailability
 import com.agentsanywhere.app.feature.sessiondetail.OpenCodeInput
 import com.agentsanywhere.app.feature.sessiondetail.openCodeInput
 import com.agentsanywhere.app.feature.sessiondetail.openCodeCommand
@@ -1604,10 +1608,60 @@ fun SessionDetailScreen(
         openInteractions.filter { it.blocksSession(id) }
     }
     val messageAction = actionFacts.messageAction(runtimeId, runtimeStatus, runtimeType, retryMessageAction)
+    // Editing has its own draft and retry ID. Do not overwrite the pending composer or its uploads.
+    var lastEdit by remember(sessionId, runtimeId, runtimeType) { mutableStateOf<LastEditDraft?>(null) }
+    val currentSessionId by rememberUpdatedState(sessionId)
+    val target = remember(state.messages, runtimeType) { lastEditableMessage(state.messages, runtimeType) }
+    val editReady = if (!isPreparedSession && sessionId != null && state.session?.id == sessionId &&
+        takeoverEnabled && connectorOnline && state.session?.archived == false && blockingNotices.isEmpty() &&
+        !messageInFlight && !state.sending && !state.interrupting && !state.commandExecuting &&
+        !state.selectionUpdating && !state.takeoverInFlight && (state.runtime.metadata["inboxCount"] as? Number)?.toInt().let { it == null || it == 0 }
+    ) actionFacts.editAvailability(runtimeId, runtimeType, runtimeStatus) else null
+
+    fun submitEdit(targetId: String, replacement: LastEditDraft?) {
+        val id = sessionId ?: return
+        if (messageInFlight || currentSessionId != id || state.session?.id != id ||
+            lastEditableMessage(state.messages, runtimeType)?.sourceItemId != targetId || target == null ||
+            editReady != (if (replacement == null) EditAvailability.StopFirst else EditAvailability.Ready)
+        ) return
+        val input = replacement?.replacement(runtimeType, "opt_${UUID.randomUUID()}")
+        if (input != null) lastEdit = replacement.copy(retryId = input.clientMessageId)
+        messageInFlight = true
+        scope.launch {
+            try {
+                val result = controller.editLastMessage(id, targetId, input)
+                if (currentSessionId != id) return@launch
+                if (result.isSuccess || (input != null && controller.hasServerEcho(state, input.clientMessageId))) {
+                    if (input == null) {
+                        lastEdit = LastEditDraft(target)
+                    } else {
+                        lastEdit = null
+                        unfocusComposer()
+                        forceLatestRequest++
+                    }
+                } else {
+                    showError(result.exceptionOrNull()?.message ?: context.getString(R.string.session_edit_failed))
+                }
+                if (openCode) openCodeRefresh++
+                loadInitialSnapshot()
+            } finally {
+                messageInFlight = false
+            }
+        }
+    }
+
+    val editAction = if (target != null && editReady != null && lastEdit == null) {
+        EditLastAction(target.sourceItemId, editReady == EditAvailability.StopFirst) {
+            if (!messageInFlight && lastEdit == null) {
+                if (editReady == EditAvailability.StopFirst) submitEdit(target.sourceItemId, null)
+                else lastEdit = LastEditDraft(target)
+            }
+        }
+    } else null
     val codexReplies = if (runtimeType == "codex" && sessionId != null && sessionId == state.session?.id &&
         !isPreparedSession && state.session?.archived == false
     ) {
-        val replyAction = if (takeoverEnabled && connectorOnline && capabilityFactsFresh && blockingNotices.isEmpty()) {
+        val replyAction = if (lastEdit == null && takeoverEnabled && connectorOnline && capabilityFactsFresh && blockingNotices.isEmpty()) {
             actionFacts.messageAction(runtimeId, runtimeStatus, runtimeType)
         } else null
         CodexReplyChannel(
@@ -1903,6 +1957,7 @@ fun SessionDetailScreen(
                                 messages = state.messages,
                                 previewView = previewFrame.view,
                                 codexReplies = codexReplies,
+                                editAction = editAction,
                                 darkMode = darkMode,
                                 sessionId = sessionId.orEmpty(),
                                 workspaceRoot = state.session?.cwd,
@@ -1939,7 +1994,7 @@ fun SessionDetailScreen(
                             Column(
                                 modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                             ) {
-                                if (openCodeScope != null) {
+                                if (openCodeScope != null && lastEdit == null) {
                                     OpenCodeChoiceBar(
                                         if (isPreparedSession) preparedSelections.agent else state.runtime.selections["agent"],
                                         if (isPreparedSession) preparedSelections.model else state.runtime.selections["model"],
@@ -1963,7 +2018,7 @@ fun SessionDetailScreen(
                                     canRespond = canRespondToNotice,
                                     onRespond = ::respondNotice,
                                 )
-                                if (commandMode) {
+                                if (commandMode && lastEdit == null) {
                                     RuntimeCommandSuggestions(
                                         commands = state.commands.commands,
                                         query = commandQuery,
@@ -1995,7 +2050,20 @@ fun SessionDetailScreen(
                                         current.connectorId, current.runtimeId, onCliUpdate,
                                     )
                                 }
-                                MessageComposer(
+                                val editing = lastEdit
+                                if (editing != null) {
+                                    LastMessageEditor(
+                                        draft = editing,
+                                        ready = editReady == EditAvailability.Ready,
+                                        stale = target?.sourceItemId != editing.target,
+                                        waiting = runtimeStatus == SessionRuntimeStatus.Running ||
+                                            runtimeStatus == SessionRuntimeStatus.Stopping,
+                                        sending = messageInFlight,
+                                        onChange = { if (!messageInFlight) lastEdit = it },
+                                        onCancel = { if (!messageInFlight) lastEdit = null },
+                                        onResend = { submitEdit(editing.target, editing) },
+                                    )
+                                } else MessageComposer(
                                     darkMode = darkMode,
                                     draft = if (takeoverEnabled) draft else "",
                                     onDraftChange = ::setComposerDraft,

@@ -404,6 +404,15 @@
     <string name="session_file_picker_failed">无法打开文件选择器。</string>
     <string name="session_load_messages_failed">无法加载消息。</string>
     <string name="session_wait_uploads">请等待附件上传完成。</string>
+    <string name="session_edit_last">编辑最后一条消息</string>
+    <string name="session_edit_stop">停止当前回合并编辑最后一条消息</string>
+    <string name="session_edit_wait">正在等待当前回合停止…</string>
+    <string name="session_edit_blocked">正在等待会话恢复可发送状态。</string>
+    <string name="session_edit_hint">重新发送会替换本轮对话，已修改的文件会保留。</string>
+    <string name="session_edit_stale">最新消息已变化，无法替换。关闭前可复制修改后的内容。</string>
+    <string name="session_edit_resend">重新发送</string>
+    <string name="session_edit_remove">移除 %1$s ×</string>
+    <string name="session_edit_failed">未能确认编辑结果，请核对会话后再试。</string>
     <string name="session_send_failed">无法发送消息。</string>
     <string name="session_takeover_update_failed">无法更新接管状态。</string>
     <string name="session_runtime_state_unknown">运行时状态不可用，请刷新后重试。</string>

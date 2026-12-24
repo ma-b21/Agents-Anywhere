@@ -1,6 +1,7 @@
 package com.agentsanywhere.app.feature.sessiondetail
 
 import com.agentsanywhere.app.api.ApiException
+import com.agentsanywhere.app.api.LastMessageReplacement
 import com.agentsanywhere.app.api.RemoteRpcResponse
 import com.agentsanywhere.app.api.RemoteSessionEventEnvelope
 import com.agentsanywhere.app.api.RemoteSessionShareResponse
@@ -530,6 +531,20 @@ class SessionDetailController(
                     itemIds = itemIds,
                 )
             }
+        }
+    }
+
+    internal suspend fun editLastMessage(
+        sessionId: String,
+        targetItemId: String,
+        replacement: LastMessageReplacement? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val auth = authSession()
+            val response = sessionsApi.editLastMessage(
+                auth.serverUrl, auth.accessToken, sessionId, targetItemId, replacement,
+            )
+            check(response.ok) { response.failureMessage("Message edit was not confirmed.") }
         }
     }
 

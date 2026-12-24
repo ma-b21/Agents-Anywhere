@@ -106,6 +106,7 @@ import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.FilePenLine
 import com.composables.icons.lucide.Hammer
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.SquareArrowOutUpRight
 import com.composables.icons.lucide.SquareTerminal
@@ -276,6 +277,7 @@ internal fun MessageList(
     onRespondNotice: (RuntimeNotice, RuntimeNoticeAction, Map<String, Any?>?) -> Unit = { _, _, _ -> },
     previewView: OpenCodePreviewView? = null,
     codexReplies: CodexReplyChannel? = null,
+    editAction: EditLastAction? = null,
 ) {
     val codexQuestions = remember(messages, sessionId, codexReplies != null) {
         if (codexReplies != null) openCodexQuestions(messages, sessionId) else emptyMap()
@@ -495,6 +497,17 @@ internal fun MessageList(
                                         respondingNoticeIds = respondingNoticeIds,
                                         noticeResponseErrors = noticeResponseErrors,
                                         onRespondNotice = onRespondNotice,
+                                    )
+                                }
+                                if (editAction != null && editAction.target == item.message.sourceItemId) {
+                                    Icon(
+                                        imageVector = Lucide.Pencil,
+                                        contentDescription = stringResource(
+                                            if (editAction.stop) R.string.session_edit_stop else R.string.session_edit_last,
+                                        ),
+                                        tint = LocalAAColors.current.muted,
+                                        modifier = Modifier.align(Alignment.End).size(40.dp).clip(CircleShape)
+                                            .noRippleClickable(onClick = editAction.start).padding(11.dp),
                                     )
                                 }
                                 OpenCodePreviewSibling(item.message, sessionId, previewView)

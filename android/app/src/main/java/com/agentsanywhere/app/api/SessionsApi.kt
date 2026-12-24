@@ -516,6 +516,28 @@ class SessionsApi(
         ).toRemoteRpcResponse()
     }
 
+    internal fun editLastMessage(
+        serverUrl: String,
+        authorizationToken: String,
+        sessionId: String,
+        targetItemId: String,
+        replacement: LastMessageReplacement?,
+    ): RemoteRpcResponse {
+        val response = client.postJson(
+            serverUrl = serverUrl,
+            path = "/sessions/${sessionId.urlEncode()}/runtime/messages/edit-last",
+            body = lastMessageEditBody(targetItemId, replacement),
+            authorizationToken = authorizationToken,
+        )
+        if (response.opt("ok") == true) {
+            val result = response.optJSONObject("result")
+            check(result != null && result.opt("ok") != false && result.isNull("error")) {
+                result?.optNullableString("message") ?: "Message edit was not confirmed."
+            }
+        }
+        return response.toRemoteRpcResponse()
+    }
+
     fun steerSession(
         serverUrl: String,
         authorizationToken: String,
@@ -893,6 +915,7 @@ class SessionsApi(
             allowed = optBoolean("allowed", true),
             unavailableReason = optNullableString("unavailableReason"),
             parameters = optJSONObject("parameters").toMap(),
+            editLastMessage = optJSONObject("metadata")?.opt("editLastMessage") == true,
             runtimeId = optNullableString("runtimeId"),
             runtimeType = optNullableString("runtimeType") ?: optNullableString("runtime"),
         )

@@ -120,6 +120,7 @@ data class EffectiveCapability(
     val parameters: Map<String, Any?>,
     val runtimeId: String? = null,
     val runtimeType: String? = runtime,
+    val editLastMessage: Boolean = false,
 ) {
     val usable: Boolean
         get() = supported && available && allowed

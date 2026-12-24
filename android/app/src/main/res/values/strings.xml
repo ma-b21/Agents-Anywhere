@@ -405,6 +405,15 @@
     <string name="session_file_picker_failed">Could not open file picker.</string>
     <string name="session_load_messages_failed">Could not load messages.</string>
     <string name="session_wait_uploads">Wait for attachments to finish uploading.</string>
+    <string name="session_edit_last">Edit last message</string>
+    <string name="session_edit_stop">Stop this turn and edit the last message</string>
+    <string name="session_edit_wait">Waiting for this turn to stop…</string>
+    <string name="session_edit_blocked">Waiting for the session to be ready.</string>
+    <string name="session_edit_hint">Resending replaces this turn. File changes are kept.</string>
+    <string name="session_edit_stale">The latest message changed. Copy your draft before closing.</string>
+    <string name="session_edit_resend">Resend</string>
+    <string name="session_edit_remove">Remove %1$s ×</string>
+    <string name="session_edit_failed">Could not confirm the edit. Check the conversation before trying again.</string>
     <string name="session_send_failed">Failed to send message.</string>
     <string name="session_takeover_update_failed">Could not update takeover.</string>
     <string name="session_runtime_state_unknown">Runtime state is unavailable. Refresh to try again.</string>
