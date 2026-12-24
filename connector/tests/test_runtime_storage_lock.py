@@ -34,13 +34,9 @@ def test_windows_runtime_storage_needs_no_tcp_port(tmp_path, monkeypatch, error)
     state, kv = manager.prepare("conn_test", "rti_opencode")
     assert state.path.is_file() and kv.path.is_file()
     assert not attempts
-    # Desktop's shared record must still use the original protocol.
-    with (
-        pytest.raises(error, match="migration port"),
-        runtime_owner.state_lock(tmp_path / "connector-runtime.json"),
-    ):
-        pytest.fail("machine record lock was bypassed")
-    assert len(attempts) == 1
+    # Both lock types are independent of the ephemeral port range on Windows.
+    with runtime_owner.state_lock(tmp_path / "connector-runtime.json"):
+        assert not attempts
 
 
 @contextmanager

@@ -85,7 +85,11 @@ Desktop 每次主进程启动校验自身真实应用位置和可执行文件权
 
 Python 和 Desktop 各自写入的字段位于同一文件，因此读取、合并和原子替换仍使用共同的短期文件事务。这只防止并发写入丢失，不承担 Connector 生命周期互斥；插件没有共享文件写锁。
 
-事务端口为 `49152 + sha256("aa-machine-state-v1\n" + canonicalPath).readUInt16BE(0) % 16384`。路径按 `realpath(dirname(filePath)) + basename(filePath)` 规范化，Windows 转小写。写入者独占绑定 `127.0.0.1` 端口，每 20ms 重试，5 秒超时报错；不提供业务服务。临时文件在同一目录，以 `0600` 写入并 `fsync`，原子替换后释放端口。
+两端对同一记录使用一致的路径标识。先按 `realpath(dirname(filePath)) + basename(filePath)` 规范化路径，Windows 移除本地及 UNC 的扩展路径前缀并转小写。摘要为 `sha256("aa-machine-state-v1\n" + canonicalPath)`，输入按 UTF-8 编码。每 20ms 重试，默认 5 秒超时报错。临时文件在同一目录，以 `0600` 写入并 `fsync`，原子替换后释放锁。
+
+- Windows 始终独占同一个命名管道 `\\.\pipe\AgentsAnywhere.MachineState.<64位小写十六进制摘要>`。Python 使用 `CreateNamedPipeW` 的首实例标志，Desktop 使用 Node 的独占管道监听。仅占用名称，不在管道上传输记录，异常退出由系统回收。端口被保留或占用不影响新协议。不按失败类型选择备用锁。
+- 其他系统沿用 `127.0.0.1` 的短期独占 TCP 绑定，端口为 `49152 + digest.readUInt16BE(0) % 16384`。
+- 升级 Windows 时要先退出该机旧版 Desktop（含托盘）并停止同一用户的旧版 Connector，再一起更新。旧安装的 TCP 锁和新版管道锁不会相互排斥。记录文件仍为 v2，PID 身份检查、旧数据迁移及独立的运行时迁移互斥量不变。
 
 Python 首次成功写入时迁移旧 `.agentsanywhere/machine.json`、`.agentsanywhere/desktop/install.json` 及旧版扁平 PID 记录，保留有序历史、Desktop 发布的安装信息和未知字段，完成后标记 `legacyMachineMigrated`。Host 在迁移前仅提供兼容的内存读取视图。自定义配置目录中的旧运行记录也会检查；旧记录中的活跃 Connector 子进程仍阻止并发启动。所有入口应一起升级，避免旧入口继续按 v1 协议写入。
 

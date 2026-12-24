@@ -4,6 +4,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 import socket
 import subprocess
@@ -39,7 +40,7 @@ def runtime_path(config_path: str | Path | None = None) -> Path:
 
 
 def state_lock_port(path: str | Path) -> int:
-    """The per-user TCP port that represents this record's cross-process mutex."""
+    """Transaction port for POSIX and older Desktop versions."""
     file = Path(path)
     identity = str(file.parent.resolve() / file.name)
     if sys.platform == "win32":
@@ -58,8 +59,6 @@ def _claim_state_lock(port: int, deadline: float) -> socket.socket:
     while True:
         lease = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            if sys.platform == "win32":
-                lease.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             lease.bind(("127.0.0.1", port))
             lease.listen()
             return lease
@@ -75,7 +74,16 @@ def _claim_state_lock(port: int, deadline: float) -> socket.socket:
 @contextmanager
 def state_lock(path: Path, timeout: float = 5) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lease = _claim_state_lock(state_lock_port(path), time.monotonic() + timeout)
+    if not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("Invalid machine state lock timeout")
+    deadline = time.monotonic() + timeout
+    if sys.platform == "win32":
+        from connector.core.windows_state_lock import windows_state_lock
+
+        with windows_state_lock(path, deadline):
+            yield
+        return
+    lease = _claim_state_lock(state_lock_port(path), deadline)
     try:
         yield
     finally:

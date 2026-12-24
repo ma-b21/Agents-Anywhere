@@ -134,6 +134,7 @@ def test_process_check_recognizes_connector_entry_points_only(executable, argume
     assert runtime_owner._connector_command(executable, arguments) is expected
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows uses named pipes for record locks")
 def test_state_lock_excludes_a_socket_that_has_not_started_listening(tmp_path):
     """A racing owner must block the lock even between its bind() and listen()."""
     path = tmp_path / "connector-runtime.json"

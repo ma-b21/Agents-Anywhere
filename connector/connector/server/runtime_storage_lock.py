@@ -14,12 +14,8 @@ from connector.core.runtime_owner import state_lock
 
 @contextmanager
 def migration_lock(path: Path, timeout: float = 5) -> Iterator[None]:
-    """Do not change the machine-state transaction shared with Electron.
-
-    On Windows a reserved or unrelated ephemeral TCP port can permanently
-    prevent runtime creation. Only the Python instance migrator takes this
-    lock, so use a named mutex for it on every Windows attempt. Switching
-    lock types on a bind error would allow two simultaneous owners.
+    """Keep the existing Windows migration mutex independent of the shared
+    machine record lock. An upgrade must not let two migrators publish together.
     """
     if sys.platform != "win32":
         with state_lock(path, timeout=timeout):
