@@ -730,6 +730,10 @@ export type InlineAttachmentRef = AttachmentRef & {
   contentBase64: string;
 };
 
+export type LastMessageEdit =
+  | { action: "stop"; targetItemId: string }
+  | { action: "resend"; targetItemId: string; content: string; clientMessageId: string; attachments: AttachmentRef[] };
+
 export type MessageSendOptions = {
   selections?: Record<string, string>;
   attachments?: AttachmentRef[];
