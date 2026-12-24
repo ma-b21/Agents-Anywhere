@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from runtime_fixtures import seed_runtime_inventory
@@ -671,6 +672,8 @@ def test_actual_http_strict_receipts_durably_reject_stale_and_empty_complete_sna
             assert response.status_code == 200, response.text
             return response.json()
 
+        broker = client.app.state.timeline_broker
+        queue = client.portal.call(broker.register, NEW_ID)
         assert (
             post("timeline.itemUpsert", item=entry("later", 2052, 3).model_dump())[
                 "accepted"
@@ -685,8 +688,25 @@ def test_actual_http_strict_receipts_durably_reject_stale_and_empty_complete_sna
         )
         before = asyncio.run(value.timeline.read(NEW_ID))
         assert [row.orderSeq for row in before] == [0, 2052]
+        # A client with an empty initial snapshot is already subscribed. A
+        # durable HTTP receipt alone cannot fill its timeline.
+        assert queue.qsize() == 2
+        events = [json.loads(queue.get_nowait()) for _ in range(2)]
+        assert [event["items"][0]["id"] for event in events] == ["later", "earlier"]
+        assert [event["nextSeq"] for event in events] == [
+            before[1].updatedSeq,
+            before[0].updatedSeq,
+        ]
+        assert (
+            post("timeline.sync", items=[entry("earlier", 0, 3).model_dump()])[
+                "accepted"
+            ]
+            == 1
+        )
         stale = post("timeline.itemUpsert", item=entry("earlier", 0, 2).model_dump())
         assert stale["accepted"] == 0 and len(stale["rejected"]) == 1
         empty = post("timeline.sync", items=[], complete=True)
         assert empty["accepted"] == 0 and len(empty["rejected"]) == 1
         assert asyncio.run(value.timeline.read(NEW_ID)) == before
+        assert queue.empty()
+        client.portal.call(broker.unregister, NEW_ID, queue)
