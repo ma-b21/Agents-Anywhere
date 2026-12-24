@@ -48,7 +48,7 @@ fun projectHasVisibleSessions(
         ProjectSessionStatusFilter.Archived -> counts.archived > 0
         ProjectSessionStatusFilter.All -> counts.active + counts.archived > 0
     }
-} ?: sessions.any { it.projectId == project.id && projectSessionMatchesStatus(it, status) })
+} == true) || sessions.any { it.projectId == project.id && projectSessionMatchesStatus(it, status) }
 
 fun projectHasActiveSessions(project: AgentProject, sessions: Collection<AgentSession>): Boolean =
     projectHasVisibleSessions(project, sessions, ProjectSessionStatusFilter.Active)

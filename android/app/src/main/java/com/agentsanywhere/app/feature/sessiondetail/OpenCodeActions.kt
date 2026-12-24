@@ -53,7 +53,16 @@ internal fun SessionDetailState.openCodeActions(
     if (!capabilities.isLoaded || capabilities.errorMessage != null || capabilities.capabilities.any {
             it.scope != "session" || it.runtime != "opencode" || it.runtimeId != runtimeId || it.sessionId != sessionId
         }) return null
-    if (!notices.isLoaded || notices.errorMessage != null) return null
+    // A large import has no sealed notice snapshot yet. The live state still
+    // checks native permissions and forms. Never infer an empty notice list
+    // from a timeout, an uncalibrated state, or a pending interaction.
+    if (!notices.isLoaded || notices.errorMessage != null) {
+        if (notices.errorCode != "notice_snapshot_not_ready" ||
+            expectedStatus == SessionRuntimeStatus.WaitingApproval ||
+            runtime.metadata["stateCalibrated"] != true || runtime.metadata["activityCalibrated"] != true ||
+            runtime.metadata["blockingPending"] != false || notices.notices.any { it.openInteraction }
+        ) return null
+    }
     fun can(id: String) = capabilities.isUsable(id, runtimeId, "opencode")
     val ready = when (expectedStatus) {
         SessionRuntimeStatus.Idle, SessionRuntimeStatus.Error -> can(SESSION_SEND_MESSAGE_CAPABILITY)

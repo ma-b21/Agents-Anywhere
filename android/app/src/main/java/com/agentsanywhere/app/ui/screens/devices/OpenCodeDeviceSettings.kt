@@ -21,14 +21,20 @@ import androidx.compose.ui.res.stringResource
 import com.agentsanywhere.app.R
 import com.agentsanywhere.app.feature.devices.DeviceRuntime
 import com.agentsanywhere.app.feature.devices.OpenCodeConnection
+import com.agentsanywhere.app.feature.devices.OpenCodeSetup
+import com.agentsanywhere.app.feature.devices.openCodeInstanceName
 import com.agentsanywhere.app.feature.devices.sourceChallenge
 
 @Composable
 internal fun OpenCodeDeviceSettings(
     runtime: DeviceRuntime?,
+    otherNames: List<String>,
     enabled: Boolean,
-    save: (Map<String, Any?>) -> Unit,
+    save: (OpenCodeSetup) -> Unit,
 ) {
+    val adding = runtime?.configured != true
+    var naming by remember(runtime?.id, runtime?.updatedAt) { mutableStateOf(false) }
+    var name by remember(runtime?.id, runtime?.updatedAt) { mutableStateOf(runtime?.displayName ?: "OpenCode") }
     var editing by remember(runtime?.id, runtime?.updatedAt) { mutableStateOf(false) }
     val challenge = runtime?.sourceChallenge()
     Column {
@@ -38,18 +44,51 @@ internal fun OpenCodeDeviceSettings(
                 TextButton(
                     enabled = enabled,
                     onClick = {
-                        save(runtime.config.orEmpty() + mapOf(
+                        save(OpenCodeSetup(runtime.config.orEmpty() + mapOf(
                             "sourceDecision" to choice, "sourceConfirmation" to challenge.confirmation,
-                        ))
+                        )))
                     },
                 ) {
                     Text(stringResource(if (choice == "continue") R.string.opencode_continue else R.string.opencode_new))
                 }
             }
         }
-        TextButton(onClick = { editing = true }, enabled = enabled) {
-            Text(stringResource(R.string.opencode_add))
+        TextButton(onClick = {
+            if (adding) {
+                name = runtime?.displayName ?: "OpenCode"
+                naming = true
+            } else editing = true
+        }, enabled = enabled) {
+            Text(stringResource(if (adding) R.string.opencode_new_instance else R.string.opencode_add))
         }
+    }
+    val normalized = if (adding) openCodeInstanceName(name, otherNames) else null
+    if (naming && !editing) {
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text(stringResource(R.string.opencode_new_instance)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.opencode_quick_add_help))
+                    ConfigField(stringResource(R.string.opencode_instance_name), name) { name = it }
+                    if (normalized == null) Text(stringResource(R.string.opencode_bad_name))
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = enabled && normalized != null, onClick = {
+                    naming = false
+                    save(OpenCodeSetup(OpenCodeConnection(null).config(), normalized))
+                }) { Text(stringResource(R.string.opencode_quick_add)) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { naming = false }) { Text(stringResource(R.string.common_cancel)) }
+                    TextButton(enabled = enabled && normalized != null, onClick = { editing = true }) {
+                        Text(stringResource(R.string.opencode_configure))
+                    }
+                }
+            },
+        )
     }
     if (!editing) return
     var draft by remember(runtime?.config) { mutableStateOf(OpenCodeConnection(runtime?.config)) }
@@ -79,7 +118,11 @@ internal fun OpenCodeDeviceSettings(
             }
         },
         confirmButton = {
-            TextButton(enabled = enabled && draft.valid(), onClick = { editing = false; save(draft.config()) }) {
+            TextButton(enabled = enabled && draft.valid() && (!adding || normalized != null), onClick = {
+                naming = false
+                editing = false
+                save(OpenCodeSetup(draft.config(), normalized))
+            }) {
                 Text(stringResource(R.string.opencode_start))
             }
         },

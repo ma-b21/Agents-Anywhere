@@ -64,6 +64,27 @@ class OpenCodeActionsTest {
         assertNull(data.copy(capabilities = cached.copy(capabilities = listOf(old))).openCodeActions(id, runtimeId, idle))
     }
 
+    @Test fun backfillNeedsConfirmedNativeStateAndNeverAuthorizesAnApproval() {
+        val checking = RuntimeNotices(errorMessage = "not ready", errorCode = "notice_snapshot_not_ready")
+        val verified = mapOf("blockingPending" to false, "stateCalibrated" to true, "activityCalibrated" to true)
+        for (status in listOf(SessionRuntimeStatus.Idle, SessionRuntimeStatus.Error, SessionRuntimeStatus.Running)) {
+            val live = facts(status, SESSION_SEND_MESSAGE_CAPABILITY, SESSION_STEER_CAPABILITY, SESSION_INTERRUPT_CAPABILITY)
+            val data = live.copy(runtime = live.runtime.copy(metadata = verified), notices = checking)
+            assertNotNull(data.openCodeActions(id, runtimeId, status))
+            for (field in verified.keys) {
+                assertNull(data.copy(runtime = data.runtime.copy(metadata = verified - field)).openCodeActions(id, runtimeId, status))
+            }
+            val blocked = verified + ("blockingPending" to true)
+            assertNull(data.copy(runtime = data.runtime.copy(metadata = blocked)).openCodeActions(id, runtimeId, status))
+            assertNull(data.copy(notices = checking.copy(errorCode = "timeout")).openCodeActions(id, runtimeId, status))
+            assertNull(data.copy(capabilities = EffectiveCapabilities()).openCodeActions(id, runtimeId, status))
+        }
+        val waiting = SessionRuntimeStatus.WaitingApproval
+        val approval = facts(waiting, SESSION_NOTICE_RESPONSE_CAPABILITY)
+        assertNull(approval.copy(runtime = approval.runtime.copy(metadata = verified), notices = checking)
+            .openCodeActions(id, runtimeId, waiting))
+    }
+
     @Test fun runningNeedsSteerAndInterruptAndApprovalNeedsTheCard() {
         val running = SessionRuntimeStatus.Running
         val busy = facts(running, SESSION_STEER_CAPABILITY, SESSION_INTERRUPT_CAPABILITY)

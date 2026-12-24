@@ -237,6 +237,7 @@ private fun HomeProjectTreeItem(
 ) {
     HomeProjectRow(
         project = project,
+        hasOpenCode = sessions.any { it.runtimeType == "opencode" },
         expanded = expanded,
         onClick = { onExpandedChange(!expanded) },
         onMenu = onMenu,
@@ -295,6 +296,7 @@ private fun HomeProjectTreeItem(
 @Composable
 private fun HomeProjectRow(
     project: AgentProject,
+    hasOpenCode: Boolean,
     expanded: Boolean,
     onClick: () -> Unit,
     onMenu: (HomeProjectActionMenu) -> Unit,
@@ -340,6 +342,7 @@ private fun HomeProjectRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (hasOpenCode) HomeOpenCodeLabel()
         HomeProjectIconButton(Lucide.Ellipsis, stringResource(R.string.home_project_options)) { anchor ->
             onMenu(HomeProjectActionMenu(project, bounds, anchorBounds = anchor, expanded = expanded))
         }

@@ -670,11 +670,11 @@ fun AgentsAnywhereApp(
                 refreshSessions(showInitialLoading = false, showRefreshIndicator = false)
             }
         },
-        onListDeviceRuntimes = { connectorId ->
+        onListDeviceRuntimes = { connectorId, query ->
             if (!hasAuthSession) {
                 Result.failure(IllegalStateException("Sign in again to load runtimes."))
             } else {
-                devicesController.listDeviceRuntimes(connectorId)
+                devicesController.listDeviceRuntimes(connectorId, query)
             }
         },
         onCliUpdate = devicesController::cliUpdate,

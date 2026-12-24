@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentsanywhere.app.model.AgentSession
+import com.agentsanywhere.app.model.runtimeTypeLabel
 import com.agentsanywhere.app.feature.sessions.listIndicator
 import com.agentsanywhere.app.ui.designsystem.LocalAAColors
 
@@ -61,6 +62,18 @@ internal fun HomeProjectSessionRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (session.runtimeType == "opencode") HomeOpenCodeLabel()
         SessionStatusIndicator(session.listIndicator())
     }
+}
+
+@Composable
+internal fun HomeOpenCodeLabel() {
+    Text(
+        text = "opencode".runtimeTypeLabel(),
+        color = LocalAAColors.current.muted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+    )
 }

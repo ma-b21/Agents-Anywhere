@@ -229,7 +229,8 @@ class SessionDetailController(
                 },
                 onFailure = { error ->
                     next = next.copy(
-                        notices = next.notices.copy(isLoading = false, errorMessage = error.userMessage()),
+                        notices = next.notices.copy(isLoading = false, errorMessage = error.userMessage(),
+                            errorCode = (error as? ApiException)?.errorCode),
                     )
                 },
             )
@@ -298,7 +299,9 @@ class SessionDetailController(
                     next = next.applyNoticeObservation(response.notices, response.serverTime, replace = true)
                 },
                 onFailure = { error ->
-                    next = next.copy(notices = next.notices.copy(errorMessage = error.userMessage()))
+                    next = next.copy(notices = next.notices.copy(
+                        errorMessage = error.userMessage(), errorCode = (error as? ApiException)?.errorCode,
+                    ))
                 },
             )
             modelCatalogRequest?.await()?.fold(

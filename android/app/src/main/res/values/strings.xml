@@ -747,6 +747,15 @@
     <string name="opencode_continue">Continue existing source</string>
     <string name="opencode_source">Check the local OpenCode database. Only continue for the same database. A new import retires the previous bindings.</string>
     <string name="opencode_add">Configure OpenCode</string>
+    <string name="opencode_new_instance">Add OpenCode</string>
+    <string name="opencode_instance_name">Instance name</string>
+    <string name="opencode_bad_name">Use a unique name of up to 128 characters.</string>
+    <string name="opencode_quick_add">Quick add</string>
+    <string name="opencode_configure">Configure</string>
+    <string name="opencode_quick_add_help">Quick add starts OpenCode with the defaults on this device. You can also configure the connection first.</string>
+    <string name="device_runtime_refresh">Refresh agents</string>
+    <string name="opencode_connector_update">The Connector on %1$s did not report OpenCode support. Update and restart that Connector, then refresh agents.</string>
+    <string name="opencode_discovery_failed">Could not load available agents for %1$s. Refresh to try again.</string>
     <string name="opencode_path">Local CLI path (optional)</string>
     <string name="opencode_start">Save and start</string>
     <string name="opencode_attach">Attach only</string>

@@ -489,6 +489,7 @@ internal fun HomeRecentSessionRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (session.runtimeType == "opencode") HomeOpenCodeLabel()
         SessionRowTrailing(session = session, indicator = indicator, timeColor = LocalAAColors.current.faint)
     }
 }

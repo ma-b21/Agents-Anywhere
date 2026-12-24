@@ -148,17 +148,28 @@ class DevicesController(
 
     suspend fun listDeviceRuntimes(
         connectorId: String,
+        query: DeviceRuntimeQuery = DeviceRuntimeQuery.Preview,
     ): Result<DeviceRuntimeList> {
         val auth = authSession()
             ?: return Result.failure(IllegalStateException("Sign in again to load runtimes."))
 
         return withContext(Dispatchers.IO) {
             runCatching {
+                // Device counts never need an extra request. A failed type
+                // lookup must not hide existing configured instances.
+                val supported = if (query == DeviceRuntimeQuery.Preview) null else try {
+                    devicesApi.supportsOpenCode(auth.serverUrl, auth.accessToken, connectorId,
+                        refresh = query == DeviceRuntimeQuery.Refresh)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
                 devicesApi.listDeviceRuntimes(
                     serverUrl = auth.serverUrl,
                     authorizationToken = auth.accessToken,
                     deviceId = connectorId,
-                ).toDeviceRuntimeList()
+                ).toDeviceRuntimeList().copy(openCodeSupported = supported)
             }.recoverCatching { error ->
                 if (error is ApiException) throw error
                 throw IllegalStateException(error.message ?: "Could not load runtimes.", error)
@@ -189,19 +200,27 @@ class DevicesController(
     suspend fun configureOpenCode(
         connectorId: String,
         runtimeId: String?,
-        config: Map<String, Any?>,
+        setup: OpenCodeSetup,
     ): Result<DeviceRuntime> {
         val auth = authSession() ?: return Result.failure(IllegalStateException("Sign in again."))
         return withContext(Dispatchers.IO) {
             runCatching {
                 val runtimes = devicesApi.listDeviceRuntimes(auth.serverUrl, auth.accessToken, connectorId).runtimes
-                val current = runtimes.firstOrNull { it.runtimeType == "opencode" }
-                require(current?.runtimeId == runtimeId) { "OpenCode configuration changed. Refresh the device." }
+                val current = runtimes.firstOrNull { it.runtimeType == "opencode" && it.connectorId == connectorId }
+                require(current?.runtimeId == runtimeId && (current?.configured != true) == (setup.name != null)) {
+                    "OpenCode configuration changed. Refresh the device."
+                }
+                val name = setup.name?.let { input ->
+                    requireNotNull(openCodeInstanceName(input, runtimes.filter { it.runtimeId != runtimeId }.map { it.displayName }))
+                }
                 if (runtimeId == null) {
-                    devicesApi.addOpenCode(auth.serverUrl, auth.accessToken, connectorId, config).toDeviceRuntime()
+                    devicesApi.addOpenCode(auth.serverUrl, auth.accessToken, connectorId, requireNotNull(name), setup.config).toDeviceRuntime()
                 } else {
+                    if (name != null && name != current?.displayName) {
+                        devicesApi.renameDeviceRuntime(auth.serverUrl, auth.accessToken, connectorId, runtimeId, name)
+                    }
                     val saved = devicesApi.putDeviceRuntimeConfig(
-                        auth.serverUrl, auth.accessToken, connectorId, runtimeId, config,
+                        auth.serverUrl, auth.accessToken, connectorId, runtimeId, setup.config,
                     ).toDeviceRuntime()
                     if (saved.status == DeviceRuntimeStatus.Running || saved.sourceChallenge() != null) saved
                     else devicesApi.setDeviceRuntimeActive(

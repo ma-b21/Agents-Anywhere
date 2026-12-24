@@ -1,6 +1,21 @@
 package com.agentsanywhere.app.feature.devices
 
-typealias ConfigureOpenCode = suspend (String, String?, Map<String, Any?>) -> Result<DeviceRuntime>
+typealias ConfigureOpenCode = suspend (String, String?, OpenCodeSetup) -> Result<DeviceRuntime>
+
+// Only the add flow can name a new or cleared instance. Editing the connection
+// or confirming its source must never rename or create an instance.
+data class OpenCodeSetup(val config: Map<String, Any?>, val name: String? = null)
+
+internal fun openCodeInstanceName(value: String, otherNames: Collection<String>): String? {
+    fun normalized(name: String) = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC)
+        .trim().replace(Regex("\\s+"), " ")
+    if (value.any(Char::isISOControl)) return null
+    val name = normalized(value)
+    return name.takeIf {
+        it.isNotBlank() && it.codePointCount(0, it.length) <= 128 &&
+            otherNames.none { other -> normalized(other).equals(it, ignoreCase = true) }
+    }
+}
 
 private val sourceMessage = Regex(
     "OpenCode source is quarantined; verify the source before importing; " +

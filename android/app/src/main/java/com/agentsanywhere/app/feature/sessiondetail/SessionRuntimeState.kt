@@ -139,6 +139,7 @@ data class RuntimeNotices(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val eventSequence: Long = 0L,
+    val errorCode: String? = null,
 )
 
 data class RuntimeNotice(

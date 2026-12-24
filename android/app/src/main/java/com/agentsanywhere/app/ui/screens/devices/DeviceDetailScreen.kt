@@ -56,6 +56,7 @@ import com.agentsanywhere.app.feature.devices.DeviceDetailState
 import com.agentsanywhere.app.feature.devices.DeviceRuntime
 import com.agentsanywhere.app.feature.devices.DeviceRuntimeList
 import com.agentsanywhere.app.feature.devices.DeviceRuntimeManagementState
+import com.agentsanywhere.app.feature.devices.DeviceRuntimeQuery
 import com.agentsanywhere.app.feature.devices.DeviceRuntimeStatus
 import com.agentsanywhere.app.feature.devices.deviceDetailState
 import com.agentsanywhere.app.feature.devices.DeviceSetupCredential
@@ -94,7 +95,7 @@ fun DeviceDetailScreen(
     onDeleteDevice: suspend (String) -> Result<Unit>,
     onPrepareDeviceSetup: suspend (String) -> Result<DeviceSetupCredential>,
     onClaimDevicePairCode: suspend (DeviceSetupCredential, String) -> Result<AgentDevice>,
-    onListDeviceRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
+    onListDeviceRuntimes: suspend (String, DeviceRuntimeQuery) -> Result<DeviceRuntimeList>,
     onCliUpdate: com.agentsanywhere.app.feature.devices.CliUpdateAction,
     onConfigureOpenCode: com.agentsanywhere.app.feature.devices.ConfigureOpenCode,
     onSetDeviceRuntimeActive: suspend (String, String, Boolean) -> Result<DeviceRuntime>,
@@ -129,13 +130,13 @@ fun DeviceDetailScreen(
     var sessionBulkMessage by remember { mutableStateOf<String?>(null) }
     var pendingArchiveAll by remember { mutableStateOf<DeviceArchiveAllRequest?>(null) }
 
-    LaunchedEffect(detail.device?.id) {
+    LaunchedEffect(detail.device?.id, detail.device?.online) {
         val connectorId = detail.device?.id ?: run {
             runtimeState = DeviceRuntimeManagementState()
             return@LaunchedEffect
         }
         runtimeState = DeviceRuntimeManagementState(connectorId = connectorId, loading = true)
-        onListDeviceRuntimes(connectorId)
+        onListDeviceRuntimes(connectorId, DeviceRuntimeQuery.Detail)
             .onSuccess { result -> runtimeState = runtimeState.replace(result) }
             .onFailure {
                 runtimeState = runtimeState.copy(
@@ -149,7 +150,7 @@ fun DeviceDetailScreen(
         connectorId: String,
         message: String,
     ) {
-        val refreshed = onListDeviceRuntimes(connectorId)
+        val refreshed = onListDeviceRuntimes(connectorId, DeviceRuntimeQuery.Detail)
         if (runtimeState.connectorId != connectorId) return
         runtimeState = refreshed.fold(
             onSuccess = { runtimeState.replace(it).copy(errorMessage = message) },
@@ -165,10 +166,12 @@ fun DeviceDetailScreen(
 
     fun reloadRuntimes() {
         val connectorId = detail.device?.id ?: return
-        if (runtimeState.loading) return
+        if (runtimeState.loading || runtimeState.pendingRuntimeId != null) return
         runtimeState = runtimeState.copy(loading = true, errorMessage = null)
         scope.launch {
-            onListDeviceRuntimes(connectorId)
+            val refreshed = onListDeviceRuntimes(connectorId, DeviceRuntimeQuery.Refresh)
+            if (runtimeState.connectorId != connectorId) return@launch
+            refreshed
                 .onSuccess { result -> runtimeState = runtimeState.replace(result) }
                 .onFailure {
                     runtimeState = runtimeState.copy(
@@ -350,9 +353,24 @@ fun DeviceDetailScreen(
                     }
                     item("opencode") {
                         val connector = detail.device.id
-                        val instance = runtimeState.runtimes.firstOrNull { it.type == "opencode" }
+                        val instance = runtimeState.openCodeInstance
+                        if (runtimeState.connectorId != connector || !detail.device.online) return@item
+                        if (!runtimeState.canConfigureOpenCode) {
+                            if (!runtimeState.loading && runtimeState.errorMessage == null) {
+                                Text(
+                                    text = stringResource(
+                                        if (runtimeState.openCodeSupported == false) R.string.opencode_connector_update
+                                        else R.string.opencode_discovery_failed, detail.device.name,
+                                    ),
+                                    color = LocalAAColors.current.muted,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            return@item
+                        }
                         OpenCodeDeviceSettings(
                             runtime = instance,
+                            otherNames = runtimeState.runtimes.filter { it.id != instance?.id }.map { it.displayName },
                             enabled = detail.device.online && !runtimeState.loading &&
                                 runtimeState.pendingRuntimeId == null && runtimeState.connectorId == connector,
                         ) { values ->
@@ -662,14 +680,14 @@ internal fun AgentsSection(
                     }
                 }
                 DesktopAgentConfigurationHint()
-                if (state.errorMessage != null) {
+                if (state.connectorId != null) {
                     SmallActionButton(
                         icon = Lucide.RefreshCw,
-                        label = stringResource(R.string.common_retry),
+                        label = stringResource(R.string.device_runtime_refresh),
                         danger = false,
-                        enabled = !state.loading && !state.discovering,
-                        loading = false,
-                        contentDescription = stringResource(R.string.common_retry),
+                        enabled = !state.loading && !state.discovering && state.pendingRuntimeId == null,
+                        loading = state.loading,
+                        contentDescription = stringResource(R.string.device_runtime_refresh),
                         onClick = onRetry,
                     )
                 }

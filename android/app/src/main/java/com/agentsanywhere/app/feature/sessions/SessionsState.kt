@@ -209,11 +209,11 @@ fun SessionsState.mergedWithRefresh(
         session.id to maxOf(currentGeneration, generation)
     }
     return loaded.copy(
-        sessions = emptyList(),
-        archivedSessions = emptyList(),
+        sessions = merged.filterNot { it.archived }.sortedWith(sessionListComparator()),
+        archivedSessions = merged.filter { it.archived }.sortedWith(archivedSessionComparator()),
         sessionRequestGenerations = nextGenerations,
         nextRequestGeneration = maxOf(nextRequestGeneration, generation + 1),
-    ).withPatchedSessions(merged)
+    )
 }
 
 fun SessionsState.replacedByDashboardSnapshot(loaded: SessionsState): SessionsState {

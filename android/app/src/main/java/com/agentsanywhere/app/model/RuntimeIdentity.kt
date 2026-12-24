@@ -8,6 +8,7 @@ data class RuntimeInstanceLabels(
 fun String.runtimeTypeLabel(): String {
     return when (this) {
         "codex" -> "Codex"
+        "opencode" -> "OpenCode"
         "claude" -> "Claude Code"
         "dsh" -> "DeepSeek Harness"
         else -> replaceFirstChar { char ->

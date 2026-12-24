@@ -10,7 +10,6 @@ import com.agentsanywhere.app.api.RemoteDevice
 import com.agentsanywhere.app.api.RemoteSession
 import com.agentsanywhere.app.api.RemoteSessionCreateAndStartRequest
 import com.agentsanywhere.app.api.RemoteDashboardSnapshot
-import com.agentsanywhere.app.api.RemoteSessionPage
 import com.agentsanywhere.app.api.RemoteSessionsMutationResponse
 import com.agentsanywhere.app.api.isValidRuntimeInstanceId
 import com.agentsanywhere.app.api.isValidRuntimeType
@@ -53,36 +52,23 @@ class SessionsController(
 
         return withContext(Dispatchers.IO) {
             runCatching {
-                val activePage = sessionsApi.listSessions(
-                    serverUrl = serverUrl,
-                    authorizationToken = accessToken,
-                    archived = false,
-                )
-                val archivedPage = sessionsApi.listSessions(
-                    serverUrl = serverUrl,
-                    authorizationToken = accessToken,
-                    archived = true,
-                )
-                val devices = devicesApi.listDevices(
-                    serverUrl = serverUrl,
-                    authorizationToken = accessToken,
-                )
-                val projects = sessionsApi.listProjects(
-                    serverUrl = serverUrl,
-                    authorizationToken = accessToken,
-                )
-                toState(
-                    remoteSessions = activePage.sessions + archivedPage.sessions,
-                    remoteDevices = devices,
-                    remoteProjects = projects.projects,
-                    activePage = activePage.pageInfo(),
-                    archivedPage = archivedPage.pageInfo(),
-                )
+                loadInventory(serverUrl, accessToken)
             }.recoverCatching { error ->
                 if (error is CancellationException || error is ApiException) throw error
                 throw IllegalStateException(error.message ?: "Could not load sessions.", error)
             }
         }
+    }
+
+    private fun loadInventory(serverUrl: String, accessToken: String): SessionsState {
+        val inventory = sessionsApi.listSessionInventory(serverUrl, accessToken)
+        return toState(
+            remoteSessions = inventory.sessions,
+            remoteDevices = devicesApi.listDevices(serverUrl, accessToken),
+            remoteProjects = sessionsApi.listProjects(serverUrl, accessToken).projects,
+            activePage = inventory.activePage,
+            archivedPage = inventory.archivedPage,
+        )
     }
 
     suspend fun loadMoreSessions(
@@ -214,16 +200,7 @@ class SessionsController(
         originalError: Throwable,
     ): NewSessionCreateOutcome {
         val refreshedState = runCatching {
-            val activePage = sessionsApi.listSessions(serverUrl, accessToken, archived = false)
-            val archivedPage = sessionsApi.listSessions(serverUrl, accessToken, archived = true)
-            val projects = sessionsApi.listProjects(serverUrl, accessToken)
-            toState(
-                remoteSessions = activePage.sessions + archivedPage.sessions,
-                remoteDevices = devicesApi.listDevices(serverUrl, accessToken),
-                remoteProjects = projects.projects,
-                activePage = activePage.pageInfo(),
-                archivedPage = archivedPage.pageInfo(),
-            )
+            loadInventory(serverUrl, accessToken)
         }.getOrNull()
         val candidates = refreshedState?.newCreateCandidates(draft).orEmpty()
         return when {
@@ -702,11 +679,6 @@ class SessionsController(
             archivedFirstPageIds = archivedSessions.mapTo(mutableSetOf()) { it.id },
         )
     }
-
-    private fun RemoteSessionPage.pageInfo() = com.agentsanywhere.app.api.RemoteSessionPageInfo(
-        hasMore = hasMore,
-        nextCursor = nextCursor,
-    )
 
     private suspend fun mutateSessions(
         ids: List<String>,

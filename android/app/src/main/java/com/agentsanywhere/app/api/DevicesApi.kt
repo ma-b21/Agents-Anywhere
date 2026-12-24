@@ -2,6 +2,18 @@ package com.agentsanywhere.app.api
 
 import org.json.JSONObject
 
+internal fun JSONObject.supportsOpenCode(connectorId: String): Boolean {
+    require(getString("connectorId") == connectorId)
+    val types = getJSONArray("runtimeTypes")
+    return (0 until types.length()).any { index ->
+        val type = types.getJSONObject(index)
+        type.optString("runtimeType") == "opencode" &&
+            type.optString("connectorId", connectorId) == connectorId &&
+            type.opt("present") == true && type.optJSONObject("schema") != null &&
+            type.optInt("maxInstances", 1) > 0
+    }
+}
+
 class DevicesApi(
     private val client: ApiClient = ApiClient(),
 ) {
@@ -130,31 +142,54 @@ class DevicesApi(
         ).toRemoteDeviceRuntimeList(deviceId)
     }
 
+    fun supportsOpenCode(
+        serverUrl: String,
+        authorizationToken: String,
+        connectorId: String,
+        refresh: Boolean,
+    ): Boolean {
+        val path = "/connectors/${connectorId.urlEncode()}/runtime-types"
+        val response = if (refresh) {
+            client.postJson(serverUrl = serverUrl, path = "$path/discover",
+                authorizationToken = authorizationToken, body = JSONObject())
+        } else {
+            client.getJson(serverUrl = serverUrl, path = path, authorizationToken = authorizationToken)
+        }
+        return response.supportsOpenCode(connectorId)
+    }
+
     fun addOpenCode(
         serverUrl: String,
         authorizationToken: String,
         connectorId: String,
+        name: String,
         config: Map<String, Any?>,
     ): RemoteDeviceRuntime {
         val base = "/connectors/${connectorId.urlEncode()}"
-        val discovery = client.postJson(
-            serverUrl = serverUrl,
-            path = "$base/runtime-types/discover",
-            body = JSONObject(),
-            authorizationToken = authorizationToken,
-        )
-        val types = discovery.getJSONArray("runtimeTypes")
-        val found = (0 until types.length()).map { types.getJSONObject(it) }
-            .firstOrNull { it.opt("runtimeType") == "opencode" && it.opt("present") == true }
-        requireNotNull(found) { "OpenCode was not reported by this Connector." }
+        require(supportsOpenCode(serverUrl, authorizationToken, connectorId, refresh = false)) {
+            "OpenCode was not reported by this Connector."
+        }
         return client.postJson(
             serverUrl = serverUrl,
             path = "$base/runtimes",
-            body = JSONObject().put("runtimeType", "opencode").put("name", "OpenCode")
+            body = JSONObject().put("runtimeType", "opencode").put("name", name)
                 .put("config", config.toJsonObject()).put("active", true),
             authorizationToken = authorizationToken,
         ).toRemoteDeviceRuntime(connectorId)
     }
+
+    fun renameDeviceRuntime(
+        serverUrl: String,
+        authorizationToken: String,
+        connectorId: String,
+        runtimeId: String,
+        name: String,
+    ): RemoteDeviceRuntime = client.patchJson(
+        serverUrl = serverUrl,
+        path = "/connectors/${connectorId.urlEncode()}/runtimes/${runtimeId.urlEncode()}",
+        body = JSONObject().put("name", name),
+        authorizationToken = authorizationToken,
+    ).toRemoteDeviceRuntime(connectorId)
 
     fun putDeviceRuntimeConfig(
         serverUrl: String,

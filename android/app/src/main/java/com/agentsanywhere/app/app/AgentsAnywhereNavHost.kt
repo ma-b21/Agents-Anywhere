@@ -22,6 +22,7 @@ import com.agentsanywhere.app.feature.auth.WebLoginViewModel
 import com.agentsanywhere.app.feature.devices.DeviceRuntime
 import com.agentsanywhere.app.feature.devices.DevicePairingStatus
 import com.agentsanywhere.app.feature.devices.DeviceRuntimeList
+import com.agentsanywhere.app.feature.devices.DeviceRuntimeQuery
 import com.agentsanywhere.app.feature.devices.DeviceSetupCredential
 import com.agentsanywhere.app.feature.files.FilesController
 import com.agentsanywhere.app.feature.realtime.SessionRealtimeController
@@ -117,7 +118,7 @@ internal fun AgentsAnywhereNavHost(
     onWaitForPairingDevice: (String) -> Unit,
     onClearDevicePairing: (String) -> Unit,
     onDevicePairingComplete: () -> Unit,
-    onListDeviceRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
+    onListDeviceRuntimes: suspend (String, DeviceRuntimeQuery) -> Result<DeviceRuntimeList>,
     onCliUpdate: com.agentsanywhere.app.feature.devices.CliUpdateAction,
     onConfigureOpenCode: com.agentsanywhere.app.feature.devices.ConfigureOpenCode,
     onSetDeviceRuntimeActive: suspend (String, String, Boolean) -> Result<DeviceRuntime>,
@@ -155,7 +156,7 @@ internal fun AgentsAnywhereNavHost(
         devices = sessionsState.devices,
         isRefreshing = isRefreshingSessions,
         refreshKey = deviceAgentPreviewRefreshKey,
-        onListDeviceRuntimes = onListDeviceRuntimes,
+        onListDeviceRuntimes = { onListDeviceRuntimes(it, DeviceRuntimeQuery.Preview) },
     )
     val sessionComposerDraftStore = remember(context, userId) {
         SessionComposerDraftStore(context.applicationContext, userId)

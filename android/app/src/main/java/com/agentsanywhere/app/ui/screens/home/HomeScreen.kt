@@ -152,8 +152,10 @@ fun HomeScreen(
     val loadedSessions = remember(projectSessionsById, state.sessions, state.archivedSessions) {
         (projectSessionsById.values.flatten() + state.sessions + state.archivedSessions).associateBy { it.id }.values.toList()
     }
-    LaunchedEffect(expandedProjectIds, state.projects, loadedSessions, state.hasLoaded, sidebarViewMode, projectSessionStatus) {
-        val targets = if (sidebarViewMode == HomeSidebarViewMode.Project) {
+    val partialInventory = (state.activeHasMore && false in projectSessionStatus.archiveStates) ||
+        (state.archivedHasMore && true in projectSessionStatus.archiveStates)
+    LaunchedEffect(expandedProjectIds, state.projects, loadedSessions, state.hasLoaded, sidebarViewMode, projectSessionStatus, partialInventory) {
+        val targets = if (partialInventory && sidebarViewMode == HomeSidebarViewMode.Project) {
             state.projects.filter { projectHasVisibleSessions(it, loadedSessions, projectSessionStatus) }
                 .sortedWith(compareByDescending<AgentProject> { it.id in expandedProjectIds }.thenByDescending { it.pinned })
                 .map { it.id }

@@ -6,10 +6,13 @@ import com.agentsanywhere.app.api.RemoteDeviceRuntimeStatus
 import com.agentsanywhere.app.model.RuntimeInstanceLabels
 import com.agentsanywhere.app.model.runtimeInstanceLabels
 
+enum class DeviceRuntimeQuery { Preview, Detail, Refresh }
+
 data class DeviceRuntimeList(
     val connectorId: String,
     val runtimes: List<DeviceRuntime>,
     val serverTime: String?,
+    val openCodeSupported: Boolean? = null,
 )
 
 data class DeviceRuntime(
@@ -69,7 +72,15 @@ data class DeviceRuntimeManagementState(
     val pendingRuntimeId: String? = null,
     val errorMessage: String? = null,
     val errorFromDiscovery: Boolean = false,
+    val openCodeSupported: Boolean? = null,
 ) {
+    val openCodeInstance: DeviceRuntime?
+        get() = runtimes.firstOrNull { it.type == "opencode" && it.connectorId == connectorId }
+
+    val canConfigureOpenCode: Boolean
+        get() = openCodeSupported == true ||
+            (openCodeSupported == null && openCodeInstance?.let { it.present && it.schema != null } == true)
+
     val configuredRuntimes: List<DeviceRuntime>
         get() = runtimes.filter(DeviceRuntime::configured).sortedWith(deviceRuntimeComparator)
 
@@ -82,6 +93,7 @@ data class DeviceRuntimeManagementState(
         return copy(
             connectorId = result.connectorId,
             runtimes = result.runtimes.sortedWith(deviceRuntimeComparator),
+            openCodeSupported = result.openCodeSupported,
             loading = false,
             discovering = false,
             pendingRuntimeId = null,

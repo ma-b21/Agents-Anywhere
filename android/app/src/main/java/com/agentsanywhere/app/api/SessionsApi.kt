@@ -125,6 +125,24 @@ class SessionsApi(
         ).optJSONArray("sessions").toObjectList { toRemoteSession() }
     }
 
+    /** Metadata only, matching the dashboard snapshot. Messages are still loaded on demand. */
+    fun listSessionInventory(serverUrl: String, authorizationToken: String): RemoteSessionInventory {
+        val response = try {
+            client.getJson(serverUrl = serverUrl, path = "/sessions/list", authorizationToken = authorizationToken)
+        } catch (error: ApiException) {
+            if (error.statusCode != 404 && error.statusCode != 405) throw error
+            // Servers predating /sessions/list still support cursor pagination.
+            val active = listSessions(serverUrl, authorizationToken, archived = false)
+            val archived = listSessions(serverUrl, authorizationToken, archived = true)
+            return RemoteSessionInventory(
+                sessions = active.sessions + archived.sessions,
+                activePage = RemoteSessionPageInfo(active.hasMore, active.nextCursor),
+                archivedPage = RemoteSessionPageInfo(archived.hasMore, archived.nextCursor),
+            )
+        }
+        return RemoteSessionInventory(response.getJSONArray("sessions").toObjectList { toRemoteSession() })
+    }
+
     fun listSessions(
         serverUrl: String,
         authorizationToken: String,

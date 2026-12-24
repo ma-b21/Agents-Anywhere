@@ -746,6 +746,15 @@
     <string name="opencode_continue">沿用原来源</string>
     <string name="opencode_source">请核对本机 OpenCode 数据库。仅当数据库未变时沿用原来源，按新来源导入会停用旧绑定。</string>
     <string name="opencode_add">配置 OpenCode</string>
+    <string name="opencode_new_instance">添加 OpenCode</string>
+    <string name="opencode_instance_name">实例名称</string>
+    <string name="opencode_bad_name">请输入未被占用的名称，最多 128 个字符。</string>
+    <string name="opencode_quick_add">快速添加</string>
+    <string name="opencode_configure">配置</string>
+    <string name="opencode_quick_add_help">快速添加会使用设备上的默认设置并启动 OpenCode。也可以先配置连接方式。</string>
+    <string name="device_runtime_refresh">刷新 Agent</string>
+    <string name="opencode_connector_update">%1$s 的 Connector 没有上报 OpenCode 支持。请更新并重启该设备的 Connector，再刷新 Agent。</string>
+    <string name="opencode_discovery_failed">未能读取 %1$s 上可添加的 Agent，请刷新重试。</string>
     <string name="opencode_path">本地 CLI 路径（可选）</string>
     <string name="opencode_start">保存并启动</string>
     <string name="opencode_attach">仅连接已有服务</string>

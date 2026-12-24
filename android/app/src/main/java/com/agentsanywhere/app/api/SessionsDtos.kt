@@ -43,6 +43,12 @@ data class RemoteSessionPage(
     val serverTime: String?,
 )
 
+data class RemoteSessionInventory(
+    val sessions: List<RemoteSession>,
+    val activePage: RemoteSessionPageInfo = RemoteSessionPageInfo(false, null),
+    val archivedPage: RemoteSessionPageInfo = RemoteSessionPageInfo(false, null),
+)
+
 data class RemoteSessionsMutationResponse(
     val sessions: List<RemoteSession>,
     val notFound: List<String>,
