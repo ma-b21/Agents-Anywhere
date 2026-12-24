@@ -158,7 +158,7 @@ export function InteractionCard({
   )
 }
 
-function InputRequestFields({
+export function InputRequestFields({
   noticeId,
   form,
   drafts,
@@ -167,7 +167,7 @@ function InputRequestFields({
   onDraftChange,
 }: {
   noticeId: string
-  form: InputRequestForm
+  form: Pick<InputRequestForm, "questions">
   drafts: InputRequestDrafts
   disabled: boolean
   otherLabel: string

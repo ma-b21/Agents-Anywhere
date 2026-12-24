@@ -453,6 +453,8 @@
     <string name="session_approval_allow">允许</string>
     <string name="session_input_request_other">其他</string>
     <string name="session_input_request_submit">提交</string>
+    <string name="codex_reply_steer">发送到当前回合</string>
+    <string name="codex_reply_changed_action">会话状态已改变。请修改答案后重新发送。</string>
     <string name="session_upload_file_read_failed">无法读取 %1$s。</string>
     <string name="session_upload_file_empty">%1$s 是空文件。</string>
     <string name="session_welcome_1">接下来要做什么？</string>

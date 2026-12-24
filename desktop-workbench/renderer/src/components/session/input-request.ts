@@ -49,7 +49,7 @@ export function readInputRequestForm(notice: Notice): InputRequestForm | null {
   return null
 }
 
-export function createInputRequestDrafts(form: InputRequestForm): InputRequestDrafts {
+export function createInputRequestDrafts(form: Pick<InputRequestForm, "questions">): InputRequestDrafts {
   return Object.fromEntries(form.questions.map((question) => [
     question.id,
     { optionIds: [], customText: "", useCustom: false },

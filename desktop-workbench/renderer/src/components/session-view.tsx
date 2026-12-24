@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { CodexDraftStore } from "@/components/session/codex-questions"
 import { SessionDetail, type SessionMemorySnapshot } from "@/components/session-detail"
 import {
   clampSessionToolSidebarWidth,
@@ -44,6 +45,7 @@ type ElementBounds = {
 
 export function SessionView() {
   const { session: authSession } = useAuth()
+  const codexDrafts = React.useMemo(() => new CodexDraftStore(), [authSession?.userId])
   const t = useTranslations("dashboard.session")
   const [exporting, setExporting] = React.useState(false)
   const [memorySnapshot, setMemorySnapshot] = React.useState<SessionMemorySnapshot | null>(null)
@@ -254,6 +256,7 @@ export function SessionView() {
             {token ? (
               <SessionFilePreviewProvider onOpenFilePreview={handleOpenFilePreview}>
                 <SessionDetail
+                  codexDrafts={codexDrafts}
                   token={token}
                   sessionId={detailSessionId ?? session.id}
                   fallbackSession={activeSessionFallback}

@@ -435,6 +435,16 @@ def _sdk_thread_item(item: ThreadItem) -> dict[str, Any]:
             "type": "agentMessage",
             "role": "assistant",
             "text": root.text,
+            **(
+                {
+                    "questions": [
+                        {"title": question.title, "options": question.options}
+                        for question in root.questions
+                    ]
+                }
+                if getattr(root, "questions", None)
+                else {}
+            ),
             **({"phase": _enum_value(root.phase)} if root.phase is not None else {}),
         }
     if isinstance(root, UserMessageThreadItem):

@@ -189,6 +189,7 @@ test("draft changes reuse rendered history while previews, permissions and sessi
     React, session, state: { openCodePreview: null, timelineResetVersion: 0 }, token: "initial",
     openCode: true, resolvingNoticeId: null, resolvingActionId: null, noticeActionOwner: null, approvalBlocked: false,
     tSession: key => key, removeNoticeFromState() {}, retryOpenCodeCapabilities() {},
+    codexQuestions: new Map(), codexDrafts: {},
     timelineGroups: [{ kind: "single", item: item() }],
     timelineGroupKey: group => group.item.id, timelineGroupItems: group => [group.item],
     timelineGroupOpenByKey: {}, timelineItemOpenById: {}, handleTimelineGroupOpenChange() {}, handleTimelineItemOpenChange() {},

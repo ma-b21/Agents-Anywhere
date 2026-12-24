@@ -120,9 +120,9 @@ private fun RemoteTimelineItem.toMessageOrNull(): TimelineMessage? {
         content.records("attachments") + nestedContent?.records("attachments").orEmpty()
     ).mapNotNull { it.toTimelineAttachmentOrNull() }
         .distinctBy { it.fileId }
-    val messageText = text
-        .ifBlank { content.platformMessageText().orEmpty() }
-        .stripInjectedAttachmentMentions()
+    val input = codexInput()
+    val original = text.ifBlank { content.platformMessageText().orEmpty() }
+    val messageText = if (input == null) original.stripInjectedAttachmentMentions() else original
     if (messageText.isBlank() && attachments.isEmpty()) {
         if (role == "assistant") return null
         return toDiagnosticMessage()
@@ -149,6 +149,7 @@ private fun RemoteTimelineItem.toMessageOrNull(): TimelineMessage? {
         sourceRuntime = source.text("runtime"),
         sourceItemType = source.text("itemType"),
         sourceReplacedBy = source.text("replacedBy"),
+        codexInput = input,
     )
 }
 

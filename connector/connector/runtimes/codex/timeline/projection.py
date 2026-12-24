@@ -7,6 +7,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from connector.runtime_protocol import TimelineSource
+from connector.runtimes.codex.domain.async_questions import (
+    questions_from_item,
+    reply_content,
+)
 from connector.runtimes.codex.domain.sessions import (
     first_string_from_mapping,
 )
@@ -89,6 +93,7 @@ class CodexTimelineProjection:
     attachments: tuple[Mapping[str, Any], ...] = ()
     revision: int = 1
     timing: Mapping[str, int] = field(default_factory=dict)
+    questions: tuple[dict[str, Any], ...] = ()
 
     def with_client_message_id(self, client_message_id: str) -> CodexTimelineProjection:
         return replace(
@@ -234,11 +239,22 @@ class CodexTimelineProjection:
             return self.context_compaction_content()
         if self.raw_type == "ImageViewThreadItem":
             return self.image_view_content()
+        if self.questions and self.raw_type == "agentMessage":
+            return {
+                "text": self.text or "\n\n".join(q["title"] for q in self.questions),
+                "format": "markdown",
+                "codexQuestions": list(self.questions),
+            }
         if self.text or (
             self.attachments and self.raw_type in {"userMessage", "steeringUserMessage"}
         ):
+            reply = (
+                reply_content(self.text)
+                if self.text and self.raw_type in {"userMessage", "steeringUserMessage"}
+                else None
+            )
             return {
-                "text": self.text,
+                **(reply or {"text": self.text}),
                 "format": "markdown",
                 **(
                     {"attachments": [dict(item) for item in self.attachments]}
@@ -393,6 +409,16 @@ class CodexTimelineProjection:
         raw: dict[str, Any] = {
             "type": self.raw_type,
             **self.timing,
+            **(
+                {
+                    "questions": [
+                        {"title": q["title"], "options": q["options"]}
+                        for q in self.questions
+                    ]
+                }
+                if self.questions
+                else {}
+            ),
             **({"id": self.native_id} if self.native_id else {}),
             **({"status": self.status} if self.status else {}),
             **({"role": self.role} if self.role else {}),
@@ -480,6 +506,11 @@ def timeline_projection_from_raw(raw: Mapping[str, Any]) -> CodexTimelineProject
         text=pending_text_from_raw(raw_dict)
         or user_message_text_from_raw(raw_dict, raw_type)
         or text_from_value(raw_dict),
+        questions=(
+            questions_from_item(native_item_id(raw_dict), raw_dict.get("questions"))
+            if raw_type == "agentMessage"
+            else ()
+        ),
         input_value=raw_dict.get("input"),
         message=first_string_from_mapping(raw_dict, "message"),
         name=(
@@ -648,6 +679,8 @@ def add_raw_attachment_notes_from_text(
     seen: set[str],
     text: str,
 ) -> None:
+    if reply_content(text) is not None:
+        return
     for match in ATTACHMENT_NOTE_PATTERN.finditer(text):
         size = int(match.group("size")) if match.group("size") is not None else None
         add_raw_attachment(
@@ -688,6 +721,8 @@ def add_raw_attachment(
 
 
 def strip_attachment_note_suffix(text: str) -> str | None:
+    if reply_content(text) is not None:
+        return text
     cut = len(text)
     for marker in (
         "\n\nAttached file: ",

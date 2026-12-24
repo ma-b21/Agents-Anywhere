@@ -48,8 +48,8 @@ ListPermissionCatalog = Callable[[str | None, int], Awaitable[RuntimePermissionC
 
 EnsureStarted = Callable[[], Awaitable[None]]
 
-# Rebuild old projections that stored native activities as unknown items.
-_TIMELINE_VERSION = 2
+# Rebuild projections made before native activities and async questions.
+_TIMELINE_VERSION = 3
 
 
 def _session_sync_key(thread_id: str) -> str:

@@ -135,7 +135,7 @@ function TimelineEntryContextMenu({ item, children }: { item: TimelineItem; chil
 }
 
 function timelineItemCopyText(item: TimelineItem): string {
-  if (item.type === "message") return stripInjectedAttachmentMentions(messageText(item)).trim()
+  if (item.type === "message") return stripInjectedAttachmentMentions(messageText(item), item).trim()
   return firstTextOf(
     item.content.text,
     item.content.message,
@@ -164,7 +164,7 @@ function MessageCard({
   const attachments = extractAttachments(item.content)
   const isUser = item.role === "user"
   const hasAttachments = attachments.length > 0
-  const message = stripInjectedAttachmentMentions(messageText(item))
+  const message = stripInjectedAttachmentMentions(messageText(item), item)
   const text = hasAttachments && message.trim() === tNew("attachmentOnlyPrompt") ? "" : message
   const showUserStatus = isUser && item.status === "failed"
   if (!text && !hasAttachments) {

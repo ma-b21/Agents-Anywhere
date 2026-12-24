@@ -20,6 +20,7 @@ class SessionComposerDraftStore(
     context: Context? = null,
     userId: String = "",
 ) {
+    internal val codexQuestions = CodexDraftStore()
     private val drafts = mutableMapOf<String, SessionComposerDraft>()
     private val preferences = context?.getSharedPreferences(
         "session-composer-drafts-${userId.hashCode()}",

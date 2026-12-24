@@ -1604,6 +1604,44 @@ fun SessionDetailScreen(
         openInteractions.filter { it.blocksSession(id) }
     }
     val messageAction = actionFacts.messageAction(runtimeId, runtimeStatus, runtimeType, retryMessageAction)
+    val codexReplies = if (runtimeType == "codex" && sessionId != null && sessionId == state.session?.id &&
+        !isPreparedSession && state.session?.archived == false
+    ) {
+        val replyAction = if (takeoverEnabled && connectorOnline && capabilityFactsFresh && blockingNotices.isEmpty()) {
+            actionFacts.messageAction(runtimeId, runtimeStatus, runtimeType)
+        } else null
+        CodexReplyChannel(
+            store = composerDraftStore.codexQuestions,
+            action = replyAction,
+            sending = messageInFlight || state.sending || state.interrupting || state.selectionUpdating || state.commandExecuting,
+        ) { request, finish ->
+            if (messageInFlight || state.sending || state.interrupting || state.selectionUpdating || state.commandExecuting ||
+                state.session?.id != sessionId || state.session?.connectorOnline != true || state.session?.takeover != true ||
+                state.notices.notices.any { it.openInteraction && it.blocksSession(sessionId) } ||
+                replyAction != request.action ||
+                actionFacts.messageAction(runtimeId, state.effectiveRuntimeStatus(), runtimeType) != request.action
+            ) {
+                finish(false)
+            } else {
+                // Use the ordinary session transport, independently of composer text, attachments and retry IDs.
+                messageInFlight = true
+                scope.launch {
+                    var ok = false
+                    try {
+                        val result = when (request.action) {
+                            RuntimeMessageAction.Steer -> controller.steer(sessionId, request.content, request.clientMessageId)
+                            RuntimeMessageAction.Send -> controller.sendMessage(sessionId, request.content, request.clientMessageId)
+                        }
+                        ok = result.isSuccess || controller.hasServerEcho(state, request.clientMessageId)
+                        if (!ok) showError(context.getString(R.string.session_send_failed))
+                    } finally {
+                        messageInFlight = false
+                        finish(ok)
+                    }
+                }
+            }
+        }
+    } else null
     val nativeInput = if (openCode) openCodeInput(draft, isPreparedSession, attachments.isNotEmpty()) else null
     val commandRequested = takeoverEnabled && (nativeInput == OpenCodeInput.Command ||
         (!openCode && draft.trimStart().startsWith('/') && attachments.isEmpty()))
@@ -1864,6 +1902,7 @@ fun SessionDetailScreen(
                             else -> MessageList(
                                 messages = state.messages,
                                 previewView = previewFrame.view,
+                                codexReplies = codexReplies,
                                 darkMode = darkMode,
                                 sessionId = sessionId.orEmpty(),
                                 workspaceRoot = state.session?.cwd,

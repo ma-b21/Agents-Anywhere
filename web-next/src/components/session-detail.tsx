@@ -60,6 +60,8 @@ import {
 import { nativeSelectionState } from "@/components/session/opencode-selections"
 import { confirmedOpenCodeActions, useOpenCodeCapabilities } from "@/components/session/use-opencode-capabilities"
 import { CAPABILITY, capabilityIsUsable } from "@/components/session/capabilities"
+import { CodexQuestionCard, CodexReplyContext } from "@/components/session/codex-question-card"
+import { openCodexQuestions, replyAccepted, type CodexDraftStore } from "@/components/session/codex-questions"
 import { SessionComposer, type AttachedFile } from "@/components/session/session-composer"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
 import {
@@ -92,6 +94,7 @@ import { sessionRuntimeId, sessionRuntimeType } from "@/features/dashboard/runti
 import { useWorkspace } from "@/components/workspace-context"
 
 type SessionDetailProps = {
+  codexDrafts: CodexDraftStore
   token: string
   sessionId: string
   fallbackSession: SessionView | null
@@ -373,6 +376,7 @@ function writeComposerDraft(
 }
 
 export function SessionDetail({
+  codexDrafts,
   token,
   sessionId,
   fallbackSession,
@@ -1962,6 +1966,42 @@ export function SessionDetail({
     [state?.notices],
   )
   const blockingInteractionCount = blockingInteractionList.length
+  const isCodex = sessionRuntimeScope?.runtimeType === "codex" && session?.id === sessionId
+  const codexQuestions = React.useMemo(
+    () => openCodexQuestions(isCodex ? state?.items ?? [] : [], sessionId),
+    [isCodex, sessionId, state?.items],
+  )
+  const replyAction = isCodex && session?.takeover && session.connectorStatus === "online" &&
+    !session.archived && !interrupting && !blockingInteractionCount && !takeoverBusy
+    ? sessionMessageAction({
+        status: runtimeStatus,
+        canSendMessage: capabilityIsUsable(effectiveCapabilities, CAPABILITY.sendMessage, sessionRuntimeScope),
+        canSteer: capabilityIsUsable(effectiveCapabilities, CAPABILITY.steer, sessionRuntimeScope),
+      }) : null
+  // A native question has its own intent. Never upload, overwrite or clear the composer's draft.
+  const codexReplies: React.ContextType<typeof CodexReplyContext> = !codexQuestions.size ? null : {
+    action: replyAction,
+    sending,
+    async submit({ action, clientMessageId, content }) {
+      if (activeSessionIdRef.current !== sessionId || action !== replyAction ||
+          messageInFlightRef.current.has(sessionId)) return false
+      messageInFlightRef.current.add(sessionId)
+      setSending(true)
+      try {
+        const reply = action === "steer"
+          ? await dashboardApi.steerSessionMessage(token, sessionId, content, { clientMessageId })
+          : await dashboardApi.sendSessionMessage(token, sessionId, content, { clientMessageId })
+        if (!replyAccepted(reply)) throw new Error()
+        return true
+      } catch {
+        if (activeSessionIdRef.current === sessionId) toast.error(tSession("sendFailed"))
+        return false
+      } finally {
+        messageInFlightRef.current.delete(sessionId)
+        if (activeSessionIdRef.current === sessionId) setSending(false)
+      }
+    },
+  }
   const timelineBottomPadding = `calc(${composerHeight}px + ${blockingInteractionStackHeight}px + 2rem)`
   const scrollBottomButtonOffset = `calc(${composerHeight}px + ${blockingInteractionStackHeight}px + 0.5rem)`
   const interactionTargetIds = React.useMemo(
@@ -2019,23 +2059,31 @@ export function SessionDetail({
           const completedTurnReview = timelineGroupItems(group)
             .map((item) => completedTurnReviewsByEndItemId.get(item.id))
             .find((turn) => turn !== undefined)
+          const form = group.kind === "single" ? codexQuestions.get(group.item.id) : undefined
+          const entry = (
+            <TimelineGroupEntry
+              group={group}
+              token={token}
+              session={session}
+              interactionByTarget={interactionByTarget}
+              resolvingNoticeId={noticeActionOwner}
+              resolvingActionId={resolvingActionId}
+              groupOpen={group.kind === "single" ? false : timelineGroupOpenByKey[group.key] ?? false}
+              itemOpenById={timelineItemOpenById}
+              onGroupOpenChange={group.kind === "single"
+                ? undefined
+                : (open) => handleTimelineGroupOpenChange(group.key, open)}
+              onItemOpenChange={handleTimelineItemOpenChange}
+              onRespondInteraction={handleRespondInteraction}
+            />
+          )
           return (
             <React.Fragment key={groupKey}>
-              <TimelineGroupEntry
-                group={group}
-                token={token}
-                session={session}
-                interactionByTarget={interactionByTarget}
-                resolvingNoticeId={noticeActionOwner}
-                resolvingActionId={resolvingActionId}
-                groupOpen={group.kind === "single" ? false : timelineGroupOpenByKey[group.key] ?? false}
-                itemOpenById={timelineItemOpenById}
-                onGroupOpenChange={group.kind === "single"
-                  ? undefined
-                  : (open) => handleTimelineGroupOpenChange(group.key, open)}
-                onItemOpenChange={handleTimelineItemOpenChange}
-                onRespondInteraction={handleRespondInteraction}
-              />
+              {form ? (
+                <CodexQuestionCard draftKey={JSON.stringify([session.id, groupKey])} form={form} store={codexDrafts}>
+                  {entry}
+                </CodexQuestionCard>
+              ) : entry}
               {completedTurnReview && onOpenReview ? (
                 <SessionReviewCard
                   key={completedTurnReview.review.key}
@@ -2060,7 +2108,7 @@ export function SessionDetail({
     )
   }, [
     session, token, state?.openCodePreview, state?.timelineResetVersion,
-    timelineGroups, turnActionsByGroupKey, completedTurnReviewsByEndItemId,
+    timelineGroups, codexQuestions, codexDrafts, turnActionsByGroupKey, completedTurnReviewsByEndItemId,
     interactionByTarget, noticeActionOwner, resolvingActionId,
     timelineGroupOpenByKey, timelineItemOpenById,
     handleTimelineGroupOpenChange, handleTimelineItemOpenChange,
@@ -2134,7 +2182,9 @@ export function SessionDetail({
             blockingInteractionList.length === 0 ? (
               <p className="py-12 text-center text-sm text-muted-foreground">{tSession("noActivity")}</p>
             ) : null}
-            {timelineEntries}
+            <CodexReplyContext.Provider value={codexReplies}>
+              {timelineEntries}
+            </CodexReplyContext.Provider>
             {detachedInteractions.map((notice) => (
               <InteractionCard
                 key={notice.noticeId}
@@ -2474,7 +2524,7 @@ function buildTurnActionsByGroupKey(
     endGroupKey = timelineGroupKey(group)
     for (const item of replies) {
       itemIds.push(item.id)
-      const text = stripInjectedAttachmentMentions(messageText(item)).trim()
+      const text = stripInjectedAttachmentMentions(messageText(item), item).trim()
       if (text) copyParts.push(text)
     }
   }

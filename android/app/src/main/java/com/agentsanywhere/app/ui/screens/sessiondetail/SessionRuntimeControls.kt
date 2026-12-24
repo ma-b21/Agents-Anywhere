@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import com.agentsanywhere.app.R
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeCommand
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeInputRequestDraft
-import com.agentsanywhere.app.feature.sessiondetail.RuntimeInputRequestForm
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeInputRequestQuestion
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeNotice
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeNoticeAction
@@ -310,7 +309,7 @@ internal fun RuntimeNoticeCard(
             }
         } else {
             RuntimeInputRequestFields(
-                form = inputRequestForm,
+                questions = inputRequestForm.questions,
                 drafts = inputRequestDrafts,
                 disabled = disabled,
                 onDraftChange = { questionId, draft ->
@@ -531,8 +530,8 @@ private fun localizedNoticeActionLabel(action: RuntimeNoticeAction): String = wh
 }
 
 @Composable
-private fun RuntimeInputRequestFields(
-    form: RuntimeInputRequestForm,
+internal fun RuntimeInputRequestFields(
+    questions: List<RuntimeInputRequestQuestion>,
     drafts: Map<String, RuntimeInputRequestDraft>,
     disabled: Boolean,
     onDraftChange: (String, RuntimeInputRequestDraft) -> Unit,
@@ -543,7 +542,7 @@ private fun RuntimeInputRequestFields(
         modifier = modifier.noRippleClickable { focusManager.clearFocus() },
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        form.questions.forEach { question ->
+        questions.forEach { question ->
             RuntimeInputRequestQuestionFields(
                 question = question,
                 draft = drafts[question.id] ?: RuntimeInputRequestDraft(),

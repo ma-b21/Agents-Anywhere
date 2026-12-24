@@ -171,6 +171,13 @@ class CodexTimelineAccumulator:
         elif event.event_type == "item/completed":
             merged = projection.with_status(projection.status or "completed")
         if (
+            previous is not None
+            and merged.raw_type == "agentMessage"
+            and previous.questions
+            and not merged.questions
+        ):
+            merged = replace(merged, questions=previous.questions)
+        if (
             merged.raw_type == "sleep"
             and previous is not None
             and previous.raw_type == "sleep"

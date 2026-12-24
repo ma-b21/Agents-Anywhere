@@ -62,7 +62,12 @@ const INJECTED_MENTION_MARKERS = [
   "\n\n[Attachments dropped ",
 ];
 
-export function stripInjectedAttachmentMentions(text: string): string {
+export function stripInjectedAttachmentMentions(
+  text: string,
+  item?: { source: Record<string, unknown>; content: Record<string, unknown> },
+): string {
+  if (item?.source?.runtime === "codex" &&
+      (Array.isArray(item.content.codexReplyIds) || Array.isArray(item.content.codexQuestions))) return text;
   let cut = text.length;
   for (const marker of INJECTED_MENTION_MARKERS) {
     const idx = text.indexOf(marker);

@@ -88,6 +88,7 @@ import com.agentsanywhere.app.R
 import com.agentsanywhere.app.feature.sessiondetail.MessageAuthor
 import com.agentsanywhere.app.feature.sessiondetail.OpenCodePreviewView
 import com.agentsanywhere.app.feature.sessiondetail.SessionDetailController
+import com.agentsanywhere.app.feature.sessiondetail.openCodexQuestions
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeNotice
 import com.agentsanywhere.app.feature.sessiondetail.RuntimeNoticeAction
 import com.agentsanywhere.app.feature.sessiondetail.TimelineAttachment
@@ -274,7 +275,11 @@ internal fun MessageList(
     onOpenFile: (String) -> Unit,
     onRespondNotice: (RuntimeNotice, RuntimeNoticeAction, Map<String, Any?>?) -> Unit = { _, _, _ -> },
     previewView: OpenCodePreviewView? = null,
+    codexReplies: CodexReplyChannel? = null,
 ) {
+    val codexQuestions = remember(messages, sessionId, codexReplies != null) {
+        if (codexReplies != null) openCodexQuestions(messages, sessionId) else emptyMap()
+    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val displayMessages = messages
@@ -473,23 +478,25 @@ internal fun MessageList(
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         when (item) {
                             is TimelineRenderItem.Single -> {
-                                TimelineMessageRow(
-                                message = item.message,
-                                darkMode = darkMode,
-                                listState = listState,
-                                sessionId = sessionId,
-                                workspaceRoot = workspaceRoot,
-                                controller = controller,
-                                onPreviewAttachment = onPreviewAttachment,
-                                onOpenAttachment = onOpenAttachment,
-                                onCopyMessage = onCopyMessage,
-                                onOpenFile = onOpenFile,
-                                interaction = interactionByTarget[item.message.sourceItemId],
-                                canRespondToNotices = canRespondToNotices,
-                                respondingNoticeIds = respondingNoticeIds,
-                                noticeResponseErrors = noticeResponseErrors,
-                                onRespondNotice = onRespondNotice,
-                                )
+                                CodexQuestionCard(sessionId, codexQuestions[item.message.id], codexReplies) {
+                                    TimelineMessageRow(
+                                        message = item.message,
+                                        darkMode = darkMode,
+                                        listState = listState,
+                                        sessionId = sessionId,
+                                        workspaceRoot = workspaceRoot,
+                                        controller = controller,
+                                        onPreviewAttachment = onPreviewAttachment,
+                                        onOpenAttachment = onOpenAttachment,
+                                        onCopyMessage = onCopyMessage,
+                                        onOpenFile = onOpenFile,
+                                        interaction = interactionByTarget[item.message.sourceItemId],
+                                        canRespondToNotices = canRespondToNotices,
+                                        respondingNoticeIds = respondingNoticeIds,
+                                        noticeResponseErrors = noticeResponseErrors,
+                                        onRespondNotice = onRespondNotice,
+                                    )
+                                }
                                 OpenCodePreviewSibling(item.message, sessionId, previewView)
                             }
                             is TimelineRenderItem.ToolRun -> ToolRunGroup(

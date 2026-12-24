@@ -62,6 +62,7 @@ data class TimelineMessage(
     val optimistic: Boolean = false,
     val retryAction: RuntimeMessageAction? = null,
     val errorMessage: String? = null,
+    val codexInput: CodexMessageInput? = null,
 )
 
 data class TimelineFileChange(

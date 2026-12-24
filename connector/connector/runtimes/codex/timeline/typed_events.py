@@ -48,6 +48,10 @@ from openai_codex.generated.v2_all import (
     WebSearchThreadItem,
 )
 
+from connector.runtimes.codex.domain.async_questions import (
+    questions_from_item,
+    reply_content,
+)
 from connector.runtimes.codex.sdk.events import CodexSdkEvent
 from connector.runtimes.codex.timeline.activities import (
     ACTIVITIES,
@@ -268,6 +272,7 @@ def timeline_projection_from_thread_item(
             role="assistant",
             turn_id=turn_id,
             text=root.text,
+            questions=questions_from_item(root.id, getattr(root, "questions", None)),
         )
     if isinstance(root, UserMessageThreadItem):
         return CodexTimelineProjection(
@@ -514,6 +519,8 @@ def is_attachment_note_text(text: str) -> bool:
 
 
 def strip_attachment_note_suffix(text: str) -> str | None:
+    if reply_content(text) is not None:
+        return text
     if is_attachment_note_text(text):
         return None
     cut = len(text)
@@ -574,6 +581,8 @@ def add_attachment_notes_from_text(
     seen: set[str],
     text: str,
 ) -> None:
+    if reply_content(text) is not None:
+        return
     for match in ATTACHMENT_NOTE_PATTERN.finditer(text):
         size = int(match.group("size")) if match.group("size") is not None else None
         add_user_input_attachment(
