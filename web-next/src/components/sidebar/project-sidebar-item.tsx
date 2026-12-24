@@ -35,7 +35,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import type { WorkspaceSessionView } from "@/components/workspace-context"
-import { SessionSidebarItem } from "@/components/sidebar/session-sidebar-item"
+import { OpenCodeSidebarLabel, SessionSidebarItem } from "@/components/sidebar/session-sidebar-item"
+import { sessionRuntimeType } from "@/features/dashboard/runtime-instances"
 import { OverflowMarquee } from "@/components/sidebar/overflow-marquee"
 import type { ProjectView } from "@/features/dashboard/types"
 import { cn } from "@/lib/utils"
@@ -92,6 +93,7 @@ export function ProjectSidebarItem({
             >
               {expanded ? <FolderOpen /> : <Folder />}
               <OverflowMarquee text={project.name} active={nameHovered} />
+              {sessions.some((session) => sessionRuntimeType(session) === "opencode") && <OpenCodeSidebarLabel />}
             </SidebarMenuButton>
           </CollapsibleTrigger>
 

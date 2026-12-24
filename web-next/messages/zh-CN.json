@@ -615,6 +615,7 @@
       "configuredRuntimes": "已配置",
       "unconfiguredRuntimes": "待配置实例",
       "availableRuntimeTypes": "可添加",
+      "openCodeConnectorUpdate": "{device} 的 Connector 没有上报 OpenCode 支持。请更新并重启该设备的 Connector，然后点击「刷新」。",
       "beta": "Beta",
       "discoveredRuntimes": "已发现但未配置",
       "noConfiguredRuntimes": "还没有配置 Runtime。",

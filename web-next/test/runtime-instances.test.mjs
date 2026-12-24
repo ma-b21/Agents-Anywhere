@@ -14,6 +14,7 @@ import {
   addableRuntimeTypes,
   configuredRuntimeInstances,
   mergeRuntimeTypes,
+  missingOpenCodeSupport,
   namedInstanceRequiredConfigFields,
   reconfigurableRuntimeInstance,
   runtimeConfigDraft,
@@ -44,6 +45,21 @@ const legacyRuntime = {
   lastDiscoveredAt: "2026-08-25T00:00:00Z",
   updatedAt: "2026-08-25T00:00:00Z",
 }
+
+test("OpenCode guidance distinguishes missing support from loading and a configured instance", () => {
+  const id = legacyRuntime.connectorId
+  const runtime = { ...legacyRuntime, runtimeId: "rti_named", runtimeType: "opencode", configured: true }
+  const [type] = mergeRuntimeTypes([], [runtime])
+  assert.equal(missingOpenCodeSupport(id, null, []), false)
+  assert.equal(missingOpenCodeSupport(id, [], []), true)
+  assert.equal(missingOpenCodeSupport(id, [{ ...type, present: false }], []), true)
+  assert.equal(missingOpenCodeSupport(id, [{ ...type, schema: null }], []), true)
+  assert.equal(missingOpenCodeSupport(id, [{ ...type, available: false }], []), false)
+  assert.equal(missingOpenCodeSupport(id, [], [runtime]), false)
+  assert.equal(missingOpenCodeSupport("another", [type], [runtime]), true)
+  assert.deepEqual(addableRuntimeTypes([type], [runtime]), [])
+  assert.deepEqual(addableRuntimeTypes([type], [{ ...runtime, configured: false }]), [type])
+})
 
 test("runtime identity keeps provider type separate from a named instance", () => {
   assert.deepEqual(sessionRuntimeRequestIdentity("codex", "rti_work"), {

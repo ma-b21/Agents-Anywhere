@@ -615,6 +615,7 @@
       "configuredRuntimes": "Configured",
       "unconfiguredRuntimes": "Instances to configure",
       "availableRuntimeTypes": "Available to add",
+      "openCodeConnectorUpdate": "The Connector on {device} did not report OpenCode support. Update and restart that Connector, then refresh this list.",
       "beta": "Beta",
       "discoveredRuntimes": "Discovered, not configured",
       "noConfiguredRuntimes": "No runtimes have been configured.",

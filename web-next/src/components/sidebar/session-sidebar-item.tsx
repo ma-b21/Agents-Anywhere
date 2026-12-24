@@ -20,6 +20,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { OverflowMarquee } from "@/components/sidebar/overflow-marquee"
+import type { WorkspaceSessionView } from "@/components/workspace-context"
+import { sessionRuntimeType } from "@/features/dashboard/runtime-instances"
 import {
   SidebarMenuButton,
   SidebarMenuItem,
@@ -35,6 +37,10 @@ import { cn } from "@/lib/utils"
 import { useTranslations } from "next-intl"
 
 
+export function OpenCodeSidebarLabel() {
+  return <span className="shrink-0 text-[10px] font-medium text-muted-foreground">OpenCode</span>
+}
+
 export function SessionSidebarItem({
   item,
   inset = false,
@@ -44,7 +50,7 @@ export function SessionSidebarItem({
   onToggleArchive,
   onRename,
 }: {
-  item: { id: string; title?: string | null; status: string; unread: boolean; pinned: boolean; archived: boolean }
+  item: WorkspaceSessionView
   inset?: boolean
   isActive: boolean
   onOpen: () => void
@@ -124,6 +130,7 @@ export function SessionSidebarItem({
                 )}
               >
                 <OverflowMarquee text={item.title ?? ""} active={nameHovered} />
+                {sessionRuntimeType(item) === "opencode" && <OpenCodeSidebarLabel />}
                 <SessionSidebarIndicator
                   busy={isBusy}
                   unreadIdle={isUnreadIdle}
