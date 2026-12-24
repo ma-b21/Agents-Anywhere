@@ -10,6 +10,7 @@ from connector.runtime_protocol import (
 from connector.runtime_protocol.host import RuntimeHostClient
 from connector.runtimes.codex.domain import sessions as codex_sessions
 from connector.runtimes.codex.domain.approvals import is_approval_request
+from connector.runtimes.codex.domain.input_requests import INPUT_CLOSED, INPUT_METHOD
 from connector.runtimes.codex.domain.notices import CodexNoticeRegistry
 from connector.runtimes.codex.notifications.notices import CodexNoticeHandler
 from connector.runtimes.codex.notifications.timeline_activity import (
@@ -112,6 +113,15 @@ class CodexNotificationProjector:
                 metadata={"source": f"codex.{event.event_type}"},
             )
             return
+        if event.event_type in {INPUT_METHOD, INPUT_CLOSED}:
+            await self.notice_handler.handle_input_request(
+                session_id,
+                thread_id,
+                event.event_type,
+                event.params,
+                event.request_id,
+            )
+            return
         if is_approval_request(event.event_type):
             await self.notice_handler.handle_approval_request(
                 session_id=session_id,
@@ -124,6 +134,12 @@ class CodexNotificationProjector:
         terminal_turn = False
         waits = ()
         if event.is_terminal_turn or event.is_failed_turn:
+            active = self.active_turn_ids.get(session_id)
+            ended = event.turn_id or codex_sessions.turn_id_from_result(event.params)
+            if active and ended and active != ended:
+                # A late completion cannot close another turn's pending questions.
+                self.timeline.end_turn(thread_id, ended)
+                return
             waits = self.timeline.terminal_waits(
                 session_id,
                 thread_id,
@@ -178,7 +194,10 @@ class CodexNotificationProjector:
             await self.on_terminal_turn(session_id, thread_id)
         for wait in waits:
             await self.timeline_activity.publish_item_activity(
-                session_id=session_id, thread_id=thread_id, event=event, item=wait,
+                session_id=session_id,
+                thread_id=thread_id,
+                event=event,
+                item=wait,
             )
 
 

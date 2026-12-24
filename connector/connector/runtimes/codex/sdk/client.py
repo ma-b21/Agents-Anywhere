@@ -37,6 +37,8 @@ from connector.runtime_protocol import (
     RuntimeConflictError,
     RuntimeInvalidRequestError,
 )
+from connector.runtimes.codex.domain import sessions as codex_sessions
+from connector.runtimes.codex.domain.input_requests import INPUT_PREFIX
 from connector.runtimes.codex.runtime_helpers import soft_codex_unavailable_reason
 from connector.runtimes.codex.sdk.binary import (
     codex_launch_command,
@@ -85,6 +87,7 @@ from connector.runtimes.codex.sdk.shapes import (
     turn_ref,
 )
 from connector.runtimes.codex.sdk.updates import run_install, update_loop, update_status
+from connector.runtimes.codex.sdk.user_input import UserInputBroker
 from connector.runtimes.model_gateway import ModelGateway, model_gateway_from_config
 
 CodexApprovalSettings = tuple[AskForApproval | None, ApprovalsReviewer | None]
@@ -134,6 +137,7 @@ class CodexSdkClient:
         self._updates: asyncio.Task[None] | None = None
         self._install: asyncio.Task[None] | None = None
         self._handler: NotificationHandler | None = None
+        self._inputs: UserInputBroker | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending_approval_responses: dict[
             str, asyncio.Future[Mapping[str, Any]]
@@ -148,7 +152,8 @@ class CodexSdkClient:
     async def start(self, handler: NotificationHandler) -> None:
         self._handler = handler
         self._loop = asyncio.get_running_loop()
-        if install_deferred_server_request_reader(self._client):
+        self._inputs=UserInputBroker(self._emit)
+        if install_deferred_server_request_reader(self._client, self._inputs):
             logger.debug("codex sdk deferred server request reader installed")
         install_codex_approval_handler(self._client, self.handle_sdk_approval_request)
         start = getattr(self._client, "start", None)
@@ -176,6 +181,8 @@ class CodexSdkClient:
         return status
 
     async def stop(self) -> None:
+        if self._inputs is not None:
+            await self._inputs.close()
         self.cancel_pending_approval_responses()
         checks, self._updates = self._updates, None
         for task in (checks, self._install):
@@ -659,6 +666,11 @@ class CodexSdkClient:
     ) -> None:
         response_payload = dict(result or {})
         request_key = str(request_id)
+        if request_key.startswith(INPUT_PREFIX):
+            if self._inputs is None:
+                raise RuntimeConflictError("No pending Codex input")
+            await self._inputs.submit(request_key,response_payload)
+            return
         approval_response = self._pending_approval_responses.pop(request_key, None)
         if approval_response is not None:
             if not approval_response.done():
@@ -845,6 +857,16 @@ class CodexSdkClient:
                 self._turns.pop(thread_id, None)
 
     async def _emit(self, message: CodexNotificationMessage) -> None:
+        if self._inputs:
+            event = (
+                message if isinstance(message, CodexSdkEvent)
+                else CodexSdkEvent.from_value(message)
+            )
+            if (event.is_terminal_turn or event.is_failed_turn) and event.thread_id:
+                await self._inputs.end_turn(
+                    event.thread_id,
+                    event.turn_id or codex_sessions.turn_id_from_result(event.params),
+                )
         if self._handler is not None:
             await self._handler(message)
 

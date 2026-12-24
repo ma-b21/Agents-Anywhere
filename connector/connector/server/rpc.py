@@ -30,6 +30,10 @@ RPC_LOG_EXACT_SECRET_KEYS = frozenset(
         "connectortoken",
         "cookie",
         "environment",
+        "inputdata",
+        "input_data",
+        "answers",
+        "customtext",
         "password",
         "secret",
         "token",
@@ -163,6 +167,9 @@ class ConnectorRpcChannel:
             if generation == self._generation:
                 await self.send_response(request_id, ok=True, result=result)
         except RuntimeProtocolError as exc:
+            if method == "interaction.respond" and str(params.get("noticeId", "")).startswith("notice_codex_input_"):
+                await self._input_failure(generation, request_id, exc.code)
+                return
             logger.warning(
                 "connector runtime request failed method={} id={} code={} message={}",
                 method,
@@ -182,6 +189,9 @@ class ConnectorRpcChannel:
                     error={"code": exc.code, "message": str(exc)},
                 )
         except Exception as exc:  # noqa: BLE001
+            if method == "interaction.respond":
+                await self._input_failure(generation, request_id, "interaction_failed")
+                return
             logger.exception("connector request failed method={} id={}", method, request_id)
             code = getattr(exc, "code", None) or exc.__class__.__name__
             logger.opt(lazy=True).debug(
@@ -195,6 +205,15 @@ class ConnectorRpcChannel:
                     request_id, ok=False,
                     error={"code": code, "message": str(exc)},
                 )
+
+    async def _input_failure(self, generation: int, request_id: str, code: str) -> None:
+        # Never include a submitted answer in a traceback or an error response.
+        logger.warning("Interaction response failed id={} code={}", request_id, code)
+        if generation == self._generation:
+            await self.send_response(
+                request_id, ok=False,
+                error={"code": code, "message": "Could not confirm interaction response."},
+            )
 
     def start_request(
         self,
@@ -423,6 +442,8 @@ def sanitize_rpc_log_sequence(value: Sequence[Any], depth: int) -> list[Any]:
 
 
 def sanitize_rpc_log_string(value: str) -> str:
+    if "<send_user_message_question_reply>" in value:
+        return RPC_LOG_REDACTED
     if len(value) <= RPC_LOG_MAX_STRING_LENGTH:
         return value
     return f"{value[:RPC_LOG_MAX_STRING_LENGTH]}{RPC_LOG_TRUNCATED}"

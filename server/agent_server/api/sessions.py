@@ -1717,7 +1717,16 @@ async def respond_interaction(
         SESSION_INTERACTION_APPROVAL,
         user_id=user_id,
     )
-    if session.runtime == "opencode":
+    codex_input = session.runtime == "codex" and notice_id.startswith("notice_codex_input_")
+    if codex_input:
+        # The Connector owns the native request mapping. No caller-supplied
+        # request id or context can replace it.
+        input_data = dict(payload.input or {})
+        if (payload.actionId == "submit" and set(input_data) != {"answers"}
+                or payload.actionId == "cancel" and input_data
+                or payload.actionId not in {"submit", "cancel"}):
+            raise HTTPException(status_code=422, detail="Unexpected Codex question response")
+    elif session.runtime == "opencode":
         input_data = await _opencode_interaction_input(manager, session, notice_id, payload)
     else:
         input_data = await interaction_input_with_runtime_notice_context(
@@ -1748,6 +1757,9 @@ async def respond_interaction(
     except ConnectorOfflineError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConnectorRpcError as exc:
+        if codex_input and exc.code in {"runtime_conflict", "runtime_invalid_request"}:
+            raise HTTPException(status_code=409 if exc.code == "runtime_conflict" else 422,
+                                detail="Refresh the Codex question and check the answer.") from exc
         if session.runtime == "opencode" and exc.code in {"runtime_conflict", "runtime_invalid_request"}:
             raise HTTPException(
                 status_code=409 if exc.code == "runtime_conflict" else 422,
@@ -1781,6 +1793,12 @@ async def respond_interaction(
         session_id,
         user_id=user_id,
     )
+    if codex_input:
+        if (not isinstance(result, dict) or result.get("ok") is False or result.get("resolved") is not True
+                or result.get("noticeId") != notice_id or result.get("sessionId") != session.id
+                or result.get("runtimeId") != _session_runtime_id(session) or result.get("runtime") != "codex"):
+            raise HTTPException(status_code=409, detail="Refresh the Codex question to confirm delivery.")
+        return RpcResponsePayload(ok=True, result={"resolved": True, "noticeId": notice_id, "sessionId": session.id})
     if session.runtime == "opencode" and (
         not isinstance(result, dict) or result.get("ok") is False
         or result.get("accepted") is not True or result.get("noticeId") != notice_id

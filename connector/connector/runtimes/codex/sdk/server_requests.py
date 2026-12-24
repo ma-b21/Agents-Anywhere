@@ -4,18 +4,24 @@ import threading
 from typing import Any
 
 from connector.logging import logger
+from connector.runtimes.codex.sdk.user_input import UserInputBroker
 
 
 class DeferredServerRequestReader:
     """Keep Codex responses flowing while a server request waits for user input."""
 
-    def __init__(self, sync_client: Any) -> None:
+    def __init__(self, sync_client: Any, inputs: UserInputBroker | None = None) -> None:
         self._client = sync_client
+        self._inputs = inputs
 
     def run(self) -> None:
         try:
             while True:
                 message = self._client._read_message()
+                if self._inputs and self._inputs.dispatch(
+                    message, self._client._write_message
+                ):
+                    continue
                 if "method" in message and "id" in message:
                     threading.Thread(
                         target=self._respond_to_server_request,
@@ -36,6 +42,9 @@ class DeferredServerRequestReader:
                 self._client._router.route_response(message)
         except BaseException as exc:
             self._client._router.fail_all(exc)
+        finally:
+            if self._inputs:
+                self._inputs.disconnected()
 
     def _respond_to_server_request(self, message: dict[str, Any]) -> None:
         request_id = message["id"]
@@ -68,7 +77,9 @@ class DeferredServerRequestReader:
                 )
 
 
-def install_deferred_server_request_reader(client: Any) -> bool:
+def install_deferred_server_request_reader(
+    client: Any, inputs: UserInputBroker | None = None
+) -> bool:
     nested_client = getattr(client, "_client", None)
     sync_client = getattr(nested_client, "_sync", None)
     if sync_client is None:
@@ -82,5 +93,5 @@ def install_deferred_server_request_reader(client: Any) -> bool:
     )
     if any(not hasattr(sync_client, name) for name in required):
         return False
-    sync_client._reader_loop = DeferredServerRequestReader(sync_client).run
+    sync_client._reader_loop = DeferredServerRequestReader(sync_client, inputs).run
     return True

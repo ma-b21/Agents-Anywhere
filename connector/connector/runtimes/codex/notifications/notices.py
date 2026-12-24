@@ -8,6 +8,11 @@ from connector.runtime_protocol import RuntimeSessionStateCache, SessionNotice
 from connector.runtime_protocol.host import RuntimeHostClient
 from connector.runtimes.codex.domain import sessions as codex_sessions
 from connector.runtimes.codex.domain.approvals import approval_notice_from_request
+from connector.runtimes.codex.domain.input_requests import (
+    INPUT_METHOD,
+    INPUT_PREFIX,
+    CodexInput,
+)
 from connector.runtimes.codex.domain.notices import CodexNoticeRegistry
 
 
@@ -17,6 +22,63 @@ class CodexNoticeHandler:
     session_states: RuntimeSessionStateCache
     active_turn_ids: dict[str, str]
     notices: CodexNoticeRegistry
+
+    async def handle_input_request(
+        self,
+        session_id: str,
+        thread_id: str,
+        method: str,
+        params: dict[str, Any],
+        request_id: Any,
+    ) -> None:
+        if not isinstance(request_id, str) or not request_id.startswith(INPUT_PREFIX):
+            return
+        notice_id = f"notice_{request_id}"
+        if method != INPUT_METHOD:
+            previous = self.notices.get(notice_id)
+            if previous is None or previous.session_id != session_id:
+                return
+            closed = self.notices.transition(
+                notice_id,
+                status="closed",
+                response_required=False,
+                actions=(),
+                blocking=None,
+                context={"inputStatus": "closed"},
+            )
+            if closed is not None:
+                await self.host.notice_upsert(closed)
+            cached = self.session_states.get(session_id)
+            if (
+                cached
+                and cached.status == "waiting_approval"
+                and not self.notices.open_blocking_for_session(session_id)
+            ):
+                await self.session_states.update(
+                    session_id=session_id,
+                    external_session_id=thread_id,
+                    status="running" if session_id in self.active_turn_ids else "idle",
+                    metadata={"source": method},
+                )
+            return
+        if self.notices.get(notice_id) is not None:
+            return
+        request = CodexInput.parse(params)
+        turn_id = params["turnId"]
+        current = self.active_turn_ids.get(session_id)
+        if current is not None and current != turn_id:
+            raise ValueError("Codex input belongs to an inactive turn")
+        self.active_turn_ids[session_id] = turn_id
+        notice = request.notice(session_id, params, request_id)
+        self.notices.register_input(notice, request)
+        await self.host.notice_upsert(notice)
+        if self.notices.get(notice_id) is notice:
+            await self.session_states.update(
+                session_id=session_id,
+                external_session_id=thread_id,
+                status="waiting_approval",
+                metadata={"source": method, "turn_id": turn_id, "notice_id": notice_id},
+            )
 
     async def handle_approval_request(
         self,

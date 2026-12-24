@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from connector.runtime_protocol import SessionNotice
+from connector.runtimes.codex.domain.input_requests import CodexInput
 
 
 class _Unchanged:
@@ -19,6 +20,14 @@ class CodexNoticeRegistry:
 
     def __init__(self) -> None:
         self._notices: dict[str, SessionNotice] = {}
+        self._input_requests: dict[str, CodexInput] = {}
+
+    def register_input(self, notice: SessionNotice, request: CodexInput) -> None:
+        self._input_requests[notice.notice_id] = request
+        self.upsert(notice)
+
+    def input_request(self, notice_id: str) -> CodexInput | None:
+        return self._input_requests.get(notice_id)
 
     def get(self, notice_id: str) -> SessionNotice | None:
         return self._notices.get(notice_id)
@@ -71,7 +80,16 @@ class CodexNoticeRegistry:
             context={**dict(previous.context), **dict(context or {})},
             metadata={**dict(previous.metadata), **dict(metadata or {})},
         )
-        self._notices[notice_id] = next_notice
+        if notice_id in self._input_requests and status in {
+            "resolved",
+            "cancelled",
+            "expired",
+            "closed",
+        }:
+            self._input_requests.pop(notice_id)
+            self._notices.pop(notice_id, None)
+        else:
+            self._notices[notice_id] = next_notice
         return next_notice
 
     def close_open_for_session(
