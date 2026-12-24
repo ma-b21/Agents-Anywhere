@@ -1,14 +1,14 @@
 """Connector-owned instance storage, with one-time full legacy copies."""
 from __future__ import annotations
 
-import shutil
 import os
+import shutil
 import tempfile
 import threading
 from pathlib import Path
 
 from connector.core.json_kv import JsonKeyValueStore
-from connector.core.runtime_owner import state_lock
+from connector.server.runtime_storage_lock import migration_lock
 from connector.server.sync_state import JsonSyncStateStore
 
 
@@ -32,7 +32,7 @@ class RuntimeStorageManager:
             if identity in self._stores:
                 return self._stores[identity]
             target = self.root / identity[0] / identity[1]
-            with state_lock(target.parent / f".{identity[1]}.migration.lock"):
+            with migration_lock(target.parent / f".{identity[1]}.migration.lock"):
                 if not target.exists():
                     temporary = Path(tempfile.mkdtemp(prefix=f".{identity[1]}-", dir=target.parent))
                     try:
