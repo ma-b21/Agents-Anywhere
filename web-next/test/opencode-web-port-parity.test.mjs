@@ -10,6 +10,7 @@ const read = (root, path) => readFileSync(new URL(`${root}${path}`, import.meta.
 for (const path of [
   "src/components/session-detail.tsx",
   "src/components/session/session-timeline-entry.tsx",
+  "src/components/session/session-utils.ts",
   "src/components/session/optimistic-timeline.ts",
   "src/components/session/session-event-buffer.ts",
   "src/components/session/session-remote-store.ts",

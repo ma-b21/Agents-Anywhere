@@ -10,7 +10,7 @@ const { mergeTimelineItems, mergeTimelineSnapshot, preserveOptimisticItems } = a
 const { mergeEffectiveCapabilities, stableStringify } = await import("../src/components/session/session-event-state.ts")
 const { nextTimelineResetVersion, combineReviewTimeline } = await import("../src/components/session/session-review-history.ts")
 const { createSessionToolSidebarStore } = await import("../src/components/session-tool-sidebar-store.ts")
-const { firstTextOf, messageText, textOf, sortTimelineItems } = await import("../src/components/session/session-utils.ts")
+const { firstTextOf, isVisibleTimelineItem, messageText, textOf, sortTimelineItems } = await import("../src/components/session/session-utils.ts")
 const { stripInjectedAttachmentMentions } = await import("../src/features/dashboard/attachments.ts")
 const { OpenCodeLivePreviewGate } = await import("../src/components/session/opencode-live-preview.ts")
 loader.deregister()
@@ -78,6 +78,45 @@ function snapshot(items) {
 function event(raw, type = "timeline.item_updated") {
   return { type, sessionId: SCOPE.sessionId, sequence: raw.updatedSeq, cursor: `seq:${raw.updatedSeq}`, payload: { item: raw } }
 }
+
+function rootUpdate(sequence, hidden) {
+  return item(sequence, {
+    type: "system", role: "system", status: hidden ? "done" : "failed",
+    source: { runtime: "opencode", runtimeId: SCOPE.runtimeId, itemType: "message" },
+    content: {
+      kind: hidden ? "runtime" : "error", text: hidden ? "" : "OpenCode step failed",
+      opencodeProjection: { version: 1, sourceGeneration: SCOPE.sourceGeneration, hidden, partial: false },
+    },
+  })
+}
+
+test("hidden OpenCode roots join adjacent tool runs without losing same-ID updates or interaction boundaries", () => {
+  const { groupTimelineItems } = evaluate(detailUrl, [
+    "groupTimelineItems", "nestedAgentParentId", "isReconnectErrorItem", "reconnectMessage", "recordOf", "isToolRunBarItem",
+  ], { textOf })
+  const groups = (state, targets = []) => groupTimelineItems(state.items.filter(isVisibleTimelineItem), new Set(targets))
+  const step = (seq, kind) => item(seq, {
+    id: kind + seq, orderSeq: seq, status: "done", type: kind === "reasoning" ? "system" : "tool",
+    role: kind === "reasoning" ? "assistant" : "tool", content: { kind },
+  })
+  const root = (seq, hidden) => ({ ...rootUpdate(seq, hidden), orderSeq: 3 })
+  const initial = production.sessionStateFromSnapshot(snapshot([
+    step(1, "reasoning"), step(2, "tool"), root(3, false), step(4, "reasoning"), step(5, "tool"),
+  ]))
+  assert.deepEqual(groups(initial).map(g => g.kind), ["tool-run", "single", "tool-run"])
+  const recovered = production.mergeSessionEvent(initial, event(root(6, true)))
+  assert.equal(recovered.items.length, 5)
+  assert.equal(recovered.items[2].updatedSeq, 6)
+  const joined = groups(recovered)
+  assert.deepEqual(joined.map(g => g.kind), ["tool-run"])
+  assert.deepEqual(joined[0].items.map(i => i.id), ["reasoning1", "tool2", "reasoning4", "tool5"])
+  assert.deepEqual(groups(recovered, ["tool2"]).map(g => g.kind), ["single", "single", "tool-run"])
+  const replayed = production.mergeSessionEvent(recovered, event(root(3, false)))
+  assert.deepEqual(groups(replayed), joined)
+  const failed = production.mergeSessionEvent(replayed, event(root(7, false)))
+  assert.deepEqual(groups(failed).map(g => g.kind), ["tool-run", "single", "tool-run"])
+  assert.equal(groups(failed)[1].item.status, "failed")
+})
 
 test("canonical sanitizer copies only marker paths, preserves canonical and all server identity facts", () => {
   const raw = deepFreeze(item())

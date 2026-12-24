@@ -5,6 +5,7 @@ const CLAUDE_INTERRUPTED_REQUEST_MARKERS = new Set([
   "[Request interrupted by user for tool use]",
 ])
 const CLAUDE_NO_RESPONSE_MARKER = "No response requested."
+const OPENCODE_GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 export function messageText(item: TimelineItem): string {
   return (
@@ -16,7 +17,22 @@ export function messageText(item: TimelineItem): string {
   )
 }
 
+// Keep same-ID updates in the timeline for replay and recovery. Only the
+// display layer skips empty assistant roots and removed OpenCode parts.
+function isHiddenOpenCodeItem(item: TimelineItem): boolean {
+  if (item.type !== "system" || item.role !== "system" || item.status !== "done" ||
+      item.source?.runtime !== "opencode" || item.content.kind !== "runtime" || item.content.text !== "") return false
+
+  const projection = item.content.opencodeProjection
+  if (!projection || typeof projection !== "object" || Array.isArray(projection)) return false
+  const flags = projection as Record<string, unknown>
+  const generation = flags.sourceGeneration
+  return flags.version === 1 && flags.hidden === true && flags.partial === false &&
+    typeof generation === "string" && generation.length === 36 && OPENCODE_GENERATION.test(generation)
+}
+
 export function isVisibleTimelineItem(item: TimelineItem): boolean {
+  if (isHiddenOpenCodeItem(item)) return false
   if (item.type !== "message" || textOf(item.source.runtime) !== "claude") return true
   const text = messageText(item).trim()
   if (item.role === "user" && CLAUDE_INTERRUPTED_REQUEST_MARKERS.has(text)) return false
