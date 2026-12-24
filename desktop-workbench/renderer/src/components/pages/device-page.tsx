@@ -71,6 +71,7 @@ import {
 import {
   addableRuntimeTypes,
   configuredRuntimeInstances,
+  missingOpenCodeSupport,
   namedInstanceRequiredConfigFields,
   runtimeInstanceName,
   runtimeTypeName,
@@ -359,7 +360,7 @@ export function DevicePage() {
 
   const [connector, setConnector] = React.useState<(typeof connectors)[number] | null>(null)
   const [runtimes, setRuntimes] = React.useState<DeviceRuntimeView[]>([])
-  const [runtimeTypes, setRuntimeTypes] = React.useState<RuntimeTypeView[]>([])
+  const [runtimeTypes, setRuntimeTypes] = React.useState<RuntimeTypeView[] | null>(null)
   const [runtimesLoading, setRuntimesLoading] = React.useState(false)
   const [discoveringRuntimes, setDiscoveringRuntimes] = React.useState(false)
   const [sessions, setSessions] = React.useState<DeviceSession[]>([])
@@ -399,7 +400,7 @@ export function DevicePage() {
       setShowAllProjects(false)
       setSessionTab("active")
       setRuntimes([])
-      setRuntimeTypes([])
+      setRuntimeTypes(null)
       setConfigRuntime(null)
       setRemoveRuntime(null)
       setCreateRuntimeType(null)
@@ -464,7 +465,7 @@ export function DevicePage() {
   const targetArchiveAll = sessionTab !== "archived"
   const allVisibleSelected = filteredSessions.length > 0 && filteredSessions.every((session) => selectedSessionIds.has(session.id))
   const configuredRuntimes = configuredRuntimeInstances(runtimes)
-  const availableRuntimeTypes = addableRuntimeTypes(runtimeTypes, runtimes)
+  const availableRuntimeTypes = addableRuntimeTypes(runtimeTypes ?? [], runtimes)
 
   if (loading || !connector) {
     return (
@@ -931,7 +932,7 @@ export function DevicePage() {
               variant="outline"
               size="sm"
               onClick={() => void discoverRuntimes()}
-              disabled={connector.status !== "online"}
+              disabled={connector.status !== "online" || discoveringRuntimes || runtimesLoading}
             >
               <RefreshCw className={cn(discoveringRuntimes && "animate-spin")} />
               {discoveringRuntimes ? t("discoveringRuntimes") : t("refreshRuntimes")}
@@ -1042,6 +1043,12 @@ export function DevicePage() {
 
                 <div>
                   <h3 className="mb-2 text-sm font-medium">{t("availableRuntimeTypes")}</h3>
+                  {connector.status === "online" && !discoveringRuntimes &&
+                    missingOpenCodeSupport(connector.id, runtimeTypes, runtimes) && (
+                    <p className="px-2 py-2 text-sm text-muted-foreground">
+                      {t("openCodeConnectorUpdate", { device: connector.name })}
+                    </p>
+                  )}
                   {availableRuntimeTypes.length === 0 ? (
                     <p className="px-2 py-3 text-sm text-muted-foreground">{t("noRuntimeTypes")}</p>
                   ) : (

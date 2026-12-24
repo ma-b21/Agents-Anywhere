@@ -105,6 +105,20 @@ export function configuredRuntimeInstances(
     .sort((left, right) => runtimeInstanceName(left).localeCompare(runtimeInstanceName(right)))
 }
 
+export function missingOpenCodeSupport(
+  connectorId: string,
+  runtimeTypes: readonly RuntimeTypeView[] | null,
+  runtimes: readonly DeviceRuntimeView[],
+): boolean {
+  // A failed lookup or the single-instance limit is not evidence of an old Connector.
+  if (runtimeTypes === null || runtimes.some(
+    (runtime) => runtime.connectorId === connectorId && runtime.runtimeType === "opencode" && runtime.present,
+  )) return false
+  return !runtimeTypes.some((type) =>
+    type.connectorId === connectorId && type.runtimeType === "opencode" && type.present && type.schema != null,
+  )
+}
+
 export function addableRuntimeTypes(
   runtimeTypes: readonly RuntimeTypeView[],
   runtimes: readonly DeviceRuntimeView[],
