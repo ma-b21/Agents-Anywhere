@@ -692,6 +692,19 @@ class ReadOnlySync:
             self._state_pending.setdefault(native, self._version)
         for native in self._watched:
             self._full_pending.setdefault(native, self._version)
+        # A long directory scan may overlap every retry after a disconnect.
+        # Let one previously inventoried, watched session resume per tick.
+        # Existing explicit opens stay first; submit rotates the pending FIFO.
+        if not self._interactive:
+            for native in self._full_pending:
+                running = self._inflight.get(native)
+                if (
+                    native in self._watched
+                    and native in self._revisions
+                    and (running is None or running[2] != "full")
+                ):
+                    self._interactive.add(native)
+                    break
 
     async def _reset(self, *, terminal=False):
         version = self._reset_version

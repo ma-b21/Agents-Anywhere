@@ -35,7 +35,12 @@ class TimelineReceiptAttempt:
 
 
 def _accepted(receipts, batch):
-    if not isinstance(receipts, tuple) or len(receipts) != len(batch.units):
+    return accepted_timeline_units(receipts, len(batch.units))
+
+
+def accepted_timeline_units(receipts, expected):
+    """Validate the entire indexed response before applying any part of it."""
+    if not isinstance(receipts, tuple) or len(receipts) != expected:
         raise OpenCodeProtocolError()
     accepted = set()
     for i, receipt in enumerate(receipts):

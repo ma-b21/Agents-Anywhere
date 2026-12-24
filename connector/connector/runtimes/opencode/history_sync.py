@@ -1,4 +1,4 @@
-"""Two bounded native history passes and missing hides; never session readiness."""
+"""Bounded history reads, priority deliveries and verified missing hides."""
 
 from __future__ import annotations
 
@@ -23,13 +23,17 @@ from connector.runtimes.opencode.session_sync import OpenCodeCalibrationChanged
 from connector.runtimes.opencode.timeline import project_native_message
 from connector.runtimes.opencode.timeline_index import (
     MAX_RECENT_SLOTS,
+    MESSAGE_SLOT_WIDTH,
     OpenCodeIndexError,
     TimelineIndex,
     _native_hash,
     _native_id,
 )
 from connector.runtimes.opencode.timeline_missing_publish import MissingMessagePublisher
-from connector.runtimes.opencode.timeline_publish import TimelinePublisher
+from connector.runtimes.opencode.timeline_publish import (
+    MAX_ARCHIVE_MESSAGES,
+    TimelinePublisher,
+)
 from connector.runtimes.opencode.window import LiveEventWindow, WindowTicket
 
 MAX_PAGE_MESSAGES = 100
@@ -132,16 +136,58 @@ class _RecentTurns:
             yield self._turns[0][0], [mid for _, ids in self._turns for mid in ids]
 
 
-def _projection_digest(projection):
-    return hashlib.sha256(
-        json.dumps(
-            asdict(projection),
-            ensure_ascii=False,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-    ).digest()
+def _fingerprint(projection):
+    data = json.dumps(
+        asdict(projection),
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(data).digest(), len(data)
+
+
+class _ArchiveGroup:
+    """One bounded transport group, owned by the session's current read."""
+
+    def __init__(self, publisher, recent, native, ticket, guard, check_tail):
+        self._publisher, self._recent = publisher, recent
+        self._native, self._ticket = native, ticket
+        self._guard, self._check_tail = guard, check_tail
+        self._entries, self._facts = [], []
+        self._size = self.published = self.accepted = 0
+
+    async def append(self, mid, projection, key, slot, digest, cost):
+        if self._size + cost > 256 * 1024:
+            await self.flush()
+        self._recent.entries.pop(key, None)
+        self._entries.append((mid, projection))
+        self._facts.append((key, digest, slot))
+        self._size += cost
+        if len(self._entries) == MAX_ARCHIVE_MESSAGES or self._size >= 256 * 1024:
+            await self.flush()
+
+    async def flush(self):
+        if not self._entries:
+            return
+        await self._check_tail()
+        self._guard()
+        receipts = await self._publisher.publish_archive(
+            self._native, self._entries, ticket=self._ticket, guard=self._guard
+        )
+        self._guard()
+        for (key, digest, slot), receipt in zip(self._facts, receipts, strict=True):
+            if receipt.fully_accepted:
+                self._recent.remember(key, self._ticket.epoch, digest, slot, receipt)
+                self.published += 1
+                self.accepted += receipt.accepted_items
+        if not all(r.fully_accepted for r in receipts):
+            raise OpenCodeIncompleteError()
+        self._entries.clear()
+        self._facts.clear()
+        self._size = 0
+        await asyncio.sleep(0)
+        self._guard()
 
 
 class HistoryReconciler:
@@ -439,6 +485,67 @@ class HistoryReconciler:
             pass
         return False
 
+    def _project(self, message, native):
+        return project_native_message(
+            message,
+            native_session_id=native,
+            identity=self._index._identity,
+            source=self._source,
+            runtime_id=self._runtime_id,
+            first_order_seq=0,
+            revision=1,
+        )
+
+    async def _publish_undelivered(self, native, ticket, layout, guard, check_tail):
+        """Advance a cold archive past any old ACKs before replaying them.
+
+        A reconnect can erase the runtime cache halfway through a large
+        import. The persistent index identifies candidates, never payloads.
+        Only send a candidate on seeing its ID again in the native order.
+        """
+
+        def candidates(after_slot):
+            guard()
+            return deque(
+                self._index.undelivered_page(
+                    self._source, native, layout, after_slot=after_slot
+                )
+            )
+
+        pending = candidates(-1)
+        if not pending:
+            return
+        group = _ArchiveGroup(
+            self._publisher, self.recent, native, ticket, guard, check_tail
+        )
+        async with aclosing(self._pages(native, ticket)) as pages:
+            async for _, messages in pages:
+                guard()
+                await check_tail()
+                for message in messages:
+                    mid = self._message_id(message)
+                    key, slot = pending[0]
+                    if _native_hash(mid) != key:
+                        continue
+                    projection = self._project(message, native)
+                    digest, cost = _fingerprint(projection)
+                    await group.append(
+                        mid,
+                        projection,
+                        (layout.session_id, key),
+                        slot * MESSAGE_SLOT_WIDTH,
+                        digest,
+                        cost,
+                    )
+                    pending.popleft()
+                    if not pending:
+                        await group.flush()
+                        pending = candidates(slot)
+                        if not pending:
+                            return
+                await group.flush()
+        # Missing IDs and order changes still go through the complete pass.
+
     async def _publish_priority(
         self, native, ticket, layout, messages, *, guard=None, check_tail=None
     ):
@@ -453,17 +560,9 @@ class HistoryReconciler:
                 await check_tail()
             if guard is not None:
                 guard()
-            projection = project_native_message(
-                message,
-                native_session_id=native,
-                identity=self._index._identity,
-                source=self._source,
-                runtime_id=self._runtime_id,
-                first_order_seq=0,
-                revision=1,
-            )
+            projection = self._project(message, native)
             key = (layout.session_id, _native_hash(mid))
-            digest = _projection_digest(projection)
+            digest, _ = _fingerprint(projection)
             if recent.can_reuse(key, ticket.epoch, digest, slots, native, mid):
                 continue
             recent.entries.pop(key, None)
@@ -640,6 +739,20 @@ class HistoryReconciler:
                     )
             messages = ids = None
 
+            archive = None
+            if self.recent is not None and layout.observed_messages > MAX_RECENT_SLOTS:
+                await self._publish_undelivered(
+                    native_session_id, ticket, layout, read_guard, check_tail
+                )
+                archive = _ArchiveGroup(
+                    self._publisher,
+                    self.recent,
+                    native_session_id,
+                    ticket,
+                    read_guard,
+                    check_tail,
+                )
+
             async with aclosing(self._pages(native_session_id, ticket)) as pages:
                 async for _, messages in pages:
                     recent = self.recent
@@ -675,18 +788,10 @@ class HistoryReconciler:
                         observed += 1
                         if observed > layout.observed_messages:
                             raise OpenCodeIncompleteError()
-                        projection = project_native_message(
-                            message,
-                            native_session_id=native_session_id,
-                            identity=self._index._identity,
-                            source=self._source,
-                            runtime_id=self._runtime_id,
-                            first_order_seq=0,
-                            revision=1,
-                        )
+                        projection = self._project(message, native_session_id)
                         representation_complete &= projection.complete
                         if recent is not None:
-                            digest = _projection_digest(projection)
+                            digest, cost = _fingerprint(projection)
                             read_guard()
                             if recent.can_reuse(
                                 key,
@@ -700,6 +805,13 @@ class HistoryReconciler:
                                 del projection
                                 await asyncio.sleep(0)
                                 read_guard()
+                                continue
+                            if archive is not None:
+                                attempted += 1
+                                await archive.append(
+                                    native_id, projection, key, slot, digest, cost
+                                )
+                                del projection
                                 continue
                             recent.entries.pop(key, None)
                         attempted += 1
@@ -721,6 +833,9 @@ class HistoryReconciler:
                         del projection, receipt
                         await asyncio.sleep(0)
                         self._check(ticket, native_session_id)
+                    if archive is not None:
+                        await archive.flush()
+                        published, accepted = archive.published, archive.accepted
             self._check(ticket, native_session_id)
             if (
                 observed != layout.observed_messages

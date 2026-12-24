@@ -1078,7 +1078,8 @@ def test_backfill_tail_changes_without_an_sse_event(
     asyncio.run(run())
 
 
-def test_watched_event_refreshes_history_during_slow_inventory(tmp_path):
+@pytest.mark.parametrize("trigger", ["event", "timer"])
+def test_watched_event_refreshes_history_during_slow_inventory(tmp_path, trigger):
     async def run():
         s = await setup(tmp_path, count=1)
         directory = asyncio.Event()
@@ -1109,13 +1110,81 @@ def test_watched_event_refreshes_history_during_slow_inventory(tmp_path):
                 message("msg_two"),
                 {"type": "user", "id": "msg_new", "time": {"created": 2}, "text": "go"},
             ]
-            s.streams[-1].queue.put_nowait(
-                frame(event("session.step.ended", hint="ses_0"))
-            )
+            if trigger == "event":
+                s.streams[-1].queue.put_nowait(
+                    frame(event("session.step.ended", hint="ses_0"))
+                )
+            else:
+                s.sync._compensate()
+                s.sync._wake.set()
             await until(delivered.is_set)
             assert not s.release.is_set()
             s.release.set()
             await idle(s)
+        finally:
+            await close(s)
+
+    asyncio.run(run())
+
+
+def test_archive_fills_unseen_slots_before_replaying_earlier_acks(tmp_path):
+    async def run():
+        messages = [message(f"msg_{i}", f"text {i}") for i in range(253)]
+        count = 4
+
+        def replay(request):
+            if request.url.path != "/api/session/ses_0/message":
+                return None
+            query = dict(request.url.params)
+            order, raw = query.get("cursor", query.get("order", "asc") + ":0").split(
+                ":"
+            )
+            rows = messages[:count]
+            if order == "desc":
+                rows.reverse()
+            first = int(raw)
+            end = first + int(query["limit"])
+            return httpx.Response(
+                200,
+                json=page(
+                    *rows[first:end], cursor=f"{order}:{end}" if end < count else None
+                ),
+            )
+
+        s = await setup(tmp_path, count=1, replay=replay)
+        try:
+            await connect(s)
+            await idle(s)
+            s.sync.request("ses_0")
+            await idle(s)
+            s.sent.clear()
+            count = len(messages)
+            # Lost current-connection ACKs require a full replay, but never
+            # delivered slots must advance first, even after another restart.
+            s.sync._pool._recent_history.clear()
+            s.sync.request("ses_0")
+            async with asyncio.timeout(45):
+                while s.sync._full_pending:
+                    await asyncio.sleep(0.01)
+            batches = [b for b in s.sent if b[0]["method"] == "timeline.sync"]
+            published = [
+                item
+                for batch in batches
+                for unit in batch
+                for item in unit["params"]["items"]
+                if item["role"] == "assistant"
+            ]
+            assert published[0]["source"]["itemId"] == "msg_4"
+            assert 1 < max(map(len, batches)) <= 16
+            assert len(batches[-1]) == 4
+            assert [i["source"]["itemId"] for i in published[-4:]] == [
+                f"msg_{n}" for n in range(4)
+            ]
+            assert [
+                i["source"]["itemId"]
+                for i in sorted(published, key=lambda item: item["orderSeq"])
+            ] == [m["id"] for m in messages]
+            assert s.sync._window.clean_proof_count == 1
         finally:
             await close(s)
 

@@ -942,6 +942,42 @@ class TimelineIndex:
 
         return self._execute(source, read)
 
+    def undelivered_page(self, source, native_id, layout, *, after_slot=-1):
+        """Current layout positions without any server ACK for the root.
+
+        Use this only to prioritize reads. An older ACK is never authority
+        to skip the ordinary content and receipt checks after reconnect.
+        """
+        session_id = self._session(source, native_id)
+        if type(after_slot) is not int or not -1 <= after_slot <= MAX_ORDER_SEQ:
+            raise OpenCodeIndexError("layout")
+
+        def read(conn, head):
+            self._layout_commit(conn, head, source, session_id, layout)
+            rows = conn.execute(
+                "SELECT m.native,m.slot FROM messages m JOIN presence p "
+                "ON p.session=m.session AND p.native=m.native "
+                "WHERE m.session=? AND m.slot>? AND p.layout_revision=? AND p.present=1 "
+                "AND NOT EXISTS (SELECT 1 FROM parts a JOIN receipts r ON r.item=a.item "
+                "WHERE a.session=m.session AND a.native=m.native AND a.slot=0 "
+                "AND r.accepted_revision IS NOT NULL) ORDER BY m.slot LIMIT 100",
+                (session_id, after_slot, layout.revision),
+            ).fetchall()
+            previous = after_slot
+            for key, slot in rows:
+                if (
+                    not isinstance(key, str)
+                    or not _HEX.fullmatch(key)
+                    or type(slot) is not int
+                    or slot <= previous
+                    or (slot + 1) * MESSAGE_SLOT_WIDTH - 1 > MAX_ORDER_SEQ
+                ):
+                    raise OpenCodeIndexError("layout")
+                previous = slot
+            return [(key, slot) for key, slot in rows]
+
+        return self._execute(source, read)
+
     def acknowledged_slots(self, source, native_id, layout, hashes):
         """Check at most one page against current part and receipt revisions.
 

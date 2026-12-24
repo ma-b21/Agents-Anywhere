@@ -127,6 +127,115 @@ def changed(s):
     )
 
 
+@pytest.mark.parametrize("response", ["ok", "partial", "invalid", "changed", "cancel"])
+def test_archive_batch_keeps_independent_fenced_receipts(tmp_path, response):
+    async def run():
+        s = await setup(tmp_path)
+        entries = [
+            (mid, projection(s.args, [tool(tool_id=f"tool_{mid}")], message=mid))
+            for mid in ("msg_one", "msg_two")
+        ]
+        events = []
+        s.publisher.on_message = lambda *args: events.append(args[1])
+
+        async def hook(notifications):
+            assert len(notifications) == 2
+            if response == "changed":
+                changed(s)
+            if response == "cancel":
+                raise asyncio.CancelledError()
+
+        s.state.hook = hook
+        if response == "partial":
+            s.state.response = {
+                "accepted": 1,
+                "rejected": [{"index": 0, "method": "timeline.sync", "code": "busy"}],
+            }
+        elif response == "invalid":
+            s.state.response = {"accepted": 1, "rejected": []}
+        call = s.publisher.publish_archive(
+            "ses_one", entries, ticket=s.ticket, guard=lambda: None
+        )
+        if response in {"ok", "partial"}:
+            results = await call
+            assert [r.fully_accepted for r in results] == [response == "ok", True]
+        else:
+            error = {
+                "changed": OpenCodeCalibrationChanged,
+                "invalid": OpenCodeProjectionUnavailable,
+                "cancel": asyncio.CancelledError,
+            }[response]
+            with pytest.raises(error):
+                await call
+        assert not s.lock.locked() and len(s.sent) == 1
+        expected = {"ok": ["msg_one", "msg_two"], "partial": ["msg_two"]}.get(
+            response, []
+        )
+        assert events == expected
+        rows = {row["item"]: row for row in saved(s.index)}
+        for (mid, _), notice in zip(entries, s.sent[0], strict=True):
+            for item in notice["params"]["items"]:
+                row = rows[item["id"].removeprefix("opencode-item-")]
+                assert (row["accepted_revision"] == item["revision"]) == (
+                    mid in expected
+                )
+                assert (row["pending_revision"] is None) == (mid in expected)
+
+    asyncio.run(run())
+
+
+def test_archive_receipts_are_remapped_after_a_multi_unit_message(tmp_path):
+    async def run():
+        s = await setup(tmp_path)
+        entries = [
+            (
+                "msg_one",
+                projection(s.args, [tool(tool_id=f"tool_{i}") for i in range(101)]),
+            ),
+            ("msg_two", projection(s.args, message="msg_two")),
+        ]
+        s.state.response = {
+            "accepted": 2,
+            "rejected": [{"index": 1, "method": "timeline.sync", "code": "busy"}],
+        }
+        first, second = await s.publisher.publish_archive(
+            "ses_one", entries, ticket=s.ticket, guard=lambda: None
+        )
+        assert [len(n["params"]["items"]) for n in s.sent[0]] == [100, 2, 1]
+        assert len(s.sent) == 1
+        assert (first.accepted_items, second.accepted_items) == (100, 1)
+        assert not first.fully_accepted and second.fully_accepted
+        assert sum(r["pending_revision"] is not None for r in saved(s.index)) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("large_count", [6, 22])
+def test_archive_keeps_the_byte_limit_and_splits_oversized_plans(tmp_path, large_count):
+    async def run():
+        s = await setup(tmp_path)
+        entries = [
+            (
+                mid,
+                projection(
+                    s.args,
+                    [{"type": "text", "text": "中文" * 9000}] * large_count,
+                    message=mid,
+                ),
+            )
+            for mid in ("msg_one", "msg_two")
+        ]
+        results = await s.publisher.publish_archive(
+            "ses_one", entries, ticket=s.ticket, guard=lambda: None
+        )
+        assert all(r.fully_accepted for r in results)
+        assert len(s.sent) == sum(r.request_count for r in results) >= 2
+        assert all((r.request_count > 1) == (large_count == 22) for r in results)
+        assert all(r["pending_revision"] is None for r in saved(s.index))
+
+    asyncio.run(run())
+
+
 def test_actual_scoped_host_receipts_and_tool_arguments_without_clearing_window(
     tmp_path,
 ):
