@@ -95,6 +95,7 @@ fun DeviceDetailScreen(
     onPrepareDeviceSetup: suspend (String) -> Result<DeviceSetupCredential>,
     onClaimDevicePairCode: suspend (DeviceSetupCredential, String) -> Result<AgentDevice>,
     onListDeviceRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
+    onCliUpdate: com.agentsanywhere.app.feature.devices.CliUpdateAction,
     onConfigureOpenCode: com.agentsanywhere.app.feature.devices.ConfigureOpenCode,
     onSetDeviceRuntimeActive: suspend (String, String, Boolean) -> Result<DeviceRuntime>,
     onDeleteDeviceRuntimeConfig: suspend (String, String) -> Result<DeviceRuntime>,
@@ -337,6 +338,15 @@ fun DeviceDetailScreen(
                                 confirmAction = DeviceConfirmAction.DeleteRuntimeConfig(runtime)
                             },
                         )
+                    }
+                    if (detail.device.online && runtimeState.connectorId == detail.device.id) {
+                        runtimeState.runtimes.filter {
+                            it.type == "codex" && it.status == DeviceRuntimeStatus.Running
+                        }.forEach { runtime ->
+                            item("cli-update-${runtime.id}") {
+                                CliUpdatePrompt(detail.device.id, runtime.id, onCliUpdate, runtime.name)
+                            }
+                        }
                     }
                     item("opencode") {
                         val connector = detail.device.id

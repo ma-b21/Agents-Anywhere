@@ -140,6 +140,11 @@ class CodexRuntime(AgentRuntime):
     async def get_config(self) -> RuntimeConfig:
         return self.config
 
+    async def cli_update(self, version: str | None = None) -> dict[str, str]:
+        if self.client is None:
+            raise RuntimeUnsupportedError("cli_update")
+        return await self.client.cli_update(version)
+
     async def get_runtime_capabilities(self) -> RuntimeCapabilitySet:
         context = codex_capability_context(
             connector_id=self.host.connector_id,

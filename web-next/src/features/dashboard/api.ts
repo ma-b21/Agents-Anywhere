@@ -64,6 +64,8 @@ import type {
   WsTicketResponse,
 } from "@/features/dashboard/types";
 
+import type { CliUpdate } from "./cli-update";
+
 export type SessionStateQuery = {
   afterSeq?: number;
   beforeOrderSeq?: number;
@@ -920,6 +922,18 @@ export class DashboardApi {
       `/connectors/${encodeURIComponent(connectorId)}/runtimes/${encodeURIComponent(runtimeId)}/catalogs/permission`,
       { token },
     );
+  }
+
+  connectorCliUpdate(
+    token: string,
+    connectorId: string,
+    runtimeId: string,
+    version?: string,
+  ): Promise<CliUpdate> {
+    const path = `/connectors/${encodeURIComponent(connectorId)}/runtimes/${encodeURIComponent(runtimeId)}/cli-update`;
+    return version === undefined
+      ? this.client.get<CliUpdate>(path, { token })
+      : this.client.post<CliUpdate>(path, { version }, { token });
   }
 
   getConnectorRuntimes(

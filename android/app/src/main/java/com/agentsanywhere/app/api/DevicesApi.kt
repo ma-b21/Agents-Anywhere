@@ -90,6 +90,22 @@ class DevicesApi(
         )
     }
 
+    fun cliUpdate(
+        serverUrl: String,
+        authorizationToken: String,
+        deviceId: String,
+        runtimeId: String,
+        version: String?,
+    ): CliUpdateStatus {
+        val path = "/connectors/${deviceId.urlEncode()}/runtimes/${runtimeId.urlEncode()}/cli-update"
+        val json = if (version == null) {
+            client.getJson(serverUrl, path, authorizationToken)
+        } else {
+            client.postJson(serverUrl, path, JSONObject().put("version", version), authorizationToken)
+        }
+        return json.toCliUpdateStatus()
+    }
+
     fun listDeviceRuntimes(
         serverUrl: String,
         authorizationToken: String,

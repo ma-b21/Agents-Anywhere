@@ -118,6 +118,7 @@ internal fun AgentsAnywhereNavHost(
     onClearDevicePairing: (String) -> Unit,
     onDevicePairingComplete: () -> Unit,
     onListDeviceRuntimes: suspend (String) -> Result<DeviceRuntimeList>,
+    onCliUpdate: com.agentsanywhere.app.feature.devices.CliUpdateAction,
     onConfigureOpenCode: com.agentsanywhere.app.feature.devices.ConfigureOpenCode,
     onSetDeviceRuntimeActive: suspend (String, String, Boolean) -> Result<DeviceRuntime>,
     onDeleteDeviceRuntimeConfig: suspend (String, String) -> Result<DeviceRuntime>,
@@ -264,6 +265,7 @@ internal fun AgentsAnywhereNavHost(
                     onCreateProject = onCreateProject,
                 ) }
                 AppDestination.SessionDetail -> SessionDetailScreen(
+                    onCliUpdate = onCliUpdate,
                     navigate = navigate,
                     sessionId = selectedSessionId,
                     initialSession = preparedSessionDraft?.previewSession() ?: sessionsState.sessions
@@ -285,6 +287,7 @@ internal fun AgentsAnywhereNavHost(
                     onSessionChanged = onSessionChanged,
                 )
                 AppDestination.DeviceDetail -> DeviceDetailScreen(
+                    onCliUpdate = onCliUpdate,
                     navigate = navigate,
                     state = sessionsState,
                     selectedDeviceId = selectedDeviceId,

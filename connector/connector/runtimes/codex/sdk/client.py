@@ -84,7 +84,7 @@ from connector.runtimes.codex.sdk.shapes import (
     turn_action_result,
     turn_ref,
 )
-from connector.runtimes.codex.sdk.updates import update_loop
+from connector.runtimes.codex.sdk.updates import run_install, update_loop, update_status
 from connector.runtimes.model_gateway import ModelGateway, model_gateway_from_config
 
 CodexApprovalSettings = tuple[AskForApproval | None, ApprovalsReviewer | None]
@@ -132,6 +132,7 @@ class CodexSdkClient:
         self._model_gateway = model_gateway
         self._managed_binary = managed_binary
         self._updates: asyncio.Task[None] | None = None
+        self._install: asyncio.Task[None] | None = None
         self._handler: NotificationHandler | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending_approval_responses: dict[
@@ -159,12 +160,29 @@ class CodexSdkClient:
         if self._managed_binary and self._updates is None:
             self._updates = asyncio.create_task(update_loop(), name="codex-updates")
 
+    async def cli_update(self, version: str | None = None) -> dict[str, str]:
+        if not self._managed_binary or self._updates is None:
+            return {"state": "off"}
+        status = await asyncio.to_thread(update_status)
+        if status["state"] == "off":
+            return status
+        if version is not None:
+            if status.get("version") != version:
+                raise RuntimeInvalidRequestError("Codex update is no longer available")
+            if status["state"] in {"available", "failed"} and self._updates is not None:
+                if self._install is None or self._install.done():
+                    self._install = asyncio.create_task(run_install(version), name="codex-install")
+                return {**status, "state": "installing"}
+        return status
+
     async def stop(self) -> None:
         self.cancel_pending_approval_responses()
-        if self._updates is not None:
-            self._updates.cancel()
-            await asyncio.gather(self._updates, return_exceptions=True)
-            self._updates = None
+        checks, self._updates = self._updates, None
+        for task in (checks, self._install):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self._install = None
         if self._global_notification_task is not None:
             self._global_notification_task.cancel()
             await asyncio.gather(

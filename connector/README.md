@@ -162,7 +162,10 @@ PyPI over HTTPS, even when the initial project installation used a mirror.
 It sends no prompts or account credentials. It does not update the Connector
 itself, system installations or OpenCode.
 
-The check installs only matching hash-locked binary wheels into a private
+The check only saves release metadata. The device and session screens can
+offer the exact available version. Only clicking Update authorizes the
+Connector to stage that version. A newer offer needs separate approval.
+The Connector installs only matching hash-locked binary wheels into a private
 version directory under `<connector data>/codex-packages`. It checks SDK
 imports, client construction and CLI version before publishing. Restart the
 Connector process (exit the tray app completely on Windows) to load a staged

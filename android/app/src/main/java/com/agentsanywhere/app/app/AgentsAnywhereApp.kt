@@ -677,6 +677,7 @@ fun AgentsAnywhereApp(
                 devicesController.listDeviceRuntimes(connectorId)
             }
         },
+        onCliUpdate = devicesController::cliUpdate,
         onConfigureOpenCode = devicesController::configureOpenCode,
         onSetDeviceRuntimeActive = { connectorId, runtime, active ->
             if (!hasAuthSession) {

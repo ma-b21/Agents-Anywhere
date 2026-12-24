@@ -2,6 +2,7 @@ package com.agentsanywhere.app.feature.devices
 
 import android.util.Log
 import com.agentsanywhere.app.api.ApiException
+import com.agentsanywhere.app.api.CliUpdateStatus
 import com.agentsanywhere.app.api.DevicesApi
 import com.agentsanywhere.app.api.RemoteDevice
 import com.agentsanywhere.app.feature.auth.AuthSessionStore
@@ -9,6 +10,8 @@ import com.agentsanywhere.app.model.AgentDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+
+typealias CliUpdateAction = suspend (String, String, String?) -> Result<CliUpdateStatus>
 
 class DevicesController(
     private val devicesApi: DevicesApi,
@@ -254,6 +257,19 @@ class DevicesController(
                     result.cause,
                 )
                 is DeviceRuntimeSetupResult.Success -> Unit
+            }
+        }
+    }
+
+    suspend fun cliUpdate(connectorId: String, runtimeId: String, version: String?): Result<CliUpdateStatus> {
+        val auth = authSession() ?: return Result.failure(IllegalStateException("Sign in again."))
+        return withContext(Dispatchers.IO) {
+            try {
+                Result.success(devicesApi.cliUpdate(auth.serverUrl, auth.accessToken, connectorId, runtimeId, version))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                Result.failure(failure)
             }
         }
     }

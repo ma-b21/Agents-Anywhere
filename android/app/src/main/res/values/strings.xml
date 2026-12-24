@@ -745,4 +745,11 @@
     <string name="opencode_user">Username</string>
     <string name="opencode_attachment_limits">OpenCode accepts PNG, JPEG and UTF-8 text files totaling up to 1 MiB.</string>
     <string name="opencode_command_requires_session">Run commands in an existing OpenCode session without attachments.</string>
+    <string name="cli_update_available">CLI and SDK update available</string>
+    <string name="cli_update_action">Update</string>
+    <string name="cli_update_later">Later</string>
+    <string name="cli_update_installing">Downloading and verifying…</string>
+    <string name="cli_update_ready">Ready. Restart the Connector to apply.</string>
+    <string name="cli_update_failed">Update failed. The current version is still usable.</string>
+    <string name="cli_update_unconfirmed">Could not confirm the update. Check the device page.</string>
 </resources>

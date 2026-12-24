@@ -51,6 +51,7 @@ import type {
 } from "@/features/dashboard/types"
 import { useWorkspace } from "@/components/workspace-context"
 import { useAuth } from "@/components/auth/auth-context"
+import { CliUpdatePrompt } from "@/components/cli-update-prompt"
 import { dashboardApi } from "@/features/dashboard/api"
 import { PairDeviceDialog } from "@/components/pair-device-dialog"
 import type { ConnectorRevokeResponse } from "@/features/dashboard/types"
@@ -891,6 +892,12 @@ export function DevicePage() {
                               {runtimeTypeName(runtime)}
                               {!runtime.present ? ` · ${t("runtimeNotReported")}` : ""}
                             </p>
+                            {authSession?.accessToken && connector.id === activeConnectorId &&
+                              runtime.connectorId === connector.id && connector.status === "online" &&
+                              runtime.runtimeType === "codex" && runtime.status === "running" ? (
+                              <CliUpdatePrompt key={JSON.stringify([connector.id, runtime.runtimeId])}
+                                token={authSession.accessToken} connectorId={connector.id} runtimeId={runtime.runtimeId} />
+                            ) : null}
                             <OpenCodeSourceConfirmation runtime={runtime}
                               disabled={connector.status !== "online" || Boolean(savingRuntimeId || runtimeActionId)}
                               confirm={configureAndStartRuntime} />

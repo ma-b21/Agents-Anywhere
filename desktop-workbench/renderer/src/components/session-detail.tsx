@@ -20,6 +20,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { createClientId } from "@/lib/id"
 import { isApiError } from "@/lib/api/errors"
 import { cn } from "@/lib/utils"
+import { CliUpdatePrompt } from "@/components/cli-update-prompt"
 import { dashboardApi } from "@/features/dashboard/api"
 import type {
   Notice,
@@ -2184,6 +2185,11 @@ export function SessionDetail({
         <div ref={composerContainerRef} className="pointer-events-auto relative">
           {onOpenReview && turnReviewDisplay.activeReview ? (
             <SessionReviewTag files={turnReviewDisplay.activeReview.files} onReview={() => onOpenReview()} />
+          ) : null}
+          {sessionRuntimeScope?.runtimeType === "codex" && session.connectorStatus === "online" &&
+            session.id === sessionId && !isLocalOptimisticSession && !session.archived ? (
+            <CliUpdatePrompt compact key={JSON.stringify([session.connectorId, sessionRuntimeScope.runtimeId])}
+              token={token} connectorId={session.connectorId} runtimeId={sessionRuntimeScope.runtimeId} />
           ) : null}
           <SessionComposer
             key={session.id}

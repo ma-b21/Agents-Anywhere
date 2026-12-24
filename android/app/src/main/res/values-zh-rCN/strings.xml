@@ -744,4 +744,11 @@
     <string name="opencode_user">用户名</string>
     <string name="opencode_attachment_limits">OpenCode 支持 PNG、JPEG 和 UTF-8 纯文本附件，总大小不能超过 1 MiB。</string>
     <string name="opencode_command_requires_session">请在已有 OpenCode 会话中执行命令，命令不能带附件。</string>
+    <string name="cli_update_available">CLI 和 SDK 有新版本</string>
+    <string name="cli_update_action">更新</string>
+    <string name="cli_update_later">稍后</string>
+    <string name="cli_update_installing">正在下载并校验…</string>
+    <string name="cli_update_ready">更新就绪，重启该设备的 Connector 后生效</string>
+    <string name="cli_update_failed">更新失败，当前版本仍可用</string>
+    <string name="cli_update_unconfirmed">未能确认更新状态，请在设备页查看。</string>
 </resources>

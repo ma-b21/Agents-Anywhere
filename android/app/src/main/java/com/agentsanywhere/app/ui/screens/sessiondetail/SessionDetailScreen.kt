@@ -173,6 +173,7 @@ fun SessionDetailScreen(
         NewSessionCreateOutcome.Failed(IllegalStateException("Prepared session creation is unavailable."))
     },
     onPreparedSessionCreated: (AgentSession) -> Unit = {},
+    onCliUpdate: com.agentsanywhere.app.feature.devices.CliUpdateAction,
     onLoadOpenCodeCatalog: OpenCodeCatalogLoader,
     onLoadPreparedModelCatalog: suspend (String, String) -> Result<NewSessionModelCatalog> = { _, _ ->
         Result.failure(IllegalStateException("Model catalog is unavailable."))
@@ -1945,6 +1946,14 @@ fun SessionDetailScreen(
                                                 )
                                             }
                                         },
+                                    )
+                                }
+                                state.session?.takeIf {
+                                    !isPreparedSession && it.id == sessionId && !it.archived &&
+                                        it.connectorOnline && it.runtimeType == "codex"
+                                }?.let { current ->
+                                    com.agentsanywhere.app.ui.screens.devices.CliUpdatePrompt(
+                                        current.connectorId, current.runtimeId, onCliUpdate,
                                     )
                                 }
                                 MessageComposer(

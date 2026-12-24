@@ -27,7 +27,9 @@ UPDATE_SETTING = "AGENT_CONNECTOR_CODEX_AUTO_UPDATE"
 SDK = "openai-codex"
 CLI = "openai-codex-cli-bin"
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
-MARKER = ".aa-codex-pair"
+LEGACY_MARKER = ".aa-codex-pair"
+MARKER = ".aa-codex-approved"
+REJECTED = ".aa-codex-rejected"
 
 
 def policy() -> str:
@@ -75,15 +77,25 @@ def exclusive(path: Path, timeout: float = 0) -> Iterator[None]:
         yield
 
 
+def approved(path: Path) -> bool:
+    marker = path / MARKER
+    try:
+        return (
+            not path.is_symlink()
+            and not path.is_junction()
+            and marker.is_file()
+            and marker.read_text(encoding="ascii") == path.name
+        )
+    except (OSError, UnicodeError):
+        return False
+
+
 def releases(root: Path) -> list[Path]:
     return sorted(
         (
             path
             for path in root.iterdir()
-            if VERSION.fullmatch(path.name)
-            and not path.is_symlink()
-            and not path.is_junction()
-            and (path / MARKER).is_file()
+            if VERSION.fullmatch(path.name) and approved(path)
         ),
         key=lambda path: version_key(path.name),
         reverse=True,
@@ -149,13 +161,15 @@ def verify_pair(path: Path, version: str) -> bool:
         return False
 
 
+def in_use(path: Path) -> bool:
+    return any(psutil.pid_exists(int(pin.suffix[1:])) for pin in path.glob(".in-use.*"))
+
+
 def retire_unused(paths: list[Path], staging: Path) -> None:
     """Atomically detach old releases. Only delete them outside the lock."""
     for path in paths[2:]:
         try:
-            if any(
-                psutil.pid_exists(int(pin.suffix[1:])) for pin in path.glob(".in-use.*")
-            ):
+            if in_use(path):
                 continue
             path.rename(staging / path.name)
         except (OSError, ValueError, OverflowError):
@@ -183,8 +197,12 @@ def activate() -> None:
                 pinned[path] = pin
         for path in tuple(pinned):
             if not verify_pair(path, path.name):
+                with suppress(OSError):
+                    (path / REJECTED).touch()
                 logger.warning("Codex {} failed startup validation", path.name)
                 continue
+            with suppress(OSError):
+                (path / REJECTED).unlink(missing_ok=True)
             atexit.register(_unpin, pinned.pop(path))
             sys.path.insert(0, str(path))
             logger.info("Using managed Codex SDK and CLI {}", path.name)

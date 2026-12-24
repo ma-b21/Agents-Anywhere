@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agent_server.core.device_runtime import (
     DeviceRuntimeListResponse,
@@ -257,6 +257,84 @@ async def delete_connector_runtime_config(
         )
     except DeviceRuntimeError as exc:
         _raise_device_runtime_error(exc)
+
+
+_Release = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$")]
+
+
+class CliUpdateApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: _Release
+
+
+class CliUpdateStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["off", "unavailable", "current", "available", "installing", "ready", "failed"]
+    currentVersion: _Release | None = None
+    version: _Release | None = None
+
+    @model_validator(mode="after")
+    def validate_offer(self) -> CliUpdateStatus:
+        if self.state in {"available", "installing", "ready", "failed"}:
+            if not self.currentVersion or not self.version:
+                raise ValueError("Missing CLI version")
+            if tuple(map(int, self.version.split("."))) <= tuple(map(int, self.currentVersion.split("."))):
+                raise ValueError("Expected a newer CLI version")
+        return self
+
+
+async def _cli_update(
+    connector_id: str,
+    runtime_id: str,
+    service: DeviceRuntimeService,
+    manager: ConnectorRpcManager,
+    user_id: str,
+    approval: CliUpdateApproval | None = None,
+) -> CliUpdateStatus:
+    try:
+        runtime = await service.get_runtime(connector_id, runtime_id, user_id=user_id)
+        if runtime.runtimeType != "codex" or not runtime.active or runtime.status != "running":
+            raise HTTPException(status_code=409, detail="CLI updates unavailable")
+        result = await request_runtime_rpc(
+            manager, connector_id,
+            "runtime.cliUpdateInstall" if approval else "runtime.cliUpdateStatus",
+            runtime=runtime.runtimeType, runtime_id=runtime.runtimeId, limit=None,
+            catalog_params={"version": approval.version} if approval else None,
+        )
+    except DeviceRuntimeError as exc:
+        _raise_device_runtime_error(exc)
+    if not isinstance(result, dict) or result.get("runtime") != runtime.runtimeType or result.get("runtimeId") != runtime.runtimeId:
+        raise_invalid_runtime_response("invalid_cli_update_scope")
+    try:
+        status = CliUpdateStatus.model_validate(result.get("update"))
+    except ValidationError:
+        raise_invalid_runtime_response("invalid_cli_update_response")
+    if approval and status.version != approval.version:
+        raise HTTPException(status_code=409, detail="CLI offer changed")
+    return status
+
+
+@router.get("/{connector_id}/runtimes/{runtime_id}/cli-update", response_model_exclude_none=True)
+async def get_cli_update(
+    connector_id: str,
+    runtime_id: str,
+    service: Annotated[DeviceRuntimeService, Depends(get_device_runtime_service)],
+    manager: Annotated[ConnectorRpcManager, Depends(get_rpc)],
+    user_id: Annotated[str, Depends(current_user_id)],
+) -> CliUpdateStatus:
+    return await _cli_update(connector_id, runtime_id, service, manager, user_id)
+
+
+@router.post("/{connector_id}/runtimes/{runtime_id}/cli-update", response_model_exclude_none=True)
+async def install_cli_update(
+    connector_id: str,
+    runtime_id: str,
+    approval: CliUpdateApproval,
+    service: Annotated[DeviceRuntimeService, Depends(get_device_runtime_service)],
+    manager: Annotated[ConnectorRpcManager, Depends(get_rpc)],
+    user_id: Annotated[str, Depends(current_user_id)],
+) -> CliUpdateStatus:
+    return await _cli_update(connector_id, runtime_id, service, manager, user_id, approval)
 
 
 @router.get(

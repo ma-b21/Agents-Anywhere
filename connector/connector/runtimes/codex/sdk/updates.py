@@ -1,4 +1,4 @@
-"""Background updates for the SDK-supplied Codex, never for external binaries."""
+"""Background checks and user-approved updates for the SDK-supplied Codex, never for external binaries."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import psutil
 
 from connector.core import codex_packages as packages
 from connector.logging import logger
@@ -112,7 +114,23 @@ async def _uv(uv: str, root: Path, operation: list[str], requirements: str) -> s
 def _publish(root: Path, target: Path, version: str) -> None:
     (target / packages.MARKER).write_text(version, encoding="ascii")
     with packages.exclusive(root / ".publish", timeout=2):
-        target.rename(root / version)
+        destination = root / version
+        if destination.exists():
+            # A pre-consent release or a failed boot may be repaired, but never
+            # replace a pinned release or an unrelated directory.
+            if (
+                destination.is_symlink()
+                or destination.is_junction()
+                or not (destination / packages.LEGACY_MARKER).is_file()
+                and not (
+                    packages.approved(destination)
+                    and (destination / packages.REJECTED).is_file()
+                )
+                or packages.in_use(destination)
+            ):
+                raise RuntimeError("Cannot replace existing Codex installation")
+            destination.rename(target.parent / "replaced")
+        target.rename(destination)
         packages.retire_unused(packages.releases(root), target.parent)
 
 
@@ -127,12 +145,16 @@ async def _finish_worker(fn, *args):
         raise
 
 
+def _find_uv() -> str | None:
+    return shutil.which("uv") or (
+        shutil.which(os.environ["UV"]) if os.environ.get("UV") else None
+    )
+
+
 async def check_for_updates() -> float:
     if packages.policy() != "auto":
         return INTERVAL
-    uv = shutil.which("uv") or (
-        shutil.which(os.environ["UV"]) if os.environ.get("UV") else None
-    )
+    uv = _find_uv()
     if not uv:
         logger.debug("Skipping Codex updates because uv is not available")
         return INTERVAL
@@ -161,39 +183,117 @@ async def check_for_updates() -> float:
             ],
             f"{packages.SDK}\n{packages.CLI}\n",
         )
-        version = paired_version(requirements)
-        if packages.version_key(version) <= packages.version_key(
-            metadata.version(packages.SDK)
-        ):
-            return INTERVAL
-        # The previous interpreter may have staged a pair already.
-        if (root / version).exists():
-            return INTERVAL
-        tmp = TemporaryDirectory(dir=root, prefix=".staging-")
-        try:
-            target = Path(tmp.name) / "pair"
-            await _uv(
-                uv,
-                root,
-                [
-                    "install",
-                    "-r",
-                    "-",
-                    "--target",
-                    str(target),
-                    "--require-hashes",
-                    "--link-mode",
-                    "copy",
-                ],
-                requirements,
-            )
-            if not await _finish_worker(packages.verify_pair, target, version):
-                raise RuntimeError("Codex update failed validation")
-            await _finish_worker(_publish, root, target, version)
-        finally:
-            await _finish_worker(tmp.cleanup)
-        logger.info("Verified Codex {} for next Connector start", version)
+        paired_version(requirements)
+        # The daily check publishes metadata only. Approval is bound to this
+        # exact version and these hashes, even if PyPI changes during download.
+        candidate = root / ".candidate.tmp"
+        candidate.write_text(requirements, encoding="ascii", newline="\n")
+        # Keep the accepted offer visible until its installation finishes.
+        # A busy writer retains its offer until the next check.
+        with packages.exclusive(root / ".install"):
+            candidate.replace(root / ".candidate")
     return INTERVAL
+
+
+def _candidate(root: Path) -> tuple[str, str]:
+    requirements = (root / ".candidate").read_text(encoding="ascii")
+    return paired_version(requirements), requirements
+
+
+@contextmanager
+def _installing(root: Path, version: str):
+    marker = root / f".installing-{version}.{os.getpid()}"
+    marker.touch()
+    try:
+        yield
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def update_status() -> dict[str, str]:
+    if packages.policy() != "auto":
+        return {"state": "off"}
+    root = packages.package_root()
+    try:
+        current = metadata.version(packages.SDK)
+        reply = {"currentVersion": current}
+        version, _ = _candidate(root)
+        if packages.version_key(version) <= packages.version_key(current):
+            return {**reply, "state": "current"}
+        reply["version"] = version
+        target = root / version
+        rejected = (target / packages.REJECTED).exists()
+        if packages.approved(target) and not rejected:
+            return {**reply, "state": "ready"}
+        if any(
+            psutil.pid_exists(int(pin.suffix[1:]))
+            for pin in root.glob(f".installing-{version}.*")
+        ):
+            return {**reply, "state": "installing"}
+        failed = rejected or (root / f".failed-{version}").exists()
+        return {**reply, "state": "failed" if failed else "available"}
+    except (ValueError, OSError, metadata.PackageNotFoundError):
+        return {"state": "unavailable"}
+
+
+async def install_update(expected: str) -> None:
+    """Called only after a user accepts the displayed version, never by the timer."""
+    if packages.policy() != "auto":
+        return
+    root = packages.package_root()
+    packages.version_key(expected)
+    with packages.exclusive(root / ".install"), _installing(root, expected):
+        version, requirements = _candidate(root)
+        if (
+            version != expected
+            or packages.version_key(version)
+            <= packages.version_key(metadata.version(packages.SDK))
+            or (
+                packages.approved(root / version)
+                and not (root / version / packages.REJECTED).exists()
+            )
+        ):
+            return
+        failed = root / f".failed-{version}"
+        failed.unlink(missing_ok=True)
+        try:
+            uv = _find_uv()
+            if not uv:
+                raise RuntimeError("uv unavailable")
+            tmp = TemporaryDirectory(dir=root, prefix=".staging-")
+            try:
+                target = Path(tmp.name) / "pair"
+                await _uv(
+                    uv,
+                    root,
+                    [
+                        "install",
+                        "-r",
+                        "-",
+                        "--target",
+                        str(target),
+                        "--require-hashes",
+                        "--link-mode",
+                        "copy",
+                    ],
+                    requirements,
+                )
+                if not await _finish_worker(packages.verify_pair, target, version):
+                    raise RuntimeError("Codex update failed validation")
+                await _finish_worker(_publish, root, target, version)
+            finally:
+                await _finish_worker(tmp.cleanup)
+            logger.info("Verified Codex {} for next Connector start", version)
+        except (OSError, RuntimeError, ValueError):
+            failed.touch()
+            raise
+
+
+async def run_install(expected: str) -> None:
+    try:
+        await install_update(expected)
+    except (OSError, RuntimeError, ValueError, metadata.PackageNotFoundError) as exc:
+        logger.warning("Could not stage Codex update ({})", type(exc).__name__)
 
 
 async def update_loop() -> None:

@@ -17,6 +17,7 @@ from connector.server.runtime_rpc_params import (
     RuntimeContextCatalogParams,
     RuntimeIdParams,
     SessionReadParams,
+    require_only_fields,
     scoped_runtime,
 )
 from connector.server.runtime_rpc_payloads import (
@@ -63,6 +64,8 @@ class RuntimeRpcHandler:
         "runtime.stop",
         "runtime.capabilities",
         "runtime.commands",
+        "runtime.cliUpdateStatus",
+        "runtime.cliUpdateInstall",
         "runtime.modelCatalog",
         "runtime.agentCatalog",
         "runtime.permissionCatalog",
@@ -169,6 +172,17 @@ class RuntimeRpcHandler:
                 runtime,
                 {"capabilitySet": capability_set_payload(capabilities)},
             )
+        if method in {"runtime.cliUpdateStatus", "runtime.cliUpdateInstall"}:
+            install = method == "runtime.cliUpdateInstall"
+            fields = {"runtime", "runtimeId"}
+            if install:
+                fields.add("version")
+            require_only_fields(params, frozenset(fields))
+            version = params.get("version")
+            if install and (not isinstance(version, str) or not version):
+                raise RuntimeInvalidRequestError("version is required")
+            runtime = self._resolve_agent_runtime(params)
+            return self._runtime_result(runtime, {"update": await runtime.cli_update(version)})
         if method == "runtime.commands":
             runtime = self._resolve_agent_runtime(params)
             return self._runtime_result(

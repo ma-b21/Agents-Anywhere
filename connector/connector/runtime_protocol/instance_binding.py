@@ -497,6 +497,9 @@ class RuntimeInstance(AgentRuntime):
             self.instance,
         )
 
+    async def cli_update(self, version: str | None = None) -> dict[str, str]:
+        return await self.native_runtime.cli_update(version)
+
     async def get_runtime_capabilities(self) -> RuntimeCapabilitySet:
         return runtime_capabilities_for_instance(
             await self.native_runtime.get_runtime_capabilities(),

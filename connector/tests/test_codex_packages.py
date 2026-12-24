@@ -85,7 +85,7 @@ def fake_installer(monkeypatch, requirements=PAIR):
     return calls
 
 
-def test_background_update_atomic_daily_and_retains_rollback(root, monkeypatch):
+def test_approved_update_atomic_daily_and_retains_rollback(root, monkeypatch):
     retired = release(root, "0.181.0")
     previous = release(root, "0.184.0")
     calls = fake_installer(monkeypatch)
@@ -99,6 +99,17 @@ def test_background_update_atomic_daily_and_retains_rollback(root, monkeypatch):
     path_before = list(sys.path)
     asyncio.run(updates.check_for_updates())
     assert 0 < asyncio.run(updates.check_for_updates()) <= updates.INTERVAL
+    assert calls == ["compile"]
+    assert updates.update_status() == {
+        "state": "available",
+        "currentVersion": "0.180.0",
+        "version": "0.201.0",
+    }
+    asyncio.run(updates.install_update("0.202.0"))
+    assert calls == ["compile"]
+    asyncio.run(updates.install_update("0.201.0"))
+    assert updates.update_status()["state"] == "ready"
+    asyncio.run(updates.install_update("0.201.0"))
     assert calls == ["compile", "install"]
     assert packages.releases(root) == [root / "0.201.0", previous]
     assert not retired.exists()
@@ -130,8 +141,10 @@ def test_failed_install_or_probe_never_publishes(root, monkeypatch):
     previous = release(root, "0.184.0")
     calls = fake_installer(monkeypatch)
     monkeypatch.setattr(packages, "verify_pair", lambda *a: False)
+    asyncio.run(updates.check_for_updates())
     with pytest.raises(RuntimeError, match="validation"):
-        asyncio.run(updates.check_for_updates())
+        asyncio.run(updates.install_update("0.201.0"))
+    assert updates.update_status()["state"] == "failed"
     assert packages.releases(root) == [previous]
     assert not list(root.glob(".staging-*"))
     asyncio.run(updates.check_for_updates())
@@ -215,7 +228,8 @@ def test_cancellation_waits_for_validation_before_removing_staging(root, monkeyp
     monkeypatch.setattr(packages, "verify_pair", verify)
 
     async def run():
-        task = asyncio.create_task(updates.check_for_updates())
+        await updates.check_for_updates()
+        task = asyncio.create_task(updates.install_update("0.201.0"))
         assert await asyncio.to_thread(entered.wait, 5)
         task.cancel()
         await asyncio.sleep(0)
@@ -321,3 +335,138 @@ def test_update_choice_uses_actual_sdk_configuration(
     )
     adapter = client.sdk_client_from_config(SimpleNamespace(values=values))
     assert adapter._managed_binary is managed
+
+
+def test_approval_routes_exact_version_and_never_installs_on_read(root, monkeypatch):
+    from connector.runtime_protocol import RuntimeIdentity, RuntimeInvalidRequestError
+    from connector.server.runtime_rpc import RuntimeRpcHandler
+
+    calls = fake_installer(monkeypatch)
+    monkeypatch.setattr(packages, "verify_pair", lambda *_: True)
+    scope = {"runtime": "codex", "runtimeId": "rti_work"}
+    approve = {**scope, "version": "0.201.0"}
+
+    async def run():
+        await updates.check_for_updates()
+        adapter = client.CodexSdkClient(SimpleNamespace(), managed_binary=True)
+        instance = SimpleNamespace(
+            identity=RuntimeIdentity(
+                runtime="codex", runtime_id="rti_work", runtime_version="test"
+            ),
+            cli_update=adapter.cli_update,
+        )
+        handler = RuntimeRpcHandler(
+            SimpleNamespace(resolve_runtime=lambda *_: instance), SimpleNamespace()
+        )
+        await adapter.start(None)
+        try:
+            status = await handler.dispatch("runtime.cliUpdateStatus", scope)
+            assert status == {**scope, "update": updates.update_status()}
+            assert calls == ["compile"]
+            for invalid in (
+                scope,
+                {**approve, "url": "file://untrusted"},
+                {**approve, "version": "0.202.0"},
+                {**approve, "version": None},
+            ):
+                with pytest.raises(RuntimeInvalidRequestError):
+                    await handler.dispatch("runtime.cliUpdateInstall", invalid)
+            with pytest.raises(RuntimeInvalidRequestError):
+                await handler.dispatch("runtime.cliUpdateStatus", approve)
+            assert calls == ["compile"]
+            result = await asyncio.gather(
+                *(
+                    handler.dispatch("runtime.cliUpdateInstall", approve)
+                    for _ in range(3)
+                )
+            )
+            assert all(r["update"]["state"] in {"installing", "ready"} for r in result)
+            await adapter._install
+            assert updates.update_status()["state"] == "ready"
+            assert calls == ["compile", "install"]
+        finally:
+            await adapter.stop()
+
+    asyncio.run(run())
+
+
+def test_external_or_disabled_client_never_installs(root, monkeypatch):
+    calls = fake_installer(monkeypatch)
+
+    async def run():
+        await updates.check_for_updates()
+        for managed in (False, True):
+            if managed:
+                monkeypatch.setenv(packages.UPDATE_SETTING, "0")
+            adapter = client.CodexSdkClient(SimpleNamespace(), managed_binary=managed)
+            await adapter.start(None)
+            try:
+                assert await adapter.cli_update() == {"state": "off"}
+                assert await adapter.cli_update("0.201.0") == {"state": "off"}
+            finally:
+                await adapter.stop()
+        assert calls == ["compile"]
+
+    asyncio.run(run())
+
+
+def test_installer_is_shared_across_managed_instances(root, monkeypatch):
+    calls = fake_installer(monkeypatch)
+    asyncio.run(updates.check_for_updates())
+    with packages.exclusive(root / ".install"), updates._installing(root, "0.201.0"):
+        assert updates.update_status()["state"] == "installing"
+        asyncio.run(updates.run_install("0.201.0"))
+    assert calls == ["compile"]
+    assert updates.update_status()["state"] == "available"
+
+
+def test_read_does_not_take_install_lock_or_report_phantom_writer(root, monkeypatch):
+    fake_installer(monkeypatch)
+    asyncio.run(updates.check_for_updates())
+    with packages.exclusive(root / ".install"):
+        assert updates.update_status()["state"] == "available"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unapproved_or_broken_release_needs_a_new_click_and_can_be_repaired(
+    root, monkeypatch, legacy
+):
+    path = release(root, "0.201.0")
+    if legacy:
+        (path / packages.MARKER).rename(path / packages.LEGACY_MARKER)
+    calls = fake_installer(monkeypatch)
+    paths = []
+    monkeypatch.setattr(
+        packages, "sys", SimpleNamespace(path=paths, modules={}, platform=sys.platform)
+    )
+    monkeypatch.setattr(packages, "verify_pair", lambda *_: legacy)
+    packages.activate()
+    assert not paths
+    asyncio.run(updates.check_for_updates())
+    assert calls == ["compile"]
+    assert updates.update_status()["state"] == ("available" if legacy else "failed")
+    monkeypatch.setattr(packages, "verify_pair", lambda *_: True)
+    pin = path / f".in-use.{os.getpid()}"
+    pin.touch()
+    asyncio.run(updates.run_install("0.201.0"))
+    assert pin.is_file()
+    assert updates.update_status()["state"] == "failed"
+    pin.unlink()
+    asyncio.run(updates.install_update("0.201.0"))
+    assert updates.update_status()["state"] == "ready"
+    assert packages.approved(path)
+
+
+def test_rollover_keeps_approved_version_during_install(root, monkeypatch):
+    fake_installer(monkeypatch)
+    asyncio.run(updates.check_for_updates())
+    (root / ".last-check").unlink()
+    fake_installer(monkeypatch, PAIR.replace("201", "202"))
+    with packages.exclusive(root / ".install"), updates._installing(root, "0.201.0"):
+        with pytest.raises(OSError):
+            asyncio.run(updates.check_for_updates())
+        assert updates.update_status() == {
+            "state": "installing",
+            "currentVersion": "0.180.0",
+            "version": "0.201.0",
+        }

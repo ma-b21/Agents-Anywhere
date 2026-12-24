@@ -99,7 +99,7 @@ def make_client(runtime="opencode"):
             or user_id != "owner"
         ):
             raise DeviceRuntimeNotFoundError("not found")
-        return SimpleNamespace(runtimeType=runtime, runtimeId=runtime_id)
+        return SimpleNamespace(runtimeType=runtime, runtimeId=runtime_id, active=True, status="running")
 
     async def get_session(session_id, *, user_id):
         if session_id != "aa_session" or user_id != "owner":
@@ -109,7 +109,7 @@ def make_client(runtime="opencode"):
     app.dependency_overrides[current_user_id] = auth
     app.dependency_overrides[get_rpc] = lambda: rpc
     app.dependency_overrides[get_device_runtime_service] = lambda: SimpleNamespace(
-        ensure_active_running=ensure
+        ensure_active_running=ensure, get_runtime=ensure
     )
     app.dependency_overrides[get_store] = lambda: SimpleNamespace(
         get_session=get_session

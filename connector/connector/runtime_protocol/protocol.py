@@ -51,6 +51,10 @@ class AgentRuntime(ABC):
     async def get_config(self) -> RuntimeConfig:
         raise RuntimeUnsupportedError("get_config")
 
+    async def cli_update(self, version: str | None = None) -> dict[str, str]:
+        """Read status, or stage a managed CLI after approval of an exact version."""
+        raise RuntimeUnsupportedError("cli_update")
+
     async def get_runtime_capabilities(self) -> RuntimeCapabilitySet:
         return RuntimeCapabilitySet(
             runtime=self.identity.runtime,
