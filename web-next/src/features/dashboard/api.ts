@@ -23,6 +23,7 @@ import type {
   FsReadFileResult,
   FsReadTextResult,
   FsWriteResult,
+  LastMessageEdit,
   MessageSendOptions,
   PairingClaimResponse,
   PairingPollResponse,
@@ -773,6 +774,17 @@ export class DashboardApi {
       },
       { token },
     );
+  }
+
+  async editLastMessage(token: string, sessionId: string, request: LastMessageEdit): Promise<void> {
+    const response = await this.client.post<RpcResponse<{ ok?: boolean; message?: string; error?: unknown }>>(
+      `/sessions/${encodeURIComponent(sessionId)}/runtime/messages/edit-last`,
+      request,
+      { token },
+    );
+    if (!response.ok || !response.result || response.result.ok === false || response.result.error != null) {
+      throw new Error(response.error?.message || response.result?.message || "Message edit was not confirmed");
+    }
   }
 
   async steerSessionMessage(

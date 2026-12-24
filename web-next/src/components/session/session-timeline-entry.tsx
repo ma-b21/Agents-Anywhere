@@ -23,6 +23,7 @@ import { copyText } from "@/lib/clipboard"
 import type { Notice, SessionView, TimelineItem } from "@/features/dashboard/types"
 import { firstTextOf, messageText, recordsOf, textOf } from "@/components/session/session-utils"
 import { extractAttachments, stripInjectedAttachmentMentions } from "@/features/dashboard/attachments"
+import { EditMessageButton } from "@/components/session/last-message-edit"
 import { MessageAttachments } from "@/components/session/message-attachments"
 import { CollapsibleUserMessage } from "@/components/session/collapsible-user-message"
 import { canonicalTimelineItem } from "@/components/session/opencode-canonical-timeline"
@@ -208,6 +209,7 @@ function MessageCard({
           </div>
         ) : null}
         {!isUser ? attachmentList : null}
+        {isUser && !readOnly ? <EditMessageButton itemId={item.id} /> : null}
         {showUserStatus ? <TimelineStatusBadge status={item.status} /> : null}
       </div>
     </div>

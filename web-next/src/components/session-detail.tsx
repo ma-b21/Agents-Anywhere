@@ -62,6 +62,7 @@ import { confirmedOpenCodeActions, useOpenCodeCapabilities } from "@/components/
 import { CAPABILITY, capabilityIsUsable } from "@/components/session/capabilities"
 import { CodexQuestionCard, CodexReplyContext } from "@/components/session/codex-question-card"
 import { openCodexQuestions, replyAccepted, type CodexDraftStore } from "@/components/session/codex-questions"
+import { LastMessageEditContext, useLastMessageEdit } from "@/components/session/last-message-edit"
 import { SessionComposer, type AttachedFile } from "@/components/session/session-composer"
 import { sessionMessageAction, type SessionMessageAction } from "@/components/session/session-message-action"
 import {
@@ -1971,7 +1972,33 @@ export function SessionDetail({
     () => openCodexQuestions(isCodex ? state?.items ?? [] : [], sessionId),
     [isCodex, sessionId, state?.items],
   )
-  const replyAction = isCodex && session?.takeover && session.connectorStatus === "online" &&
+  const lastEdit = useLastMessageEdit({
+    sessionId, items: state?.items, scope: sessionRuntimeScope,
+    capabilities: effectiveCapabilities, status: runtimeStatus,
+    enabled: Boolean(session?.id === sessionId && session.takeover && session.connectorStatus === "online" &&
+      !isLocalOptimisticSession && !session.archived && !takeoverBusy && !sending && !interrupting &&
+      selectionOwner !== sessionId && !blockingInteractionCount && !Number(runtimeState?.metadata.inboxCount)),
+    async execute(request) {
+      if (activeSessionIdRef.current !== sessionId || messageInFlightRef.current.has(sessionId) ||
+        selectionWritesRef.current.has(sessionId)) return false
+      messageInFlightRef.current.add(sessionId)
+      setSending(true)
+      try {
+        await dashboardApi.editLastMessage(token, sessionId, request)
+        if (activeSessionIdRef.current !== sessionId) return false
+        if (request.action === "resend") timelineFollowRef.current?.resume()
+        return true
+      } finally {
+        messageInFlightRef.current.delete(sessionId)
+        if (activeSessionIdRef.current === sessionId) {
+          setSending(false)
+          recoverOpenCodeRef.current?.(sessionId)
+          if (openCode) live.retry()
+        }
+      }
+    },
+  })
+  const replyAction = !lastEdit.editor && isCodex && session?.takeover && session.connectorStatus === "online" &&
     !session.archived && !interrupting && !blockingInteractionCount && !takeoverBusy
     ? sessionMessageAction({
         status: runtimeStatus,
@@ -2183,7 +2210,9 @@ export function SessionDetail({
               <p className="py-12 text-center text-sm text-muted-foreground">{tSession("noActivity")}</p>
             ) : null}
             <CodexReplyContext.Provider value={codexReplies}>
-              {timelineEntries}
+              <LastMessageEditContext.Provider value={lastEdit.action}>
+                {timelineEntries}
+              </LastMessageEditContext.Provider>
             </CodexReplyContext.Provider>
             {detachedInteractions.map((notice) => (
               <InteractionCard
@@ -2241,39 +2270,43 @@ export function SessionDetail({
             <CliUpdatePrompt compact key={JSON.stringify([session.connectorId, sessionRuntimeScope.runtimeId])}
               token={token} connectorId={session.connectorId} runtimeId={sessionRuntimeScope.runtimeId} />
           ) : null}
-          <SessionComposer
-            key={session.id}
-            token={token}
-            session={session}
-            runtimeState={runtimeState}
-            pendingInteractionCount={blockingInteractionCount}
-            creatingSession={isLocalOptimisticSession}
-            sending={sending}
-            interrupting={interrupting}
-            takeoverBusy={takeoverBusy}
-            value={composerDraft}
-            retryAction={composerDraftState.sessionId === session.id ? composerDraftState.submission?.action : undefined}
-            selectionBusy={selectionOwner === session.id}
-            readingCapabilities={live.loading}
-            retryCapabilities={() => {
-              recoverOpenCodeRef.current?.(session.id)
-              live.retry()
-            }}
-            effectiveCapabilities={effectiveCapabilities}
-            modelCatalog={openCode ? null : state?.catalogs.model ?? null}
-            permissionCatalog={state?.catalogs.permission ?? null}
-            runtimeCommands={runtimeCommands}
-            commandsLoading={commandsLoading}
-            commandsFailed={commandsFailed}
-            onReloadCommands={reloadCommands}
-            onCommandQueryChange={handleCommandQueryChange}
-            onValueChange={setComposerDraft}
-            onSelectionChange={handleSelectionChange}
-            onSend={handleSend}
-            onInterrupt={handleInterrupt}
-            onCommand={handleSessionCommand}
-            onToggleTakeover={() => setPendingTakeover(!session.takeover)}
-          />
+          {lastEdit.editor}
+          {/* Keep the regular composer mounted so cancellation restores its text and uploads. */}
+          <div hidden={Boolean(lastEdit.editor)}>
+            <SessionComposer
+              key={session.id}
+              token={token}
+              session={session}
+              runtimeState={runtimeState}
+              pendingInteractionCount={blockingInteractionCount}
+              creatingSession={isLocalOptimisticSession}
+              sending={sending}
+              interrupting={interrupting}
+              takeoverBusy={takeoverBusy}
+              value={composerDraft}
+              retryAction={composerDraftState.sessionId === session.id ? composerDraftState.submission?.action : undefined}
+              selectionBusy={selectionOwner === session.id}
+              readingCapabilities={live.loading}
+              retryCapabilities={() => {
+                recoverOpenCodeRef.current?.(session.id)
+                live.retry()
+              }}
+              effectiveCapabilities={effectiveCapabilities}
+              modelCatalog={openCode ? null : state?.catalogs.model ?? null}
+              permissionCatalog={state?.catalogs.permission ?? null}
+              runtimeCommands={runtimeCommands}
+              commandsLoading={commandsLoading}
+              commandsFailed={commandsFailed}
+              onReloadCommands={reloadCommands}
+              onCommandQueryChange={handleCommandQueryChange}
+              onValueChange={setComposerDraft}
+              onSelectionChange={handleSelectionChange}
+              onSend={handleSend}
+              onInterrupt={handleInterrupt}
+              onCommand={handleSessionCommand}
+              onToggleTakeover={() => setPendingTakeover(!session.takeover)}
+            />
+          </div>
         </div>
       </div>
       <Dialog
