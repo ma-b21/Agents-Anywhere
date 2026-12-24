@@ -138,9 +138,8 @@ atomic file transactions and legacy migration.
 ## Runtime Discovery
 
 The default providers are Codex, Claude, DSH and OpenCode. The connector reports attached runtime
-capabilities to the server. Codex is discovered through the official
-`openai-codex` SDK package; the connector does not use a Codex CLI/app-server
-path or IPC switch as an active runtime surface. If Claude Code is not on
+capabilities to the server. Codex uses the official `openai-codex` Python SDK
+with a configured, system or SDK-provided CLI. If Claude Code is not on
 `PATH`, set:
 
 ```bash
@@ -150,6 +149,34 @@ CLAUDE_BIN=/path/to/claude
 DSH requires the bridge integration described in
 [DSH Bridge Next](../dsh-bridge-next/README.md). Legacy ACP adapters are not part
 of the default provider registry.
+
+### Codex updates
+
+Codex first uses an explicit executable or a working system CLI when requested.
+The fallback comes from the matching `openai-codex` and `openai-codex-cli-bin`
+packages in the project environment. Installations now require at least 0.180.0.
+Only when using that fallback without an explicit executable does the Connector
+check for a newer stable pair in the background. It uses uv on PATH or the
+`UV` executable, once per 24 hours. This separate update check uses public
+PyPI over HTTPS, even when the initial project installation used a mirror.
+It sends no prompts or account credentials. It does not update the Connector
+itself, system installations or OpenCode.
+
+The check installs only matching hash-locked binary wheels into a private
+version directory under `<connector data>/codex-packages`. It checks SDK
+imports, client construction and CLI version before publishing. Restart the
+Connector process (exit the tray app completely on Windows) to load a staged
+release. No running thread is restarted. The previous release and releases
+still in use are retained. A failed check leaves the running packages alone.
+
+Set `AGENT_CONNECTOR_CODEX_AUTO_UPDATE=0` in the Connector process environment
+before starting to skip checks and use the project packages. Set it to
+`previous` to retry the previous managed pair or fall back to the project
+packages, with network checks disabled. This setting is separate from the
+initial `uv run` dependency installation. If uv is unavailable, no update is
+attempted. An explicitly configured CLI is never modified, even on failure.
+
+### OpenCode
 
 OpenCode is opt-in and supports stable versions `>=2.2.5 <3.0.0`. Configure one
 instance on the device that runs OpenCode. Discovery first checks the user's

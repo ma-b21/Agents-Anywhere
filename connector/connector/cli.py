@@ -9,14 +9,13 @@ from pathlib import Path
 
 import httpx
 
-from connector.control import ConnectorController
+from connector.core import codex_packages
 from connector.core.config import ConnectorConfig
 from connector.core.json_rpc import JsonRpcStdioServer, open_stdio_server
 from connector.core.runtime_owner import (
     RuntimeLease,
 )
 from connector.logging import configure_connector_logging, install_rpc_log_sink
-from connector.server.client import BackendRpcClient
 from connector.server.pairing import (
     poll_pairing,
     resolve_pair_server_url,
@@ -34,6 +33,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
     configure_connector_logging(debug=bool(getattr(args, "debug", False)))
+    # Import providers only after selecting a single SDK for this process.
+    if args.command in {"start", "rpc"} or (
+        args.command in {"pair", "login"} and not args.no_start
+    ):
+        codex_packages.activate()
     try:
         if args.command in {"pair", "login"}:
             asyncio.run(_pair(args))
@@ -155,6 +159,8 @@ async def _start(args: argparse.Namespace) -> None:
 
 
 async def _rpc(args: argparse.Namespace) -> None:
+    from connector.control import ConnectorController
+
     server: JsonRpcStdioServer | None = None
 
     async def notify(method: str, params: object) -> None:
@@ -238,6 +244,8 @@ async def _pair_with_lease(args: argparse.Namespace, lease: RuntimeLease) -> Non
 async def _run_cli_connector(
     config: ConnectorConfig, *, config_path: str | Path | None, lease: RuntimeLease | None = None
 ) -> None:
+    from connector.server.client import BackendRpcClient
+
     lease = lease or RuntimeLease(legacy_paths=[Path(config_path).with_name("connector-runtime.json")] if config_path else [])
     lease.claim(config)
     print(SHELL_LIFETIME_WARNING)

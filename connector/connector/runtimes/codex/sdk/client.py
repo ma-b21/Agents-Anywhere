@@ -84,6 +84,7 @@ from connector.runtimes.codex.sdk.shapes import (
     turn_action_result,
     turn_ref,
 )
+from connector.runtimes.codex.sdk.updates import update_loop
 from connector.runtimes.model_gateway import ModelGateway, model_gateway_from_config
 
 CodexApprovalSettings = tuple[AskForApproval | None, ApprovalsReviewer | None]
@@ -124,10 +125,13 @@ class CodexSdkClient:
         client: Any,
         sdk: Any | None = None,
         model_gateway: ModelGateway | None = None,
+        managed_binary: bool = False,
     ) -> None:
         self._client = client
         self._sdk = sdk
         self._model_gateway = model_gateway
+        self._managed_binary = managed_binary
+        self._updates: asyncio.Task[None] | None = None
         self._handler: NotificationHandler | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending_approval_responses: dict[
@@ -152,9 +156,15 @@ class CodexSdkClient:
         elif hasattr(self._client, "__aenter__"):
             self._entered_client = await self._client.__aenter__()
         self.start_global_notification_task()
+        if self._managed_binary and self._updates is None:
+            self._updates = asyncio.create_task(update_loop(), name="codex-updates")
 
     async def stop(self) -> None:
         self.cancel_pending_approval_responses()
+        if self._updates is not None:
+            self._updates.cancel()
+            await asyncio.gather(self._updates, return_exceptions=True)
+            self._updates = None
         if self._global_notification_task is not None:
             self._global_notification_task.cancel()
             await asyncio.gather(
@@ -823,12 +833,24 @@ class CodexSdkClient:
 
 def sdk_client_from_config(config: RuntimeConfig) -> CodexRuntimeClient:
     sdk = _load_codex_sdk()
-    client = _create_sdk_client(sdk, config)
+    options = (
+        _sdk_config(sdk, config)
+        if callable(getattr(sdk, "AsyncCodex", None))
+        else None
+    )
+    client = _create_sdk_client(sdk, config, options=options)
     model_gateway = model_gateway_from_config(config.values.get("modelGateway"))
     return CodexSdkClient(
         client,
         sdk=sdk,
         model_gateway=model_gateway,
+        managed_binary=(
+            # An explicit installation is never a request to fetch software,
+            # even if that installation failed its probe and we fell back.
+            options is not None
+            and getattr(options, "codex_bin", None) is None
+            and not config.values.get("codexExecutablePath")
+        ),
     )
 
 
@@ -841,10 +863,10 @@ def _load_codex_sdk() -> Any:
     raise RuntimeInvalidRequestError("Codex SDK package is not importable")
 
 
-def _create_sdk_client(sdk: Any, config: RuntimeConfig) -> Any:
+def _create_sdk_client(sdk: Any, config: RuntimeConfig, *, options: Any = None) -> Any:
     async_codex = getattr(sdk, "AsyncCodex", None)
     if callable(async_codex):
-        return async_codex(_sdk_config(sdk, config))
+        return async_codex(options if options is not None else _sdk_config(sdk, config))
     for factory_name in ("create_runtime_client", "create_client", "Client", "Codex"):
         factory = getattr(sdk, factory_name, None)
         if not callable(factory):

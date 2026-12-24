@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 import connector.cli as cli_module
 from connector.core.config import ConnectorConfig
@@ -24,10 +24,10 @@ class FakeHttpClient:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         return None
 
-    async def __aenter__(self) -> FakeHttpClient:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *args: Any) -> None:
+    async def __aexit__(self, *args: object) -> None:
         return None
 
     async def post(self, url: str, json: dict[str, Any] | None = None) -> FakeResponse:
@@ -59,10 +59,10 @@ class FakeFallbackHttpClient:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         return None
 
-    async def __aenter__(self) -> FakeFallbackHttpClient:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *args: Any) -> None:
+    async def __aexit__(self, *args: object) -> None:
         return None
 
     async def get(self, url: str) -> FakeProbeResponse:
@@ -89,7 +89,7 @@ def test_pair_starts_connector_after_saving_credentials(
     FakeBackendRpcClient.started_configs = []
     FakeHttpClient.calls = []
     monkeypatch.setattr(cli_module.httpx, "AsyncClient", FakeHttpClient)
-    monkeypatch.setattr(cli_module, "BackendRpcClient", FakeBackendRpcClient)
+    monkeypatch.setattr("connector.server.client.BackendRpcClient", FakeBackendRpcClient)
 
     args = cli_module._build_parser().parse_args(
         [
@@ -122,7 +122,7 @@ def test_pair_no_start_only_saves_credentials(monkeypatch, tmp_path) -> None:
     FakeBackendRpcClient.started_configs = []
     FakeHttpClient.calls = []
     monkeypatch.setattr(cli_module.httpx, "AsyncClient", FakeHttpClient)
-    monkeypatch.setattr(cli_module, "BackendRpcClient", FakeBackendRpcClient)
+    monkeypatch.setattr("connector.server.client.BackendRpcClient", FakeBackendRpcClient)
 
     args = cli_module._build_parser().parse_args(
         [

@@ -89,7 +89,7 @@ def test_cli_start_records_each_used_id_once_and_releases_ownership(tmp_path, mo
             assert self.config.connector_id in state["connectorIds"]
             observed.append(self.config.connector_id)
 
-    monkeypatch.setattr(cli, "BackendRpcClient", Client)
+    monkeypatch.setattr("connector.server.client.BackendRpcClient", Client)
     for identifier in ["cli-first", "cli-second", "cli-first"]:
         config_file = tmp_path / identifier / "connector.json"
         ConnectorConfig(server_url="https://example.test", connector_id=identifier, connector_token="private-cli").save(config_file)
