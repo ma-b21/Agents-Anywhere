@@ -152,6 +152,69 @@ def test_missing_service_starts_once_then_returns_native_registration(tmp_path):
     asyncio.run(run())
 
 
+def test_fresh_registration_can_be_visible_before_service_is_ready(tmp_path):
+    async def run():
+        launcher, path, kwargs, select, spawn, clients = setup(tmp_path, missing=True)
+
+        def start(binary, environment):
+            write_registration(path)
+            return SimpleNamespace(poll=lambda: 0)
+
+        factory = kwargs["client_factory"]
+
+        def probe(endpoint):
+            client = factory(endpoint)
+            if len(clients) == 1:
+
+                async def starting():
+                    raise OpenCodeHTTPError(503)
+
+                client.info = starting
+            return client
+
+        spawn.side_effect = start
+        kwargs["client_factory"] = probe
+        result = await launcher.ensure_registration(path, **kwargs)
+        assert result == read_registration(path)
+        assert len(clients) == 2 and all(client._closed for client in clients)
+        assert select.call_count == spawn.call_count == 1
+        assert not launcher._pending_handoff
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "status,missing", [(503, False), (401, True), (500, True), (503, True)]
+)
+def test_startup_retry_is_bounded_and_only_for_own_pending_service(
+    tmp_path, status, missing
+):
+    async def run():
+        launcher, path, kwargs, select, spawn, clients = setup(
+            tmp_path, missing=missing, status=status
+        )
+
+        def start(binary, environment):
+            write_registration(path)
+            return SimpleNamespace(poll=lambda: 0)
+
+        spawn.side_effect = start
+        if status == 503 and missing:
+            with pytest.raises(
+                OpenCodeDiscoveryError, match="opencode_cli_start_timeout"
+            ):
+                await launcher.ensure_registration(path, **kwargs)
+            assert len(clients) > 1
+        else:
+            with pytest.raises(OpenCodeHTTPError) as caught:
+                await launcher.ensure_registration(path, **kwargs)
+            assert caught.value.status_code == status and len(clients) == 1
+        assert select.call_count == spawn.call_count == int(missing)
+        assert all(client._closed for client in clients)
+
+    asyncio.run(run())
+
+
 def test_timeout_and_retry_retains_single_living_contender(tmp_path):
     async def run():
         launcher, path, kwargs, select, spawn, _ = setup(tmp_path, missing=True)

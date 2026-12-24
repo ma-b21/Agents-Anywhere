@@ -25,7 +25,7 @@ from connector.runtimes.opencode.discovery import (
     registration_path,
 )
 from connector.runtimes.opencode.endpoint import OpenCodeEndpoint
-from connector.runtimes.opencode.errors import OpenCodeTransportError
+from connector.runtimes.opencode.errors import OpenCodeHTTPError, OpenCodeTransportError
 from connector.runtimes.opencode.version import release_version
 
 _WATERMARK = "opencode.cli.version.v1"
@@ -242,6 +242,17 @@ class OpenCodeServiceLauncher:
                         if self._path == path:
                             self._pending_handoff = False
                         return registration
+                    except OpenCodeHTTPError as exc:
+                        # A freshly launched OpenCode can register before /api/info
+                        # is ready. Poll within the original launch deadline. An
+                        # existing service or a rejected credential is not a launch.
+                        if (
+                            exc.status_code != 503
+                            or self._path != path
+                            or not self._pending_handoff
+                            or self._child is None
+                        ):
+                            raise
                     except OpenCodeTransportError as exc:
                         # Timeout/unresponsive is NOT proof of death; never replace.
                         if (
